@@ -3,7 +3,7 @@
 //
 // "@" multiplies matrices, and everything else works on all numbers at once.
 
-essence Net { w1: matrix, b1: vector, w2: matrix, b2: vector }
+archetype Net { w1: matrix, b1: vector, w2: matrix, b2: vector }
 
 // The same numbers on every computer, unlike Math.random().
 mortal seed = 7;

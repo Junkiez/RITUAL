@@ -6,7 +6,7 @@ package compiler
 //	array:  [length i32] [capacity i32] [data pointer i32], 8-byte elements,
 //	        except float (4 bytes), half (2), byte and tiny (1)
 //	grid:   like an array, and then its sizes, i32 each; see kernels.go
-//	essence:  8 bytes for each field
+//	archetype:  8 bytes for each field
 //
 // Address 0 holds a zero header, so a null pointer reads as an empty string
 // or array. Addresses 16 to 47 are for rituals that falter, have a deadline or get stuck;
@@ -27,7 +27,7 @@ type runtimeFunc struct {
 var runtimeImports = []runtimeFunc{
 	{name: "log", params: "i"},
 	{name: "num_to_str", params: "f", results: "i"},
-	{name: "val_to_str", params: "ii", results: "i"}, // array or essence, index of its type in the metadata
+	{name: "val_to_str", params: "ii", results: "i"}, // array or archetype, index of its type in the metadata
 	{name: "str_to_num", params: "i", results: "f"},
 	{name: "split", params: "ii", results: "i"},
 	{name: "to_json", params: "ii", results: "i"},    // address of any value, index of its type
@@ -38,11 +38,14 @@ var runtimeImports = []runtimeFunc{
 	{name: "now", results: "f"},     // milliseconds
 	{name: "turn", results: "f"},    // like now, but first runs rituals whose slumber is over; see checkTime
 	{name: "done", params: "i"},     // a frame without a parent has finished
-	{name: "fail", params: "ff"},    // index, length; does not return. Length -1: pop from empty array; -2: essence not made yet
+	{name: "fail", params: "ff"},    // index, length; does not return. Length -1: pop from empty array; -2: archetype not made yet
 }
 
 // Imports for TOML and CSV, if the program uses them. They are like to_json and
 // parse_json, and take the separator, or 0.
+// formatOrder is the order of formatImports in a module.
+var formatOrder = []string{"TOML", "CSV", "HEX", "FLOAT", "HALF", "SAFETENSORS"}
+
 var formatImports = map[string][]runtimeFunc{
 	"TOML": {{name: "to_toml", params: "iii", results: "i"}, {name: "parse_toml", params: "iii", results: "i"}},
 	"CSV":  {{name: "to_csv", params: "iii", results: "i"}, {name: "parse_csv", params: "iii", results: "i"}},
@@ -190,7 +193,7 @@ var runtimeFuncs = []runtimeFunc{
 		local.get 0  local.get 0  i32.load  i32.const 1  i32.sub  local.tee 1  i32.store
 		local.get 0  i32.load 8  local.get 1  i32.const 3  i32.shl  i32.add`},
 
-	// made(essence) -> the same essence; fails for null
+	// made(archetype) -> the same archetype; fails for null
 	{"made", "i", "i", "", `
 		local.get 0  i32.eqz
 		if f64.const 0  f64.const -2  call $fail  unreachable end

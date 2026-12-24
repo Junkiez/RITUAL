@@ -7,12 +7,12 @@ import (
 
 func TestArtifacts(t *testing.T) {
 	got := run(t, `immortal a = evoke artifact { name: "a.txt", bytes: [104, 105] };
-essence Box { a: artifact, all: artifact[] }
+archetype Box { a: artifact, all: artifact[] }
 immortal b = evoke Box { a: a, all: [a, evoke artifact { name: "é.png", type: "image/png", bytes: byte[3] }] };
 a.bytes[0] = 72; a.type = "text/plain";
 tell(a, b.all.length);
 tell(b.all.map(x => x.name), b.a === a, `+"`${b}`"+`);
-immortal back: artifact = JSON.parse(JSON.stringify(a)) salvage (why) { doom why; };
+immortal back: artifact = JSON.parse(JSON.imprint(a)) salvage (why) { doom why; };
 tell(back.name, back.bytes);`, "")
 	want := `a.txt (text/plain, 2 bytes) 2
 a.txt,é.png true Box { a: a.txt (text/plain, 2 bytes), all: [a.txt (text/plain, 2 bytes), é.png (image/png, 3 bytes)] }
@@ -23,8 +23,8 @@ a.txt 72,105`
 
 	src := `summon ritual twice(a: artifact): artifact;
 summon distant ritual later(a: artifact, ms): artifact;
-essence Box { a: artifact, all: artifact[], n }
-essence Node { id, kids: Node[], a: artifact }
+archetype Box { a: artifact, all: artifact[], n }
+archetype Node { id, kids: Node[], a: artifact }
 reveal ritual loud(a: artifact): artifact { a.bytes.push(33); a.name = a.name + "!"; give a; }
 reveal ritual count(b: Box): number { give sum(b.all.map(a => a.bytes.length)) + b.a.bytes.length + (b.all.length > 0 && b.a === b.all[0] ? 100 : 0); }
 reveal ritual make(n): Box { immortal a = evoke artifact { name: "m", bytes: byte[n] }; give evoke Box { a: a, all: [a], n: n }; }

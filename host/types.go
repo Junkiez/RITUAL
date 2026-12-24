@@ -18,7 +18,7 @@ type Type struct {
 	name string
 }
 
-// Field is a field of an essence.
+// Field is a field of an archetype.
 type Field struct {
 	Name string
 	Type Type
@@ -33,13 +33,13 @@ type Signature struct {
 // String spells the type as the program does, such as "words[]".
 func (t Type) String() string { return ritualType(t.name) }
 
-// Fields returns the fields of an essence, or nil for other types.
+// Fields returns the fields of an archetype, or nil for other types.
 func (t Type) Fields() []Field {
 	if t.p == nil {
 		return nil
 	}
 	var out []Field
-	for _, f := range t.p.types.Essences[t.name] {
+	for _, f := range t.p.types.Archetypes[t.name] {
 		out = append(out, Field{f[0], Type{t.p, f[1]}})
 	}
 	return out
@@ -69,7 +69,7 @@ type calledAs struct{} // context key: the Signature that a Go function was summ
 
 // SummonedAs returns the types with which the program summoned the Go function
 // that got this context. With parameters and a result of type any, one function
-// can serve programs with different essences.
+// can serve programs with different archetypes.
 func SummonedAs(ctx context.Context) Signature {
 	s, _ := ctx.Value(calledAs{}).(Signature)
 	return s
@@ -162,11 +162,11 @@ func (p *Program) parseQuery(text, t string) (any, error) {
 	if err != nil {
 		return nil, errQuery
 	}
-	essence := map[string]any{}
-	return essence, p.fromQuery(essence, values, p.types.Essences[t])
+	archetype := map[string]any{}
+	return archetype, p.fromQuery(archetype, values, p.types.Archetypes[t])
 }
 
-func (p *Program) fromQuery(essence map[string]any, values url.Values, fields [][2]string) (err error) {
+func (p *Program) fromQuery(archetype map[string]any, values url.Values, fields [][2]string) (err error) {
 	for _, f := range fields {
 		name, got := f[0], values[f[0]]
 		if isArray(f[1]) {
@@ -187,19 +187,19 @@ func (p *Program) fromQuery(essence map[string]any, values url.Values, fields []
 					items = append(items, x)
 				}
 			}
-			essence[name] = items
+			archetype[name] = items
 			continue
 		}
 		switch {
 		case len(got) > 1:
 			return fmt.Errorf("'%s' is there twice", name)
 		case len(got) == 0 && f[1] == "boolean":
-			essence[name] = false
+			archetype[name] = false
 			continue
 		case len(got) == 0:
 			return fmt.Errorf("'%s' is missing", name)
 		}
-		if essence[name], err = p.queryValue(got[0], f[1], name); err != nil {
+		if archetype[name], err = p.queryValue(got[0], f[1], name); err != nil {
 			return err
 		}
 	}
@@ -236,7 +236,7 @@ func (p *Program) queryValue(text, t, name string) (any, error) {
 }
 
 func (p *Program) toQuery(w *writer, v any, t string) {
-	essence := v.(map[string]any)
+	archetype := v.(map[string]any)
 	first := true
 	add := func(name string, v any, t string) {
 		if !first {
@@ -254,8 +254,8 @@ func (p *Program) toQuery(w *writer, v any, t string) {
 		}
 		w.add(url.QueryEscape(name) + "=" + url.QueryEscape(text))
 	}
-	for _, f := range p.types.Essences[t] {
-		if items, ok := listOf(essence[f[0]]); ok {
+	for _, f := range p.types.Archetypes[t] {
+		if items, ok := listOf(archetype[f[0]]); ok {
 			for i := range items.n {
 				if w.err != nil {
 					return
@@ -263,7 +263,7 @@ func (p *Program) toQuery(w *writer, v any, t string) {
 				add(f[0], items.at(i), elem(f[1]))
 			}
 		} else {
-			add(f[0], essence[f[0]], f[1])
+			add(f[0], archetype[f[0]], f[1])
 		}
 	}
 }

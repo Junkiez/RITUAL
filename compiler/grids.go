@@ -81,7 +81,7 @@ func gridOf(elem Type, rank int) Type {
 // accept reports whether e, which has been checked, can become a t. That may
 // round it.
 func (c *checker) accept(e Expr, t Type) bool {
-	if e.typ() == t {
+	if c.becomes(e.typ(), t) {
 		return true
 	}
 	if t.num() == Number && e.typ() == Number {
@@ -195,6 +195,7 @@ func (c *checker) gridIndex(e *Index) Type {
 		}
 	}
 	t := c.expr(e.X, "")
+	c.solid(e.Pos, t)
 	if t.isTome() {
 		c.tomeKey(e.X, e.I, e.More)
 		call := c.ask("$read", e.Pos, e.X, e.I)
@@ -264,7 +265,7 @@ func (c *checker) gridLit(e *ArrayLit, t Type) Type {
 
 // gridCall checks a call to one of the functions for vectors and matrices. It
 // returns "" if there is none with that name.
-func (c *checker) gridCall(e *Call, name string) Type {
+func (c *checker) gridCall(e *Call, name string) (t Type) {
 	count := func(low, high int) {
 		if len(e.Args) < low || len(e.Args) > high {
 			want := strconv.Itoa(low)
@@ -306,7 +307,7 @@ func (c *checker) gridCall(e *Call, name string) Type {
 		return floatsAt(0)
 	}
 	defer func() {
-		if e.Builtin == "" {
+		if t != "" && e.Builtin == "" {
 			e.Builtin = "grid." + name
 		}
 	}()

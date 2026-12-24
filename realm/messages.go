@@ -13,7 +13,7 @@ import (
 )
 
 // Messages travel as text, as on the real network. What a program sees of them
-// is up to the types in its essences: Go turns the query and the body into those,
+// is up to the types in its archetypes: Go turns the query and the body into those,
 // and refuses what does not fit before the program runs.
 
 // methods are the rituals that answer a single method. "serve" answers the rest.
@@ -44,14 +44,14 @@ func formatOf(media string) string {
 func isWords(t host.Type) bool { return t.String() == "words" }
 func isBytes(t host.Type) bool { return t.String() == "byte[]" }
 
-// checkMessage rejects essences that cannot be a request or response.
+// checkMessage rejects archetypes that cannot be a request or response.
 func checkMessage(t host.Type, what string) error {
 	want := map[string]string{"method": "words", "path": "words", "query": "", "body": "", "type": "words", "from": "words"}
 	if what == "response" {
 		want = map[string]string{"status": "number", "body": "", "type": "words"}
 	}
 	if t.Fields() == nil {
-		return fmt.Errorf("a %s has to be an essence, not %s", what, t)
+		return fmt.Errorf("a %s has to be an archetype, not %s", what, t)
 	}
 	for _, f := range t.Fields() {
 		name := strings.ToLower(f.Name)
@@ -63,7 +63,7 @@ func checkMessage(t host.Type, what string) error {
 			return fmt.Errorf("'%s' of a %s has to be %s, not %s", f.Name, what, kind, f.Type)
 		}
 		if name == "query" && !isWords(f.Type) && !f.Type.Fits("query") {
-			return fmt.Errorf("the query cannot be %s: it has to be words, or an essence of number, words, thuth, runes and arrays of them", f.Type)
+			return fmt.Errorf("the query cannot be %s: it has to be words, or an archetype of number, words, thuth, runes and arrays of them", f.Type)
 		}
 	}
 	return nil
@@ -108,7 +108,7 @@ func checkProgram(p *host.Program) error {
 }
 
 // isAnswer reports whether a ritual that falters with a t answers the request
-// that way: with an essence that has a status.
+// that way: with an archetype that has a status.
 func isAnswer(t host.Type) bool {
 	return slices.ContainsFunc(t.Fields(), func(f host.Field) bool { return strings.ToLower(f.Name) == "status" })
 }
@@ -189,9 +189,9 @@ func writeBody(t host.Type, v any, media string) (body, mediaOf, name string, er
 	return text, media, "", err
 }
 
-// forProgram makes the essence that a ritual takes.
+// forProgram makes the archetype that a ritual takes.
 func (r Request) forProgram(t host.Type) (any, error) {
-	essence := map[string]any{}
+	archetype := map[string]any{}
 	for _, f := range t.Fields() {
 		var v any
 		var err error
@@ -216,18 +216,18 @@ func (r Request) forProgram(t host.Type) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		essence[f.Name] = v
+		archetype[f.Name] = v
 	}
-	return essence, nil
+	return archetype, nil
 }
 
-// fromProgram reads an essence that a program sends.
+// fromProgram reads an archetype that a program sends.
 func (r *Request) fromProgram(t host.Type, v any) error {
-	essence, _ := v.(map[string]any)
+	archetype, _ := v.(map[string]any)
 	words := func(name string) string {
 		for _, f := range t.Fields() {
 			if strings.ToLower(f.Name) == name {
-				s, _ := essence[f.Name].(string)
+				s, _ := archetype[f.Name].(string)
 				return s
 			}
 		}
@@ -239,10 +239,10 @@ func (r *Request) fromProgram(t host.Type, v any) error {
 		switch strings.ToLower(f.Name) {
 		case "query":
 			if r.Query = words("query"); !isWords(f.Type) {
-				r.Query, err = f.Type.Write("query", essence[f.Name])
+				r.Query, err = f.Type.Write("query", archetype[f.Name])
 			}
 		case "body":
-			r.Body, r.Type, r.Name, err = writeBody(f.Type, essence[f.Name], r.Type)
+			r.Body, r.Type, r.Name, err = writeBody(f.Type, archetype[f.Name], r.Type)
 		}
 		if err != nil {
 			return err
@@ -251,23 +251,23 @@ func (r *Request) fromProgram(t host.Type, v any) error {
 	return nil
 }
 
-// fromProgram reads the essence that a ritual gave.
+// fromProgram reads the archetype that a ritual gave.
 func (r *Response) fromProgram(t host.Type, v any) error {
-	essence, _ := v.(map[string]any)
+	archetype, _ := v.(map[string]any)
 	for _, f := range t.Fields() {
 		switch strings.ToLower(f.Name) {
 		case "status":
-			if err := host.Convert(essence[f.Name], &r.Status); err != nil {
+			if err := host.Convert(archetype[f.Name], &r.Status); err != nil {
 				return err
 			}
 		case "type":
-			r.Type, _ = essence[f.Name].(string)
+			r.Type, _ = archetype[f.Name].(string)
 		}
 	}
 	for _, f := range t.Fields() {
 		if strings.ToLower(f.Name) == "body" {
 			var err error
-			if r.Body, r.Type, r.Name, err = writeBody(f.Type, essence[f.Name], r.Type); err != nil {
+			if r.Body, r.Type, r.Name, err = writeBody(f.Type, archetype[f.Name], r.Type); err != nil {
 				return err
 			}
 		}
@@ -275,15 +275,15 @@ func (r *Response) fromProgram(t host.Type, v any) error {
 	return nil
 }
 
-// forProgram makes the essence that a program gets for a request that it sent.
+// forProgram makes the archetype that a program gets for a request that it sent.
 func (r Response) forProgram(t host.Type, from string) (any, error) {
-	essence := map[string]any{}
+	archetype := map[string]any{}
 	for _, f := range t.Fields() {
 		switch strings.ToLower(f.Name) {
 		case "status":
-			essence[f.Name] = r.Status
+			archetype[f.Name] = r.Status
 		case "type":
-			essence[f.Name] = r.Type
+			archetype[f.Name] = r.Type
 		case "body":
 			if !isWords(f.Type) && r.Status >= 400 { // an error seldom looks like the answer
 				return nil, fmt.Errorf("'%s' answered with status %d: %.200s", from, r.Status, r.Body)
@@ -296,8 +296,8 @@ func (r Response) forProgram(t host.Type, from string) (any, error) {
 			if err != nil {
 				return nil, fmt.Errorf("the answer of '%s' does not fit: %w", from, err)
 			}
-			essence[f.Name] = v
+			archetype[f.Name] = v
 		}
 	}
-	return essence, nil
+	return archetype, nil
 }

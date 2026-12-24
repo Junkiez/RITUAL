@@ -22,3 +22,11 @@
 
 # Settings of this computer
 /.claude/
+
+# Written by "go run ./playground/build"
+/playground/compiler.*
+/playground/loader.js
+/playground/formats.js
+/playground/safetensors.js
+/playground/webgpu.js
+/playground/sources.json

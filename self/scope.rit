@@ -1,0 +1,363 @@
+// What the checker knows: names, types, and what is known about variables.
+
+summon { Kind, Pos, Problem } from "./lexer.rit";
+summon {
+  Archetype, Bury, Expr, Func, Ident, Program, Runes, Spirit, Stmt, Var, VarDecl, Lambda, assign, binary, declarator, ident, numLit, update
+} from "./tree.rit";
+summon { artifact, base, elem, isArray, isGrid, isMaybe, isSmall, isTome, nothing, num } from "./types.rit";
+summon { bad, key, typeNamed } from "./program.rit";
+summon { nodesOf } from "./walk.rit";
+
+reveal archetype Scope { vars: tome<words, Var>, parent: Scope? }
+// The type that a variable has at some place, if more is known than when it was declared.
+reveal archetype Fact { v: Var, t: words }
+// What can falter inside the left side of a salvage.
+reveal archetype Caught { falters: words, mixed: thuth }
+
+// A call of gradient() for a ritual.
+reveal archetype Gradient { pos: Pos, fn: Func }
+
+reveal archetype Checker {
+  prog: Program,
+  funcs: tome<words, Func>, sigils: tome<words, Func>, // sigils by operator and types
+  runes: tome<words, Runes>, archetypes: tome<words, Archetype>, spirits: tome<words, Spirit>,
+  globals: Var[],
+  mathUsed: tome<words, thuth>,
+  formats: tome<words, thuth>, // TOML, CSV and FLOAT, if used
+  tensors: thuth,              // whether there are arrays of small numbers
+  fn: Func, scope: Scope, loops,
+  caught: Caught?,             // for the closest salvage around
+  burying: thuth,
+  matmul: thuth,               // whether several cores may help
+  gradients: Gradient[],
+  arms: Func[], buries: Bury[],
+  instances,                   // of rituals for any type
+  known: Fact[],               // the last one about a variable counts
+  changes: tome<words, thuth>  // names of variables that the current ritual changes
+}
+
+reveal immortal nowhere = evoke Pos { line: 0, col: 0, file: 0 };
+
+// ---- Names ----
+
+reveal ritual push(c: Checker) { c.scope = evoke Scope { vars: {}, parent: c.scope }; }
+reveal ritual pop(c: Checker) { c.scope = c.scope.parent ?? c.scope; }
+
+reveal ritual lookup(c: Checker, name: words, pos: Pos): Var? {
+  mortal s = c.scope;
+  chant {
+    immortal up = s.parent;
+    immortal k = up === void ? key(c.prog, name, pos) : name;
+    ask (s.vars.has(k)) give s.vars[k];
+    ask (up === void) give void;
+    s = up;
+  }
+}
+
+reveal ritual funcNamed(c: Checker, name: words, pos: Pos): Func? {
+  immortal k = key(c.prog, name, pos);
+  give c.funcs.has(k) ? c.funcs[k] : void;
+}
+
+// Requires that no type has the given name.
+reveal ritual notNamed(c: Checker, given: words, pos: Pos) falters Problem {
+  immortal name = typeNamed(c.prog, given, pos);
+  ask (c.runes.has(name)) falter bad(pos, `'${name}' is already declared as runes`);
+  ask (c.archetypes.has(name)) falter bad(pos, `'${name}' is already declared as an archetype`);
+  ask (c.spirits.has(name)) falter bad(pos, `'${name}' is already declared as a spirit`);
+}
+
+
+reveal ritual enter(c: Checker, name: words, pos: Pos, t: words, fixed: thuth): Var falters Problem {
+  immortal outermost = c.scope.parent === void;
+  immortal k = outermost ? key(c.prog, name, pos) : name;
+  ask (c.scope.vars.has(k)) falter bad(pos, `'${name}' is already declared in this scope`);
+  ask (outermost && (c.funcs.has(k) || c.prog.templates.has(k))) falter bad(pos, `'${name}' is already declared as a ritual`);
+  ask (outermost) notNamed(c, name, pos);
+  immortal v = evoke Var { name, t, fixed, global: outermost, index: outermost ? c.globals.length : c.fn.locals.length, fn: outermost ? void : c.fn, captured: no };
+  ask (outermost) c.globals.push(v);
+  else c.fn.locals.push(t);
+  c.scope.vars[k] = v;
+  give v;
+}
+
+// ---- Parts that are checked already ----
+
+// A local variable without a name.
+reveal ritual hidden(c: Checker, t: words): Var {
+  c.fn.locals.push(t);
+  give evoke Var { name: " ", t, fixed: no, global: no, index: c.fn.locals.length - 1, fn: c.fn, captured: no };
+}
+
+// Notes that a value comes from a place of type t, and gives the type to work with.
+reveal ritual readFrom(e: Expr, t: words): words {
+  ask (t !== num(t)) e.from = t;
+  give num(t);
+}
+
+reveal ritual useVar(v: Var): Expr {
+  immortal e = ident(nowhere, v.name);
+  e.v = v;
+  e.t = readFrom(e, v.t);
+  give e;
+}
+reveal ritual number(n): Expr { immortal e = numLit(nowhere, n); e.t = "number"; give e; }
+reveal ritual setTo(v: Var, value: Expr): Stmt {
+  immortal d = declarator(v.name, nowhere, v.t, value);
+  d.v = v;
+  give evoke VarDecl { fixed: no, decls: [d] };
+}
+reveal ritual operator(op: words, l: Expr, r: Expr): Expr {
+  immortal e = binary(nowhere, op, l, r);
+  e.t = op === "<" || op === ">" ? "thuth" : "number";
+  give e;
+}
+reveal ritual addTo(v: Var, value: Expr): Expr {
+  ask (value is NumLit && value.val === 1) {
+    immortal e = update(nowhere, "+", yes, useVar(v));
+    e.t = "number";
+    give e;
+  }
+  immortal e = assign(nowhere, "+", useVar(v), value);
+  e.t = "number";
+  give e;
+}
+// Marks an expression that has been checked, so that it is not checked again.
+reveal ritual finished(e: Expr): Expr { e.done = yes; give e; }
+
+// ---- Types ----
+
+reveal ritual isTensor(t: words): thuth { give (isArray(t) || isGrid(t)) && isSmall(elem(t)); }
+reveal ritual isFloats(t: words): thuth { give isTensor(t) && elem(t) === "float"; }
+reveal ritual isNumbers(t: words): thuth { give isGrid(t) || isArray(t) && num(elem(t)) === "number"; }
+
+// Whether t was declared with "runes", "archetype" or "spirit".
+reveal ritual isDeclared(t: words): thuth {
+  give !isArray(t) && !isGrid(t) && t !== "number" && !isSmall(t) && t !== "thuth" && t !== "words" && t !== "void";
+}
+
+reveal ritual fieldOf(r: Archetype, name: words): number { give r.fields.findIndex(f => f.name === name); }
+
+reveal archetype Entry { key: words, value: words }
+// The types of the keys and values of a tome. The one of a key has no comma.
+reveal ritual entryOf(t: words): Entry {
+  immortal at = t.indexOf(", ");
+  give evoke Entry { key: t.substring(5, at), value: t.substring(at + 2, t.length - 1) };
+}
+
+// Whether a "have" can be used as a "want" without changing it.
+reveal ritual becomes(c: Checker, have: words, want: words): thuth {
+  ask (have === want) give yes;
+  ask (isMaybe(want)) give have === nothing || becomes(c, base(have), base(want));
+  ask (!c.spirits.has(want)) give no;
+  ask (c.spirits.has(have)) give c.spirits[have].of.every(o => becomes(c, o.t, want));
+  give c.spirits[want].of.some(o => o.t === have);
+}
+
+ritual maybeVoid(t: words): words {
+  give `this may be void: it is ${t}; first ask (x !== void), or ask (immortal x := ...), or give a fallback: ... ?? other (a mortal that changes has to be asked about as an immortal)`;
+}
+
+// Requires that a value is there.
+reveal ritual solid(pos: Pos, t: words) falters Problem { ask (isMaybe(t)) falter bad(pos, maybeVoid(t)); }
+
+// The type of something that is either a t or a u, or "".
+reveal ritual joined(c: Checker, t: words, u: words, hint: words): words {
+  ask (t === u) give t;
+  ask (hint !== "" && becomes(c, t, hint) && becomes(c, u, hint)) give hint;
+  ask (t === nothing || u === nothing) {
+    immortal one = t === nothing ? u : t;
+    give num(one) === "number" || one === "thuth" || c.runes.has(one) ? "" : base(one) + "?";
+  }
+  give becomes(c, t, u) ? u : becomes(c, u, t) ? t : "";
+}
+
+// The first type in a t that only exists in Ritual, or "": a tome, a spirit or
+// something that may be void.
+ritual confined(c: Checker, given: words, seen: tome<words, thuth>): words {
+  mortal t = given;
+  chant (isArray(t) || isGrid(t)) t = elem(t);
+  ask (isTome(t) || isMaybe(t)) give t;
+  ask (seen.has(t)) give "";
+  seen[t] = yes;
+  ask (c.spirits.has(t)) give nothing;
+  ask (c.archetypes.has(t)) chant (immortal f of c.archetypes[t].fields) {
+    immortal inner = confined(c, f.t, seen);
+    ask (inner !== "") give inner;
+  }
+  give "";
+}
+reveal ritual holdsTome(c: Checker, t: words): thuth { give confined(c, t, {}) !== ""; }
+
+// Requires that a value that leaves the program has no such type in it.
+reveal ritual noTomes(c: Checker, t: words, pos: Pos, where_: words) falters Problem {
+  immortal inner = confined(c, t, {});
+  ask (inner === "") give;
+  ask (isTome(inner)) falter bad(pos, `a tome cannot ${where_} yet; use its keys() and values()`);
+  falter bad(pos, `${t} cannot ${where_} yet, because it is or has a spirit or something that may be void`);
+}
+
+// Checks === and !== where a side may be void or is a spirit. Gives whether that is so.
+reveal ritual compared(c: Checker, l: words, r: words, pos: Pos): thuth falters Problem {
+  ask (l === nothing || r === nothing) {
+    immortal t = l === nothing ? r : l;
+    ask (!isMaybe(t)) falter bad(pos, `this is always there: it is ${t}, not ${t}?`);
+    give yes;
+  }
+  ask (!isMaybe(l) && !isMaybe(r) && !c.spirits.has(l) && !c.spirits.has(r)) give no;
+  ask (base(l) === "words" || base(r) === "words") falter bad(pos, `cannot compare ${l} with ${r}; ${maybeVoid("words?")}`);
+  ask (becomes(c, l, r) || becomes(c, r, l) || becomes(c, base(l), base(r)) || becomes(c, base(r), base(l))) give yes;
+  falter bad(pos, `cannot compare ${l} with ${r}`);
+}
+
+// ---- Spirits ----
+
+// Checks the declarations of spirits, and gives their archetypes tags.
+reveal ritual declareSpirits(c: Checker) falters Problem {
+  immortal p = c.prog;
+  chant (immortal s of p.spirits) {
+    ask (c.spirits.has(s.name)) falter bad(s.pos, `spirit '${s.name}' is already declared`);
+    notNamed(c, s.name, s.pos);
+    c.spirits[s.name] = s;
+    chant (immortal o of s.of) {
+      ask (!c.archetypes.has(o.t) || o.t === artifact) falter bad(o.pos, `'${o.name}' is not an archetype, and a spirit can only be one of several archetypes`);
+      ask (p.tags.has(o.t)) continue;
+      p.kinds.push(o.t);
+      p.tags[o.t] = p.kinds.length;
+    }
+  }
+  // Find archetypes that can be made at all: all of their fields can be, and of a spirit one is enough.
+  immortal can: tome<words, thuth> = {};
+  mortal changed = yes;
+  chant (changed) {
+    changed = no;
+    chant (immortal r of p.archetypes) ask (!can.has(r.name) && r.fields.every(f => makable(c, can, f.t))) { can[r.name] = yes; changed = yes; }
+    chant (immortal s of p.spirits) ask (!can.has(s.name) && s.of.some(o => makable(c, can, o.t))) { can[s.name] = yes; changed = yes; }
+  }
+  chant (immortal r of p.archetypes) ask (!can.has(r.name)) {
+    falter bad(r.pos, `archetype '${r.name}' can never be made, because each one needs another one first; use an array: ${r.name}[], or allow that there is none: ${r.name}?`);
+  }
+}
+ritual makable(c: Checker, can: tome<words, thuth>, t: words): thuth { give can.has(t) || !c.archetypes.has(t) && !c.spirits.has(t); }
+
+// The spirit that a type is, also if it may be void.
+reveal ritual spiritOf(c: Checker, t: words): Spirit? { give c.spirits.has(base(t)) ? c.spirits[base(t)] : void; }
+
+// The archetype that a name means where s is expected. A file does not have to summon the
+// archetypes of a spirit to ask for them.
+reveal ritual kindNamed(c: Checker, s: Spirit?, name: words, pos: Pos): words {
+  immortal t = typeNamed(c.prog, name, pos);
+  ask (s === void || becomes(c, t, s.name)) give t;
+  immortal at = s.of.findIndex(o => o.name === name);
+  give at < 0 ? t : s.of[at].t;
+}
+
+// Finds a field that all archetypes of a spirit have at the same place.
+reveal ritual shared(c: Checker, s: Spirit, name: words, pos: Pos): number falters Problem {
+  immortal one = s.of[0].name;
+  immortal first = c.archetypes[s.of[0].t];
+  immortal place = fieldOf(first, name);
+  chant (immortal o of s.of) {
+    immortal r = c.archetypes[o.t];
+    immortal i = fieldOf(r, name);
+    ask (i < 0) falter bad(pos, `${o.name} has no field '${name}', so this only works after asking what it is: divine (x) { ${one} y => ... }`);
+    ask (r.fields[i].t !== first.fields[place].t) falter bad(pos, `the field '${name}' is ${first.fields[place].t} in ${one}, but ${r.fields[i].t} in ${o.name}`);
+    ask (i !== place) falter bad(pos, `the field '${name}' has to be at the same place in all of them, but it is number ${place + 1} in ${one} and number ${i + 1} in ${o.name}`);
+  }
+  give place;
+}
+
+// ---- What is known ----
+
+reveal ritual both(a: Fact[], b: Fact[]): Fact[] {
+  ask (b.length === 0) give a;
+  immortal out = a.map(f => f);
+  chant (immortal f of b) out.push(f);
+  give out;
+}
+
+reveal ritual knownAs(c: Checker, v: Var): words {
+  chant (mortal i = c.known.length - 1; i >= 0; i--) ask (c.known[i].v === v) give c.known[i].t;
+  give "";
+}
+
+// The variable that e is, if it always has the same value.
+ritual steady(c: Checker, e: Expr): Var? {
+  ask (!(e is Ident) || e.v === void) give void;
+  immortal v = lookup(c, e.name, e.pos);
+  ask (v === void || !v.fixed && (v.global || c.changes.has(v.name))) give void;
+  give v;
+}
+
+// What a condition, which has been checked, says about variables if it is yes, and if it
+// is no.
+reveal archetype Learned { yea: Fact[], nay: Fact[] }
+reveal ritual learn(c: Checker, e: Expr): Learned {
+  immortal none = evoke Learned { yea: [], nay: [] };
+  divine (e) {
+    Unary x => {
+      ask (x.op !== "!") give none;
+      immortal l = learn(c, x.x);
+      give evoke Learned { yea: l.nay, nay: l.yea };
+    }
+    Logical x => {
+      immortal l = learn(c, x.l);
+      immortal r = learn(c, x.r);
+      ask (x.op === "&&") give evoke Learned { yea: both(l.yea, r.yea), nay: [] };
+      ask (x.op === "||") give evoke Learned { yea: [], nay: both(l.nay, r.nay) };
+      give none;
+    }
+    Is x => {
+      ask (immortal v := steady(c, x.x)) give evoke Learned { yea: [evoke Fact { v, t: x.kind }], nay: [] };
+      give none;
+    }
+    Binary x => {
+      immortal left = x.l.t === nothing || isVoid(x.l);
+      ask (!left && !isVoid(x.r)) give none;
+      immortal other = left ? x.r : x.l;
+      immortal v = steady(c, other);
+      ask (v === void || x.op !== "===" && x.op !== "!==") give none;
+      immortal there = [evoke Fact { v, t: base(other.t) }];
+      give x.op === "===" ? evoke Learned { yea: [], nay: there } : evoke Learned { yea: there, nay: [] };
+    }
+    else => give none;
+  }
+}
+ritual isVoid(e: Expr): thuth { give e is VoidLit; }
+
+immortal changing: tome<words, thuth> = {
+  "=": yes, "+=": yes, "-=": yes, "*=": yes, "/=": yes, "%=": yes, "**=": yes, "&=": yes, "|=": yes, "^=": yes, "<<=": yes, ">>=": yes, ">>>=": yes,
+  "++": yes, "--": yes
+};
+
+// The names that code assigns to.
+reveal ritual changedIn(body: Stmt[]): tome<words, thuth> {
+  immortal out: tome<words, thuth> = {};
+  chant (immortal n of nodesOf(body)) divine (n) {
+    Assign x => noteTarget(out, x.target);
+    Update x => noteTarget(out, x.target);
+    Call x => { chant (immortal a of x.args) ask (a is Lambda) lookInside(out, a); } // functions are only parsed when they are used
+    else => { }
+  }
+  give out;
+}
+ritual noteTarget(out: tome<words, thuth>, e: Expr) { ask (e is Ident) out[e.name] = yes; }
+ritual lookInside(out: tome<words, thuth>, l: Lambda) {
+  chant (mortal i = l.start; i < l.end; i++) {
+    immortal t = l.toks[i];
+    ask (t.kind !== Kind.Name) continue;
+    immortal after = i + 1 < l.end && l.toks[i + 1].kind === Kind.Mark && changing.has(l.toks[i + 1].text);
+    immortal before = i > l.start && l.toks[i - 1].kind === Kind.Mark && (l.toks[i - 1].text === "++" || l.toks[i - 1].text === "--");
+    ask (after || before) out[t.text] = yes;
+  }
+}
+
+// Whether a t has floats, which a gradient is about. The others, such as numbers, are settings.
+reveal ritual learns(c: Checker, t: words, seen: tome<words, thuth>): thuth {
+  ask (t === "float" || isFloats(t)) give yes;
+  ask (isNumbers(t)) give no;
+  ask (isArray(t)) give learns(c, elem(t), seen);
+  ask (seen.has(t)) give no;
+  seen[t] = yes;
+  give c.archetypes.has(t) && c.archetypes[t].fields.some(f => learns(c, f.t, seen));
+}

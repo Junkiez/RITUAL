@@ -1,0 +1,234 @@
+// What a program is made of: the parser builds it, the checker completes it, and the
+// generator reads it. See compiler/ast.go for the same in Go.
+
+summon { Pos, Token } from "./lexer.rit";
+
+reveal archetype Param { name: words, t: words, pos: Pos }
+
+reveal archetype Runes { name: words, names: words[] }
+reveal archetype Archetype { name: words, pos: Pos, fields: Param[] }
+reveal archetype Spirit { name: words, pos: Pos, of: Param[] }
+
+reveal archetype Var {
+  name: words, t: words, fixed: thuth, global: thuth, index,
+  fn: Func?,             // the ritual that has it, unless it is global
+  captured: thuth        // a copy, in an arm of a coven, of a variable around it
+}
+// A variable around an arm of a coven, and the copy in the arm.
+reveal archetype Capture { from: Var, to: Var }
+
+// A use of an enchantment or ward: @name(args)
+reveal archetype Charm { name: words, pos: Pos, args: Expr[] }
+
+reveal archetype Func {
+  name: words, pos: Pos, params: Param[], result: words, body: Stmt[],
+  exported: thuth,
+  declared: thuth,       // it comes from outside
+  from: words,           // the JS module that has it; "" means a global
+  falters: words,        // what it can falter with, or ""
+  distant: thuth,        // declared, and answers later
+  waits: thuth,
+  explicitResult: thuth,
+
+  vars: Var[],
+  outer: Func?,          // for an arm of a coven: the ritual around it
+  captures: Capture[],
+  hint: words,           // what the arm should give, if known
+  given: thuth,          // the arm has a "give", so its result is known
+  never: thuth,          // the arm never ends normally
+  stops: thuth,          // it may run under a deadline, so it has to look at the clock
+  recurs: thuth,         // it may call itself, directly or through others
+  locals: words[],       // types, with the parameters first
+  user, id,              // its index in the module, and the number of its frames if it waits
+  watched: Curse?,       // for the check of a curse
+
+  relic: words?,         // for one that should not be used anymore: what to do instead, or ""
+  charms: Charm[],       // outermost first; gone after weaving
+  inner: Func?,          // what a wrapper made by weave passes its arguments to
+  hidden: thuth,         // only reachable through its wrapper
+  charmPos: Pos?,        // of a ready-made enchantment, whose own positions mean nothing
+  charm: words,          // where a wrapper comes from, for messages
+  op: words,             // for a sigil: its operator
+  kind: words            // "ward" or "curse"; otherwise it is a ritual
+}
+
+reveal ritual makeFunc(name: words, pos: Pos): Func {
+  give evoke Func {
+    name, pos, params: [], result: "void", body: [], exported: no, declared: no, from: "", falters: "", distant: no, waits: no, explicitResult: no,
+    vars: [], outer: void, captures: [], hint: "", given: no, never: no, stops: no, recurs: no, locals: [], user: 0, id: 0, watched: void,
+    relic: void, charms: [], inner: void, hidden: no, charmPos: void, charm: "", op: "", kind: "",
+  };
+}
+
+// Names a ritual or sigil in messages.
+reveal ritual title(f: Func): words { give (f.op !== "" ? "sigil '" : "ritual '") + f.name + "'"; }
+
+// ---- Expressions ----
+//
+// All of them start with the same fields:
+//   t     its type, from the checker
+//   to    float or byte if the value is stored as that, so it has to be rounded
+//   from  float or byte if the value was read from one, so it needs no rounding
+//   swap  what the checker made of it, instead of the expression
+//   done  whether it is checked
+
+reveal spirit Expr {
+  NumLit, StrLit, BoolLit, VoidLit, TemplateLit, ArrayLit, ArchetypeLit, Ident, Unary, Binary, Logical, Ternary, Assign, Update,
+  Call, Member, Index, Is, Lambda, Pass, Salvage, Coven, CharmArg, Held
+}
+
+reveal archetype NumLit { pos: Pos, t: words, to: words, from: words, swap: Flow?, done: thuth, val }
+reveal archetype StrLit { pos: Pos, t: words, to: words, from: words, swap: Flow?, done: thuth, val: words }
+reveal archetype BoolLit { pos: Pos, t: words, to: words, from: words, swap: Flow?, done: thuth, val: thuth }
+reveal archetype VoidLit { pos: Pos, t: words, to: words, from: words, swap: Flow?, done: thuth }
+reveal archetype TemplateLit { pos: Pos, t: words, to: words, from: words, swap: Flow?, done: thuth, parts: Expr[] }
+// "dims" are there if this makes a grid; then elems has all the numbers.
+reveal archetype ArrayLit { pos: Pos, t: words, to: words, from: words, swap: Flow?, done: thuth, elems: Expr[], dims: number[]? }
+reveal archetype FieldInit { name: words, pos: Pos, value: Expr, index }
+reveal archetype ArchetypeLit { pos: Pos, t: words, to: words, from: words, swap: Flow?, done: thuth, name: words, fields: FieldInit[] }
+reveal archetype Ident { pos: Pos, t: words, to: words, from: words, swap: Flow?, done: thuth, name: words, v: Var? }
+// In these three, "call" is what a sigil makes of the operator.
+reveal archetype Unary { pos: Pos, t: words, to: words, from: words, swap: Flow?, done: thuth, op: words, x: Expr, call: Call? }
+reveal archetype Binary { pos: Pos, t: words, to: words, from: words, swap: Flow?, done: thuth, op: words, l: Expr, r: Expr, call: Call? }
+reveal archetype Assign { pos: Pos, t: words, to: words, from: words, swap: Flow?, done: thuth, op: words, target: Expr, value: Expr, call: Call? }
+reveal archetype Logical { pos: Pos, t: words, to: words, from: words, swap: Flow?, done: thuth, op: words, l: Expr, r: Expr, cond: thuth }
+reveal archetype Ternary { pos: Pos, t: words, to: words, from: words, swap: Flow?, done: thuth, cond: Expr, yea: Expr, nay: Expr }
+reveal archetype Update { pos: Pos, t: words, to: words, from: words, swap: Flow?, done: thuth, op: words, prefix: thuth, target: Expr }
+reveal archetype Call {
+  pos: Pos, t: words, to: words, from: words, swap: Flow?, done: thuth, callee: Expr, args: Expr[],
+  fn: Func?, flow: Flow?, builtin: words, // one of these says what it does
+  piped: thuth                            // written as x |> f
+}
+reveal archetype Member { pos: Pos, t: words, to: words, from: words, swap: Flow?, done: thuth, x: Expr, name: words, rune, field, flow: Flow? }
+reveal archetype Index { pos: Pos, t: words, to: words, from: words, swap: Flow?, done: thuth, x: Expr, i: Expr, more: Expr[], make: words, flat: thuth }
+reveal archetype Is { pos: Pos, t: words, to: words, from: words, swap: Flow?, done: thuth, x: Expr, name: words, kind: words, tag }
+// The tokens of the body are kept to parse it again: from start up to end.
+reveal archetype Lambda {
+  pos: Pos, t: words, to: words, from: words, swap: Flow?, done: thuth, params: Declarator[], body: Expr,
+  toks: Token[], start, end, types: tome<words, words>
+}
+// Calls fn with the parameters of the current wrapper, by index.
+reveal archetype Pass { pos: Pos, t: words, to: words, from: words, swap: Flow?, done: thuth, fn: Func, args: number[], vars: Var[] }
+reveal archetype Salvage {
+  pos: Pos, t: words, to: words, from: words, swap: Flow?, done: thuth, x: Expr,
+  other: Expr?, body: Block?, // one of them
+  why: Declarator?, stmt: thuth
+}
+reveal archetype Arm { fn: Func, decl: Declarator?, fixed: thuth }
+reveal archetype Coven {
+  pos: Pos, t: words, to: words, from: words, swap: Flow?, done: thuth, clash: thuth, first: thuth, limit: Expr?,
+  loop: Declarator?, loopFixed: thuth, over: Expr?, arms: Arm[], stmt: thuth, falters: words
+}
+// A value given to an enchantment; it does not see the names inside.
+reveal archetype CharmArg { pos: Pos, t: words, to: words, from: words, swap: Flow?, done: thuth, x: Expr }
+
+// An operand of a sigil that is there already.
+reveal archetype Held { pos: Pos, t: words, to: words, from: words, swap: Flow?, done: thuth, place: Place? }
+
+// Where the generator finds a value: in a local, a variable, a field of the archetype in a
+// local, or an element of the array in a local.
+reveal spirit Place { InLocal, InVar, InField, InArray }
+reveal archetype InLocal { at, cell } // -1 without a cell; see "Gradients" in generator.rit
+reveal archetype InVar { v: Var }
+reveal archetype InField { at, m: Member }
+reveal archetype InArray { at, places: number[], ix: Index }
+
+// Statements, and then a value.
+reveal archetype Flow { body: Stmt[], out: Expr? }
+
+reveal ritual numLit(pos: Pos, val): NumLit { give evoke NumLit { pos, t: "", to: "", from: "", swap: void, done: no, val }; }
+reveal ritual strLit(pos: Pos, val: words): StrLit { give evoke StrLit { pos, t: "", to: "", from: "", swap: void, done: no, val }; }
+reveal ritual boolLit(pos: Pos, val: thuth): BoolLit { give evoke BoolLit { pos, t: "", to: "", from: "", swap: void, done: no, val }; }
+reveal ritual voidLit(pos: Pos): VoidLit { give evoke VoidLit { pos, t: "", to: "", from: "", swap: void, done: no }; }
+reveal ritual templateLit(pos: Pos): TemplateLit { give evoke TemplateLit { pos, t: "", to: "", from: "", swap: void, done: no, parts: [] }; }
+reveal ritual arrayLit(pos: Pos, elems: Expr[]): ArrayLit { give evoke ArrayLit { pos, t: "", to: "", from: "", swap: void, done: no, elems, dims: void }; }
+reveal ritual archetypeLit(pos: Pos, name: words): ArchetypeLit { give evoke ArchetypeLit { pos, t: "", to: "", from: "", swap: void, done: no, name, fields: [] }; }
+reveal ritual ident(pos: Pos, name: words): Ident { give evoke Ident { pos, t: "", to: "", from: "", swap: void, done: no, name, v: void }; }
+reveal ritual unary(pos: Pos, op: words, x: Expr): Unary { give evoke Unary { pos, t: "", to: "", from: "", swap: void, done: no, op, x, call: void }; }
+reveal ritual binary(pos: Pos, op: words, l: Expr, r: Expr): Binary { give evoke Binary { pos, t: "", to: "", from: "", swap: void, done: no, op, l, r, call: void }; }
+reveal ritual assign(pos: Pos, op: words, target: Expr, value: Expr): Assign { give evoke Assign { pos, t: "", to: "", from: "", swap: void, done: no, op, target, value, call: void }; }
+reveal ritual logical(pos: Pos, op: words, l: Expr, r: Expr): Logical { give evoke Logical { pos, t: "", to: "", from: "", swap: void, done: no, op, l, r, cond: no }; }
+reveal ritual ternary(pos: Pos, cond: Expr, yea: Expr, nay: Expr): Ternary { give evoke Ternary { pos, t: "", to: "", from: "", swap: void, done: no, cond, yea, nay }; }
+reveal ritual update(pos: Pos, op: words, prefix: thuth, target: Expr): Update { give evoke Update { pos, t: "", to: "", from: "", swap: void, done: no, op, prefix, target }; }
+reveal ritual makeCall(pos: Pos, callee: Expr, args: Expr[]): Call { give evoke Call { pos, t: "", to: "", from: "", swap: void, done: no, callee, args, fn: void, flow: void, builtin: "", piped: no }; }
+reveal ritual member(pos: Pos, x: Expr, name: words): Member { give evoke Member { pos, t: "", to: "", from: "", swap: void, done: no, x, name, rune: -1, field: -1, flow: void }; }
+reveal ritual indexed(pos: Pos, x: Expr, i: Expr): Index { give evoke Index { pos, t: "", to: "", from: "", swap: void, done: no, x, i, more: [], make: "", flat: no }; }
+reveal ritual isA(pos: Pos, x: Expr, name: words): Is { give evoke Is { pos, t: "", to: "", from: "", swap: void, done: no, x, name, kind: "", tag: 0 }; }
+reveal ritual makePass(pos: Pos, fn: Func, args: number[]): Pass { give evoke Pass { pos, t: "", to: "", from: "", swap: void, done: no, fn, args, vars: [] }; }
+reveal ritual makeSalvage(pos: Pos, x: Expr): Salvage { give evoke Salvage { pos, t: "", to: "", from: "", swap: void, done: no, x, other: void, body: void, why: void, stmt: no }; }
+reveal ritual makeCoven(pos: Pos, clash_: thuth): Coven {
+  give evoke Coven {
+    pos, t: "", to: "", from: "", swap: void, done: no, clash: clash_, first: no, limit: void,
+    loop: void, loopFixed: no, over: void, arms: [], stmt: no, falters: "",
+  };
+}
+reveal ritual held(pos: Pos, t: words): Held { give evoke Held { pos, t, to: "", from: "", swap: void, done: no, place: void }; }
+reveal ritual charmArg(pos: Pos, x: Expr): CharmArg { give evoke CharmArg { pos, t: "", to: "", from: "", swap: void, done: no, x }; }
+
+// ---- Statements ----
+
+reveal spirit Stmt { VarDecl, ExprStmt, Block, If, While, DoWhile, For, ForOf, Return, Doom, Falter, Bury, Curse, Branch }
+
+// Any part of a program.
+reveal spirit Node {
+  NumLit, StrLit, BoolLit, VoidLit, TemplateLit, ArrayLit, ArchetypeLit, Ident, Unary, Binary, Logical, Ternary, Assign, Update,
+  Call, Member, Index, Is, Lambda, Pass, Salvage, Coven, CharmArg, Held,
+  VarDecl, ExprStmt, Block, If, While, DoWhile, For, ForOf, Return, Doom, Falter, Bury, Curse, Branch
+}
+
+reveal archetype Declarator { name: words, pos: Pos, t: words, start: Expr?, v: Var? }
+reveal archetype VarDecl { fixed: thuth, decls: Declarator[] }
+reveal archetype ExprStmt { x: Expr }
+reveal archetype Block { body: Stmt[] }
+reveal archetype If { cond: Expr, then: Stmt, other: Stmt?, divined: Divine? }
+// Noted at the first "ask" that a divine becomes.
+reveal archetype Divine { pos: Pos, x: Expr, kinds: Param[], values: Expr[], nothing: thuth, last: If? }
+// "outer" is how many variables there are before the body.
+reveal archetype While { cond: Expr, body: Stmt, outer }
+reveal archetype DoWhile { body: Stmt, cond: Expr, outer }
+reveal archetype For { init: Stmt?, cond: Expr?, post: Expr?, body: Stmt, outer }
+reveal archetype ForOf { index: Declarator?, decl: Declarator, fixed: thuth, x: Expr, body: Stmt, to: Stmt?, outer }
+reveal archetype Return { pos: Pos, x: Expr? }
+reveal archetype Doom { x: Expr }
+reveal archetype Falter { pos: Pos, x: Expr }
+reveal archetype Bury { pos: Pos, body: Stmt }
+reveal archetype Curse { cond: Expr, fn: Func, locals: words[], check: Func?, state, sources: tome<words, thuth> }
+reveal archetype Branch { lift: thuth, pos: Pos, next: thuth } // next: continue instead of banish
+
+reveal ritual declarator(name: words, pos: Pos, t: words, start: Expr?): Declarator { give evoke Declarator { name, pos, t, start, v: void }; }
+
+// ---- The program ----
+
+reveal archetype Enchantment { name: words, params: Param[], toks: Token[], body, ready: thuth }
+// A ritual for any type.
+reveal archetype Template { name: Token, toks: Token[], start, names: words[], sketch: Func, ready: thuth, made: tome<words, Func> }
+
+reveal archetype Link { file, name: words }
+reveal archetype Imported { name: Token, here: Token }
+reveal archetype Summons { file, end, names: Imported[] }
+reveal archetype SourceFile {
+  path: words, toks: Token[],
+  types: tome<words, words>,    // names of its archetypes and runes -> their names in the whole program
+  declared: tome<words, thuth>, // its names -> whether they are revealed
+  links: tome<words, Link>,     // what it summons, by its name here
+  summons: tome<number, Summons>,
+  parsed: thuth
+}
+
+reveal archetype Program {
+  runes: Runes[], archetypes: Archetype[], spirits: Spirit[], funcs: Func[], curses: Curse[], main: Func,
+  enchantments: tome<words, Enchantment>, wards: tome<words, Func>, templates: tome<words, Template[]>,
+  ready,                        // the file with the ready-made rituals, or 0 if they are not needed
+  runeNames: tome<words, thuth>,
+  kinds: words[],               // archetypes that belong to a spirit
+  tags: tome<words, number>,    // their places in kinds, from 1 on
+  files: SourceFile[], sources: tome<words, words>, warnings: words[]
+}
+
+reveal ritual newProgram(): Program {
+  immortal main = makeFunc("$main", evoke Pos { line: 1, col: 1, file: 0 });
+  give evoke Program {
+    runes: [], archetypes: [], spirits: [], funcs: [], curses: [], main, enchantments: {}, wards: {}, templates: {},
+    ready: 0, runeNames: {}, kinds: [], tags: {}, files: [], sources: {}, warnings: [],
+  };
+}

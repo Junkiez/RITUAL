@@ -1,0 +1,11 @@
+// Only what is revealed can be summoned by other files.
+reveal runes Phase { New, Waxing, Full, Waning }
+
+immortal month = 29.53; // days
+
+reveal ritual phaseOn(day): Phase {
+  immortal part = (day % month) / month;
+  ask (part < 0.03 || part > 0.97) give Phase.New;
+  ask (Math.abs(part - 0.5) < 0.03) give Phase.Full;
+  give part < 0.5 ? Phase.Waxing : Phase.Waning;
+}

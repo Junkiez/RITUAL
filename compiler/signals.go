@@ -6,17 +6,32 @@ import "strings"
 // out what a condition reads, and calls the curse's check right after every
 // write to one of those sources. Nothing is subscribed or polled at run time.
 //
-// Essences and arrays can be shared by any number of variables, so their
+// Archetypes and arrays can be shared by any number of variables, so their
 // contents are tracked by type: a condition that reads b.x depends on field x
 // of every Ball. That may cause a needless check, but never misses a change.
 
 // source is something that a condition can depend on: "var N" for a global,
-// "Essence.field", or an array type.
+// "Archetype.field", or an array type.
 type source string
 
-func varSource(v *Var) source                      { return source("var " + v.Name) } // globals have unique names
-func fieldSource(essence Type, name string) source { return source(string(essence) + "." + name) }
-func arraySource(t Type) source                    { return source(t) }
+func varSource(v *Var) source                        { return source("var " + v.Name) } // globals have unique names
+func fieldSource(archetype Type, name string) source { return source(string(archetype) + "." + name) }
+
+// fieldSources does that for an archetype or for any of a spirit.
+func fieldSources(p *Program, t Type, name string) []source {
+	for _, s := range p.Spirits {
+		if Type(s.Name) == t {
+			var out []source
+			for _, o := range s.Of {
+				out = append(out, fieldSource(o.Type, name))
+			}
+			return out
+		}
+	}
+	return []source{fieldSource(t, name)}
+}
+
+func arraySource(t Type) source { return source(t) }
 
 // sources returns what a condition reads, also through the rituals it calls.
 func (c *checker) sources(cond Expr) map[source]bool {
@@ -25,14 +40,19 @@ func (c *checker) sources(cond Expr) map[source]bool {
 
 	var deep func(t Type) // everything that converting a t to words reads
 	deep = func(t Type) {
-		if t.isGrid() {
+		t = t.base()
+		if s := c.spirits[t]; s != nil {
+			for _, o := range s.Of {
+				deep(o.Type)
+			}
+		} else if t.isGrid() {
 			out[arraySource(t)] = true
 		} else if t.isArray() {
 			if !out[arraySource(t)] {
 				out[arraySource(t)] = true
 				deep(t.elem())
 			}
-		} else if r := c.essences[string(t)]; r != nil {
+		} else if r := c.archetypes[string(t)]; r != nil {
 			for _, f := range r.Fields {
 				if s := fieldSource(t, f.Name); !out[s] {
 					out[s] = true
@@ -70,7 +90,9 @@ func (c *checker) sources(cond Expr) map[source]bool {
 				return
 			}
 			if n.Field >= 0 {
-				out[fieldSource(n.X.typ(), n.Name)] = true
+				for _, s := range fieldSources(c.prog, n.X.typ(), n.Name) {
+					out[s] = true
+				}
 			} else if n.X.typ().isArray() || n.X.typ().isGrid() {
 				out[arraySource(n.X.typ())] = true
 			}
@@ -129,7 +151,7 @@ func (c *checker) sources(cond Expr) map[source]bool {
 				changes()
 			case n.Builtin == "Math.random":
 				reject("a curse cannot watch Math.random()")
-			case !strings.Contains(n.Builtin, ".") || n.Builtin == "console.log" || strings.HasSuffix(n.Builtin, ".stringify") || strings.HasPrefix(n.Builtin, "grid."):
+			case !strings.Contains(n.Builtin, ".") || n.Builtin == "console.log" || strings.HasSuffix(n.Builtin, ".imprint") || strings.HasPrefix(n.Builtin, "grid."):
 				if m, ok := n.Callee.(*Member); ok && m.X.typ() != "" {
 					deep(m.X.typ())
 				}
@@ -188,6 +210,14 @@ func (g *generator) notify(s source) {
 			g.noDeadline()
 			g.op("call", g.user[cu.check])
 			g.op("f64.store", deadline)
+		}
+	}
+}
+
+func (g *generator) notifyField(m *Member) {
+	if len(g.curses) > 0 {
+		for _, s := range fieldSources(g.prog, m.X.typ(), m.Name) {
+			g.notify(s)
 		}
 	}
 }

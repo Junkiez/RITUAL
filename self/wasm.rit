@@ -1,0 +1,330 @@
+// Writes WebAssembly, like compiler/wasm.go.
+
+summon { opcodeLines } from "./texts.rit";
+
+reveal ritual add(out: byte[], more: byte[]) { chant (mortal i = 0; i < more.length; i++) out.push(more[i]); }
+
+// ---- Numbers ----
+
+ritual uleb(out: byte[], n) {
+  mortal v = n;
+  chant (v >= 128) {
+    out.push(v % 128 + 128);
+    v = Math.floor(v / 128);
+  }
+  out.push(v);
+}
+
+ritual sleb(out: byte[], n) {
+  mortal v = n;
+  chant {
+    immortal low = v - Math.floor(v / 128) * 128;
+    v = Math.floor(v / 128);
+    ask (v === 0 && low < 64 || v === -1 && low >= 64) { out.push(low); give; }
+    out.push(low + 128);
+  }
+}
+
+// The same for a whole number of up to 64 bits, which may be too long for a number.
+ritual slebOf(out: byte[], s: words) {
+  immortal negative = s.startsWith("-");
+  immortal part = range(10).map(_ => 0); // 7 bits each, the lowest first
+  chant (mortal i = negative ? 1 : 0; i < s.length; i++) {
+    mortal more = s.charCodeAt(i) - 48;
+    chant (immortal k := range(10)) {
+      immortal v = part[k] * 10 + more;
+      part[k] = v & 127;
+      more = v >> 7;
+    }
+  }
+  ask (negative) {
+    mortal more = 1;
+    chant (immortal k := range(10)) {
+      immortal v = 127 - part[k] + more;
+      part[k] = v & 127;
+      more = v >> 7;
+    }
+  }
+  immortal rest = negative ? 127 : 0;
+  mortal n = 10;
+  chant (n > 1 && part[n - 1] === rest && (part[n - 2] >= 64) === negative) n--;
+  chant (immortal k := range(n)) out.push(k < n - 1 ? part[k] + 128 : part[k]);
+}
+
+reveal ritual u32(out: byte[], n) { chant (immortal i := range(4)) out.push(n >>> 8 * i & 255); }
+
+// The 8 bytes of a number.
+reveal ritual f64(out: byte[], n) {
+  mortal x = Math.abs(n);
+  mortal high = 0;
+  mortal low = 0;
+  ask (n !== n) { high = 0x7FF80000; low = 1; }
+  else ask (x === Infinity) high = 0x7FF00000;
+  else ask (x > 0) {
+    mortal e = 0;
+    chant (x >= 2) { x /= 2; e++; }
+    chant (x < 1 && e > -1022) { x *= 2; e--; }
+    immortal whole = x >= 1; // otherwise it is too small for the usual form
+    immortal rest = (whole ? x - 1 : x) * 4503599627370496;
+    low = rest % 4294967296;
+    high = Math.floor(rest / 4294967296) + (whole ? (e + 1023) * 1048576 : 0);
+  }
+  ask (n < 0 || n === 0 && 1 / n < 0) high += 2147483648;
+  u32(out, low);
+  u32(out, high);
+}
+
+// Rounds to 32 bits.
+reveal ritual asFloat(x): number {
+  immortal one: float[] = [x];
+  give one[0];
+}
+
+// The 4 bytes of a number, rounded.
+ritual f32(out: byte[], n) {
+  mortal x = Math.abs(asFloat(n));
+  mortal bits = 0;
+  ask (n !== n) bits = 0x7FC00000;
+  else ask (x === Infinity) bits = 0x7F800000;
+  else ask (x > 0) {
+    mortal e = 0;
+    chant (x >= 2) { x /= 2; e++; }
+    chant (x < 1 && e > -126) { x *= 2; e--; }
+    bits = x >= 1 ? (x - 1) * 8388608 + (e + 127) * 8388608 : x * 8388608;
+  }
+  ask (n < 0 || n === 0 && 1 / n < 0) bits += 2147483648;
+  u32(out, bits);
+}
+
+reveal ritual text(out: byte[], s: words) {
+  immortal bytes = toUtf8(s);
+  uleb(out, bytes.length);
+  add(out, bytes);
+}
+
+// ---- Instructions ----
+
+archetype Opcode { bytes: number[], kind, around: number[] }
+
+ritual hexDigit(c): number { give c > 57 ? c - 87 : c - 48; }
+ritual hex(s: words): number[] { give range(s.length / 2).map(i => hexDigit(s.charCodeAt(2 * i)) * 16 + hexDigit(s.charCodeAt(2 * i + 1))); }
+
+ritual opcodeTable(): tome<words, Opcode> {
+  immortal out: tome<words, Opcode> = {};
+  chant (immortal line of opcodeLines) {
+    immortal part = line.split("|");
+    out[part[0]] = evoke Opcode { bytes: hex(part[1]), kind: Number(part[2]), around: hex(part[3]) };
+  }
+  give out;
+}
+immortal opcodes = opcodeTable();
+
+// A function body under construction.
+reveal archetype Code { bytes: byte[], depth }
+reveal ritual newCode(): Code { give evoke Code { bytes: [], depth: 0 }; }
+
+// Adds an instruction with an operand; "none" stands for the usual one.
+reveal immortal none = -1000000;
+reveal ritual instruct(c: Code, name: words, operand) {
+  immortal o = opcodes[name];
+  immortal out = c.bytes;
+  chant (mortal i = 0; i < o.bytes.length; i++) out.push(o.bytes[i]);
+  divine (o.kind) {
+    0 => { }
+    1 => uleb(out, operand);
+    2 => sleb(out, operand);
+    3 => doom "use f64Const";
+    4 => { out.push(operand === none ? 0x40 : operand); c.depth++; }
+    5 => { chant (immortal b of o.around) out.push(b); uleb(out, operand === none ? 0 : operand); }
+    6 => chant (immortal b of o.around) out.push(b);
+    7 => out.push(operand);
+    else => { chant (immortal b of o.around) out.push(b); out.push(operand); }
+  }
+  ask (name === "end") c.depth--;
+}
+
+reveal ritual f64Const(c: Code, n) {
+  c.bytes.push(0x44);
+  f64(c.bytes, n);
+}
+
+// The code of a type: i for i32, l for i64, f for f64 and v for v128.
+reveal ritual typeByte(letter: words): number { give letter === "i" ? 0x7F : letter === "l" ? 0x7E : letter === "f" ? 0x7C : 0x7B; }
+
+ritual numberOf(s: words): number { give s === "Inf" ? Infinity : s === "-Inf" ? -Infinity : Number(s); }
+
+// Assembles instructions. "name:type" gives a block a result.
+reveal ritual assemble(c: Code, list: words[]) {
+  chant (mortal i = 0; i < list.length; i++) {
+    immortal name = list[i];
+    immortal colon = name.indexOf(":");
+    ask (colon >= 0) {
+      instruct(c, name.substring(0, colon), typeByte(name[colon + 1]));
+      continue;
+    }
+    ask (i + 1 >= list.length || opcodes.has(list[i + 1]) || list[i + 1].includes(":")) {
+      instruct(c, name, none);
+      continue;
+    }
+    i++;
+    immortal given = list[i];
+    ask (name === "f64.const") f64Const(c, numberOf(given));
+    else ask (name === "f32.const") { c.bytes.push(0x43); f32(c.bytes, numberOf(given)); }
+    else ask (name === "i64.const") { c.bytes.push(0x42); slebOf(c.bytes, given); }
+    else instruct(c, name, Number(given));
+  }
+}
+
+// ---- Modules ----
+
+reveal archetype WasmFunc { name: words, params: words, results: words, locals: words, body: byte[] }
+reveal archetype WasmImport { module: words, name: words, params: words, results: words }
+reveal archetype WasmExport { name: words, fn }
+
+reveal archetype Module {
+  imports: WasmImport[], funcs: WasmFunc[],
+  globals: words,    // their types; they start with zero, except for the first one
+  exports: WasmExport[],
+  shared: number[],  // globals that the loader uses, exported as "$.0" and so on
+  data: byte[],      // placed at address 0
+  heap,              // where the first global starts
+  meta: words,       // contents of the "ritual" section
+  cores: byte[]      // the module for other cores, in a section of its own
+}
+
+archetype Types { index: tome<words, number>, all: words[] }
+
+// The number of a signature.
+ritual typeOf(t: Types, params: words, results: words): number {
+  immortal k = params + ">" + results;
+  ask (!t.index.has(k)) {
+    t.index[k] = t.all.length;
+    t.all.push(k);
+  }
+  give t.index[k];
+}
+
+ritual letters(out: byte[], s: words) {
+  uleb(out, s.length);
+  chant (mortal i = 0; i < s.length; i++) out.push(typeByte(s[i]));
+}
+
+ritual counted(n): byte[] { immortal out: byte[] = []; uleb(out, n); give out; }
+
+ritual section(out: byte[], id, body: byte[]) {
+  out.push(id);
+  uleb(out, body.length);
+  add(out, body);
+}
+
+reveal ritual encode(m: Module): byte[] { give encodeAs(m, no, no); }
+
+// One that is bare has no sections besides those that every module has. One that is shared
+// imports its memory, for several threads.
+reveal ritual encodeAs(m: Module, bare: thuth, together: thuth): byte[] {
+  immortal out: byte[] = [0, 97, 115, 109, 1, 0, 0, 0];
+  immortal types = evoke Types { index: {}, all: [] };
+  immortal imports = counted(together ? 1 : m.imports.length);
+  ask (together) {
+    text(imports, "env");
+    text(imports, "memory");
+    chant (immortal b of [2, 3, 1]) imports.push(b);
+    uleb(imports, 65536);
+  }
+  chant (immortal i of m.imports) {
+    text(imports, i.module);
+    text(imports, i.name);
+    imports.push(0);
+    uleb(imports, typeOf(types, i.params, i.results));
+  }
+  immortal decls = counted(m.funcs.length);
+  immortal bodies = counted(m.funcs.length);
+  chant (immortal f of m.funcs) {
+    uleb(decls, typeOf(types, f.params, f.results));
+    immortal b = counted(f.locals.length);
+    chant (mortal i = 0; i < f.locals.length; i++) { b.push(1); b.push(typeByte(f.locals[i])); }
+    uleb(bodies, b.length + f.body.length + 1);
+    add(bodies, b);
+    add(bodies, f.body);
+    bodies.push(0x0B);
+  }
+  immortal sigs = counted(types.all.length);
+  chant (immortal k of types.all) {
+    immortal part = k.split(">");
+    sigs.push(0x60);
+    letters(sigs, part[0]);
+    letters(sigs, part[1]);
+  }
+  section(out, 1, sigs);
+  section(out, 2, imports);
+  section(out, 3, decls);
+  ask (!together) {
+    immortal memory: byte[] = [1, 0];
+    uleb(memory, Math.floor(m.heap / 65536) + 1);
+    section(out, 5, memory);
+  }
+
+  immortal globals = counted(m.globals.length);
+  chant (mortal i = 0; i < m.globals.length; i++) {
+    immortal start = newCode();
+    ask (m.globals[i] === "f") f64Const(start, 0);
+    else instruct(start, "i32.const", i === 0 ? m.heap : 0);
+    globals.push(typeByte(m.globals[i]));
+    globals.push(1);
+    add(globals, start.bytes);
+    globals.push(0x0B);
+  }
+  section(out, 6, globals);
+
+  immortal exports = counted(m.exports.length + m.shared.length + 1);
+  text(exports, "memory");
+  exports.push(2);
+  exports.push(0);
+  chant (immortal e of m.exports) {
+    text(exports, e.name);
+    exports.push(0);
+    uleb(exports, e.fn);
+  }
+  chant (immortal i of m.shared) {
+    text(exports, `$.${i}`);
+    exports.push(3);
+    uleb(exports, i);
+  }
+  section(out, 7, exports);
+  section(out, 10, bodies);
+  ask (bare) give out;
+
+  immortal data: byte[] = [1, 0, 0x41, 0, 0x0B];
+  uleb(data, m.data.length);
+  add(data, m.data);
+  section(out, 11, data);
+
+  ask (m.cores.length > 0) {
+    immortal cores: byte[] = [];
+    text(cores, "ritual-cores");
+    add(cores, m.cores);
+    section(out, 0, cores);
+  }
+  immortal meta: byte[] = [];
+  text(meta, "ritual");
+  add(meta, toUtf8(m.meta));
+  section(out, 0, meta);
+
+  // Function names, for readable stack traces.
+  immortal names = counted(m.imports.length + m.funcs.length);
+  chant (immortal i, one of m.imports) {
+    uleb(names, i);
+    text(names, one.module + "." + one.name);
+  }
+  chant (immortal i, f of m.funcs) {
+    uleb(names, m.imports.length + i);
+    text(names, f.name);
+  }
+  immortal last: byte[] = [];
+  text(last, "name");
+  last.push(1);
+  uleb(last, names.length);
+  add(last, names);
+  section(out, 0, last);
+  give out;
+}

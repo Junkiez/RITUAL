@@ -32,11 +32,11 @@ func ask(r *Realm, to string, req Request) string {
 
 const typed = `
 	runes Phase { New, Full }
-	essence Query { name: words, n, lit: thuth, phase: Phase, tags: words[], ns: number[], phases: Phase[] }
-	essence Item { what: words, n }
-	essence Q { query: Query }  essence B { body: Item[], type: words }  essence One { body: Item }
-	essence Words { status, body: words }  essence Items { status, body: Item[], type: words }
-	essence No { status, body: Item }
+	archetype Query { name: words, n, lit: thuth, phase: Phase, tags: words[], ns: number[], phases: Phase[] }
+	archetype Item { what: words, n }
+	archetype Q { query: Query }  archetype B { body: Item[], type: words }  archetype One { body: Item }
+	archetype Words { status, body: words }  archetype Items { status, body: Item[], type: words }
+	archetype No { status, body: Item }
 	reveal ritual get(r: Q): Words { give evoke Words { status: 200, body: String(r.query) } }
 	reveal ritual post(r: B): Items { r.body.push(evoke Item { what: "more", n: r.body.length }); give evoke Items { status: 201, body: r.body, type: r.type } }
 	reveal ritual put(r: One): Words falters No { ask (r.body.n > 1) falter evoke No { status: 409, body: r.body }; give evoke Words { status: 200, body: r.body.what } }
@@ -119,10 +119,10 @@ func TestTypedSend(t *testing.T) {
 	r := New()
 	defer r.Close()
 	const sender = `
-		essence Item { what: words, n }  essence Find { name: words, n, lit: thuth, phase: words, tags: words[] }
-		essence Ask { method: words, query: Find, body: Item[], type: words }  essence Got { status, body: Item[] }
+		archetype Item { what: words, n }  archetype Find { name: words, n, lit: thuth, phase: words, tags: words[] }
+		archetype Ask { method: words, query: Find, body: Item[], type: words }  archetype Got { status, body: Item[] }
 		summon distant ritual send(to: words, r: Ask): Got falters words
-		essence Req { path: words }  essence Res { status, body: words }
+		archetype Req { path: words }  archetype Res { status, body: words }
 		reveal ritual serve(r: Req): Res {
 			immortal find = evoke Find { name: "a&b=é", n: 0.5, lit: yes, phase: "New", tags: ["x,y", "z"] }
 			immortal method = r.path.substring(1)
@@ -142,20 +142,20 @@ func TestTypedSend(t *testing.T) {
 	want(t, ask(r, "a", Request{Path: "/GET"}), `500  the answer of 's' does not fit: body: this is not JSON`)
 }
 
-func TestWrongEssences(t *testing.T) {
+func TestWrongArchetypes(t *testing.T) {
 	r := New()
 	defer r.Close()
-	const res = "essence Res { status, body: words } "
+	const res = "archetype Res { status, body: words } "
 	for src, why := range map[string]string{
-		res + `essence Req { url: words } reveal ritual serve(r: Req): Res { give evoke Res { status: 1, body: "" } }`:                                                                                                 "a request has no 'url'",
-		res + `essence Req { path } reveal ritual serve(r: Req): Res { give evoke Res { status: 1, body: "" } }`:                                                                                                       "'path' of a request has to be words, not number",
-		res + `essence Req { query: Q } essence Q { q: Q[] } reveal ritual get(r: Req): Res { give evoke Res { status: 1, body: "" } }`:                                                                                "the query cannot be Q",
-		res + `reveal ritual get(r: words): Res { give evoke Res { status: 1, body: "" } }`:                                                                                                                            "a request has to be an essence, not words",
-		res + `reveal ritual get(): Res { give evoke Res { status: 1, body: "" } }`:                                                                                                                                    "'get' has to take one request",
-		`essence Req { path: words } essence Res { stats } reveal ritual serve(r: Req): Res { give evoke Res { stats: 1 } }`:                                                                                           "a response has no 'stats'",
-		`essence Req { path: words } essence Res { body: words } reveal ritual serve(r: Req) { }`:                                                                                                                      "a response has to be an essence, not void",
-		`essence Req { path: words } essence Res { status: words } reveal ritual serve(r: Req): Res { give evoke Res { status: "" } }`:                                                                                 "'status' of a response has to be number, not words",
-		`essence Req { path: words } essence Res { status } summon distant ritual send(a: words, r: words): Res falters words; reveal ritual serve(r: Req): Res { give send("", "") salvage evoke Res { status: 1 } }`: "send: a request has to be an essence",
+		res + `archetype Req { url: words } reveal ritual serve(r: Req): Res { give evoke Res { status: 1, body: "" } }`:                                                                                                   "a request has no 'url'",
+		res + `archetype Req { path } reveal ritual serve(r: Req): Res { give evoke Res { status: 1, body: "" } }`:                                                                                                         "'path' of a request has to be words, not number",
+		res + `archetype Req { query: Q } archetype Q { q: Q[] } reveal ritual get(r: Req): Res { give evoke Res { status: 1, body: "" } }`:                                                                                "the query cannot be Q",
+		res + `reveal ritual get(r: words): Res { give evoke Res { status: 1, body: "" } }`:                                                                                                                                "a request has to be an archetype, not words",
+		res + `reveal ritual get(): Res { give evoke Res { status: 1, body: "" } }`:                                                                                                                                        "'get' has to take one request",
+		`archetype Req { path: words } archetype Res { stats } reveal ritual serve(r: Req): Res { give evoke Res { stats: 1 } }`:                                                                                           "a response has no 'stats'",
+		`archetype Req { path: words } archetype Res { body: words } reveal ritual serve(r: Req) { }`:                                                                                                                      "a response has to be an archetype, not void",
+		`archetype Req { path: words } archetype Res { status: words } reveal ritual serve(r: Req): Res { give evoke Res { status: "" } }`:                                                                                 "'status' of a response has to be number, not words",
+		`archetype Req { path: words } archetype Res { status } summon distant ritual send(a: words, r: words): Res falters words; reveal ritual serve(r: Req): Res { give send("", "") salvage evoke Res { status: 1 } }`: "send: a request has to be an archetype",
 	} {
 		if err := add(t, r, "s", src, "s"); err == nil || !strings.Contains(err.Error(), why) {
 			t.Errorf("%s:\ngot %v, want %s", src, err, why)
@@ -167,7 +167,7 @@ func TestWrongEssences(t *testing.T) {
 func TestDeepBody(t *testing.T) {
 	r := New()
 	defer r.Close()
-	if err := add(t, r, "s", `essence N { k: N[] }  essence Req { body: N }  essence Res { status, body: N }
+	if err := add(t, r, "s", `archetype N { k: N[] }  archetype Req { body: N }  archetype Res { status, body: N }
 		reveal ritual post(r: Req): Res { mortal n = r.body; chant (mortal i = 0; i < 20000; i++) n = evoke N { k: [n] }; give evoke Res { status: 200, body: n } }`); err != nil {
 		t.Fatal(err)
 	}

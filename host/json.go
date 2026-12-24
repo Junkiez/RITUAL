@@ -86,7 +86,7 @@ func (p *Program) split(s, by string) (uint64, error) {
 const maxJSONDepth = 1000
 
 // parseJSON reads a value of type t. What the program gets is exactly that:
-// fields that the essence does not have are left out.
+// fields that the archetype does not have are left out.
 func (p *Program) parseJSON(text, t string) (any, error) {
 	var v any
 	dec := json.NewDecoder(strings.NewReader(text))
@@ -154,9 +154,9 @@ func (p *Program) fromJSON(v any, t, path string, depth int) (any, error) {
 			return v, nil
 		}
 	case map[string]any:
-		kind = "an essence"
-		if fields, ok := p.types.Essences[t]; ok {
-			essence := make(map[string]any, len(fields))
+		kind = "an archetype"
+		if fields, ok := p.types.Archetypes[t]; ok {
+			archetype := make(map[string]any, len(fields))
 			for _, f := range fields {
 				x, ok := v[f[0]]
 				if !ok {
@@ -167,17 +167,17 @@ func (p *Program) fromJSON(v any, t, path string, depth int) (any, error) {
 					inner = path + "." + inner
 				}
 				var err error
-				if essence[f[0]], err = p.fromJSON(x, f[1], inner, depth+1); err != nil {
+				if archetype[f[0]], err = p.fromJSON(x, f[1], inner, depth+1); err != nil {
 					return nil, err
 				}
 			}
-			return essence, nil
+			return archetype, nil
 		}
 	}
 	return nil, fmt.Errorf("%sexpected %s, got %s", where, ritualType(t), kind)
 }
 
-// toJSON writes a lifted value of type t. "path" holds the essences around it.
+// toJSON writes a lifted value of type t. "path" holds the archetypes around it.
 func (p *Program) toJSON(w *writer, v any, t string, path map[uintptr]bool) {
 	if w.err != nil {
 		return
@@ -207,12 +207,12 @@ func (p *Program) toJSON(w *writer, v any, t string, path map[uintptr]bool) {
 	case map[string]any:
 		self := reflect.ValueOf(v).Pointer()
 		if path[self] {
-			w.err = &Error{"TypeError", "this essence contains itself, so it cannot become JSON"}
+			w.err = &Error{"TypeError", "this archetype contains itself, so it cannot become JSON"}
 			return
 		}
 		path[self] = true
 		w.add("{")
-		for i, f := range p.types.Essences[t] {
+		for i, f := range p.types.Archetypes[t] {
 			if i > 0 {
 				w.add(",")
 			}

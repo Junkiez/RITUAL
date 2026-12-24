@@ -30,46 +30,46 @@ type scope struct {
 }
 
 type checker struct {
-	prog      *Program
-	funcs     map[string]*Func
-	sigils    map[string]*Func // by operator and types
-	runes     map[string]*Runes
-	essences  map[string]*Essence
-	globals   []*Var
-	mathUsed  map[string]bool
-	formats   map[string]bool // TOML, CSV, HEX and FLOAT, if used
-	tensors   bool            // whether there are vectors or matrices
-	matmul    bool            // whether matrices are multiplied
-	fields    map[Type][]Param
-	gradients []gradientCall
-	fn        *Func
-	scope     *scope
-	loops     int
-	catch     *catch // the closest salvage around, in the same function
-	burying   bool   // inside "bury"
-	buries    []*Bury
-	arms      []*Func
-	instances int // of rituals for any type
+	prog       *Program
+	funcs      map[string]*Func
+	sigils     map[string]*Func // by operator and types
+	runes      map[string]*Runes
+	archetypes map[string]*Archetype
+	globals    []*Var
+	mathUsed   map[string]bool
+	formats    map[string]bool // TOML, CSV, HEX and FLOAT, if used
+	tensors    bool            // whether there are vectors or matrices
+	matmul     bool            // whether matrices are multiplied
+	fields     map[Type][]Param
+	gradients  []gradientCall
+	fn         *Func
+	scope      *scope
+	loops      int
+	catch      *catch // the closest salvage around, in the same function
+	burying    bool   // inside "bury"
+	buries     []*Bury
+	arms       []*Func
+	instances  int // of rituals for any type
+
+	spirits map[Type]*Spirit
+	known   facts           // about variables, at this place; see spirits.go
+	changes map[string]bool // names of variables that the current ritual changes
 }
 
 // check resolves names and types in place.
 func check(p *Program) *checker {
-	c := &checker{prog: p, fields: fieldsOf(p), funcs: map[string]*Func{}, sigils: map[string]*Func{}, runes: map[string]*Runes{}, essences: map[string]*Essence{}, mathUsed: map[string]bool{}, formats: map[string]bool{}}
+	c := &checker{prog: p, fields: fieldsOf(p), funcs: map[string]*Func{}, sigils: map[string]*Func{}, runes: map[string]*Runes{}, archetypes: map[string]*Archetype{}, mathUsed: map[string]bool{}, formats: map[string]bool{}}
 	for _, r := range p.Runes {
 		c.runes[r.Name] = r
 	}
-	for _, r := range p.Essences {
-		if c.essences[r.Name] != nil {
-			fail(r.Pos, "essence '%s' is already declared", r.Name)
+	for _, r := range p.Archetypes {
+		if c.archetypes[r.Name] != nil {
+			fail(r.Pos, "archetype '%s' is already declared", r.Name)
 		}
 		c.notNamed(r.Name, r.Pos)
-		c.essences[r.Name] = r
+		c.archetypes[r.Name] = r
 	}
-	for _, r := range p.Essences {
-		if c.contains(r, r, map[*Essence]bool{}) {
-			fail(r.Pos, "essence '%s' can never be made, because each one needs another one first; use an array: %s[]", r.Name, r.Name)
-		}
-	}
+	c.declareSpirits()
 	c.uniteSummoned(p)
 	for _, f := range p.Funcs {
 		if f.hidden {
@@ -93,7 +93,7 @@ func check(p *Program) *checker {
 		c.funcs[key] = f
 	}
 	// Top-level code goes first, so that function bodies see every global.
-	c.fn = p.Main
+	c.fn, c.changes = p.Main, changed(p.Main.Body)
 	c.push()
 	c.stmts(p.Main.Body)
 	for i := 0; i < len(p.Funcs); i++ { // rituals for any type come up on the way
@@ -133,7 +133,7 @@ func (c *checker) function(f *Func) {
 			}
 		}()
 	}
-	c.fn = f
+	c.fn, c.known, c.changes = f, nil, changed(f.Body)
 	c.push()
 	for _, prm := range f.Params {
 		name := prm.Name
@@ -155,24 +155,12 @@ func (c *checker) notNamed(name string, pos Pos) {
 	if c.runes[name] != nil {
 		fail(pos, "'%s' is already declared as runes", name)
 	}
-	if c.essences[name] != nil {
-		fail(pos, "'%s' is already declared as an essence", name)
+	if c.archetypes[name] != nil {
+		fail(pos, "'%s' is already declared as an archetype", name)
 	}
-}
-
-// contains reports whether making an r requires a target, directly or not.
-func (c *checker) contains(r, target *Essence, seen map[*Essence]bool) bool {
-	for _, f := range r.Fields {
-		inner := c.essences[string(f.Type)]
-		if inner == nil || seen[inner] {
-			continue
-		}
-		seen[inner] = true
-		if inner == target || c.contains(inner, target, seen) {
-			return true
-		}
+	if c.spirits[Type(name)] != nil {
+		fail(pos, "'%s' is already declared as a spirit", name)
 	}
-	return false
 }
 
 func (c *checker) mathImports() []string {
@@ -227,6 +215,8 @@ func (c *checker) declare(name string, pos Pos, t Type, isConst bool) *Var {
 // ---- Statements ----
 
 func (c *checker) stmts(list []Stmt) {
+	before := c.known
+	defer func() { c.known = before }()
 	for _, s := range list {
 		b, ok := s.(*Bury)
 		if !ok {
@@ -264,9 +254,13 @@ func (c *checker) stmt(s Stmt) {
 				if t == "" {
 					t = it
 				}
+				if t == nothing {
+					fail(d.Pos, "say what '%s' is if it is not void, like this: mortal %s: words? = void", d.Name, d.Name)
+				}
 				c.want(d.Init, t)
 			case s.Const:
 				fail(d.Pos, "immortal '%s' needs a value", d.Name)
+			case t.isMaybe():
 			case t == "" || t.isArray() || t.isGrid() || t.isNamed():
 				fail(d.Pos, "mortal '%s' needs a value (only number, thuth and words have a default)", d.Name)
 			}
@@ -284,18 +278,32 @@ func (c *checker) stmt(s Stmt) {
 		c.stmts(s.Body)
 		c.pop()
 	case *If:
+		if s.Divine != nil {
+			c.divined(s.Divine)
+		}
 		c.cond(s.Cond)
-		c.push()
-		c.stmt(s.Then)
-		c.pop()
+		yes, no := c.learn(s.Cond)
+		part := func(s Stmt) func() {
+			return func() {
+				c.push()
+				c.stmt(s)
+				c.pop()
+			}
+		}
+		c.knowing(yes, part(s.Then))
 		if s.Else != nil {
-			c.push()
-			c.stmt(s.Else)
-			c.pop()
+			c.knowing(no, part(s.Else))
+			if diverts(s.Else) {
+				c.known = c.known.and(yes)
+			}
+		}
+		if diverts(s.Then) { // for the rest of the block
+			c.known = c.known.and(no)
 		}
 	case *While:
 		c.cond(s.Cond)
-		s.outer = c.loopBody(s.Body)
+		yes, _ := c.learn(s.Cond)
+		c.knowing(yes, func() { s.outer = c.loopBody(s.Body) })
 	case *DoWhile:
 		s.outer = c.loopBody(s.Body)
 		c.cond(s.Cond)
@@ -304,13 +312,17 @@ func (c *checker) stmt(s Stmt) {
 		if s.Init != nil {
 			c.stmt(s.Init)
 		}
+		var yes facts
 		if s.Cond != nil {
 			c.cond(s.Cond)
+			yes, _ = c.learn(s.Cond)
 		}
-		if s.Post != nil {
-			c.any(s.Post, "")
-		}
-		s.outer = c.loopBody(s.Body)
+		c.knowing(yes, func() {
+			if s.Post != nil {
+				c.any(s.Post, "")
+			}
+			s.outer = c.loopBody(s.Body)
+		})
 		c.pop()
 	case *ForOf:
 		if c.isFlow(s.X) {
@@ -318,6 +330,7 @@ func (c *checker) stmt(s Stmt) {
 			return
 		}
 		t := c.expr(s.X, s.Decl.Type+"[]")
+		c.solid(s.X.position(), t)
 		if t.isTome() {
 			c.chantTome(s)
 			return
@@ -374,6 +387,9 @@ func (c *checker) stmt(s Stmt) {
 			fail(s.X.position(), "a curse gives nothing back")
 		}
 		if !c.accept(s.X, c.fn.Result) {
+			if t.isMaybe() && c.fn.explicitResult && c.becomes(t.base(), c.fn.Result) {
+				c.want(s.X, c.fn.Result)
+			}
 			hint := ""
 			if !c.fn.explicitResult {
 				hint = "; annotate the result: ritual " + c.fn.Name + "(...): " + string(t)
@@ -424,6 +440,12 @@ func terminates(s Stmt) bool {
 // want requires an already checked expression to have type t.
 func (c *checker) want(e Expr, t Type) {
 	if !c.accept(e, t) {
+		if have := e.typ(); have.isMaybe() && !t.isMaybe() && (have == nothing || c.becomes(have.base(), t)) {
+			if have == nothing {
+				fail(e.position(), "%s cannot be void; if it should, make it %s?", t, t)
+			}
+			c.solid(e.position(), have)
+		}
 		fail(e.position(), "expected %s, got %s", t, e.typ())
 	}
 }
@@ -435,9 +457,13 @@ func (c *checker) need(e Expr, t Type) {
 
 // cond checks an expression that is only used for its truthiness.
 func (c *checker) cond(e Expr) {
-	if l, ok := e.(*Logical); ok {
+	if l, ok := e.(*Logical); ok && l.Op != "??" {
 		c.cond(l.L)
-		c.cond(l.R)
+		yes, no := c.learn(l.L)
+		if l.Op == "||" {
+			yes = no
+		}
+		c.knowing(yes, func() { c.cond(l.R) })
 		l.Cond = true
 		l.T = Boolean
 		return
@@ -446,9 +472,13 @@ func (c *checker) cond(e Expr) {
 }
 
 // truthy rejects runes as conditions, since the first one would count as "no",
-// and essences, which always exist.
+// and archetypes, which always exist.
 func (c *checker) truthy(e Expr, t Type) {
-	if c.essences[string(t)] != nil {
+	c.solid(e.position(), t)
+	if c.spirits[t] != nil {
+		fail(e.position(), "%s is neither yes nor no; ask what it is: x is %s", t, c.spirits[t].Of[0].Name)
+	}
+	if c.archetypes[string(t)] != nil {
 		fail(e.position(), "%s is neither yes nor no; ask about one of its fields", t)
 	}
 	if t.isNamed() {
@@ -490,6 +520,13 @@ func (c *checker) infer(e Expr, hint Type) Type {
 		return String
 	case *BoolLit:
 		return Boolean
+	case *VoidLit:
+		if hint.isMaybe() {
+			return hint
+		}
+		return nothing
+	case *Is:
+		return c.is(e)
 	case *TemplateLit:
 		for _, x := range e.Parts {
 			c.expr(x, "")
@@ -516,7 +553,11 @@ func (c *checker) infer(e Expr, hint Type) Type {
 		return et + "[]"
 	case *Ident:
 		if e.Var = c.lookup(e.Name, e.Pos); e.Var != nil {
+			known := c.known[e.Var]
 			e.Var = e.Var.in(c.fn)
+			if known != "" {
+				return known
+			}
 			return e.readFrom(e.Var.Type)
 		}
 		if e.Name == "NaN" || e.Name == "Infinity" {
@@ -528,12 +569,12 @@ func (c *checker) infer(e Expr, hint Type) Type {
 		if r := c.runes[c.prog.typeName(e.Name, e.Pos)]; r != nil {
 			fail(e.Pos, "pick one of the runes, such as %s.%s", r.Name, r.Names[0])
 		}
-		if c.essences[c.prog.typeName(e.Name, e.Pos)] != nil {
-			fail(e.Pos, "'%s' is a kind of essence; make one with: evoke %s { ... }", e.Name, e.Name)
+		if c.archetypes[c.prog.typeName(e.Name, e.Pos)] != nil {
+			fail(e.Pos, "'%s' is a kind of archetype; make one with: evoke %s { ... }", e.Name, e.Name)
 		}
 		fail(e.Pos, "'%s' is not defined", e.Name)
-	case *EssenceLit:
-		return c.essenceLit(e)
+	case *ArchetypeLit:
+		return c.archetypeLit(e)
 	case *Lambda:
 		fail(e.Pos, "a function can only be given to map, filter, reduce, some, every, findIndex, sort, transmute or condense; otherwise, write a ritual")
 	case *Pass:
@@ -565,7 +606,7 @@ func (c *checker) infer(e Expr, hint Type) Type {
 			return e.readFrom(e.Call.Fn.Result)
 		}
 		if isFree(e.Op) {
-			fail(e.Pos, "'%s' only means something for essences that have a sigil for it, not for %s", e.Op, t)
+			fail(e.Pos, "'%s' only means something for archetypes that have a sigil for it, not for %s", e.Op, t)
 		}
 		if e.Op == "-" && t.isFloats() {
 			return t
@@ -590,16 +631,42 @@ func (c *checker) infer(e Expr, hint Type) Type {
 		}
 		return c.binary(e.Op, l, r, e.Pos)
 	case *Logical:
+		if e.Op == "??" {
+			l := c.expr(e.L, "")
+			if !l.isMaybe() {
+				fail(e.Pos, "'??' is not needed: %s is always there", l)
+			}
+			r := c.expr(e.R, l.base())
+			if t := c.joined(l.base(), r, hint); t != "" {
+				return t
+			}
+			fail(e.Pos, "both sides of '??' must have the same type, got %s and %s", l.base(), r)
+		}
 		l := c.expr(e.L, hint)
 		c.truthy(e.L, l)
-		if r := c.expr(e.R, l); l != r {
+		known, not := c.learn(e.L)
+		if e.Op == "||" {
+			known = not
+		}
+		var r Type
+		c.knowing(known, func() { r = c.expr(e.R, l) })
+		if l != r {
 			fail(e.Pos, "both sides of '%s' must have the same type here, got %s and %s", e.Op, l, r)
 		}
 		return l
 	case *Ternary:
 		c.cond(e.Cond)
-		t := c.expr(e.Then, hint)
-		if u := c.expr(e.Else, t); t != u {
+		yes, no := c.learn(e.Cond)
+		var t, u Type
+		c.knowing(yes, func() { t = c.expr(e.Then, hint) })
+		if hint == "" {
+			hint = t
+		}
+		c.knowing(no, func() { u = c.expr(e.Else, hint) })
+		if t != u {
+			if j := c.joined(t, u, hint); j != "" {
+				return j
+			}
 			fail(e.Pos, "both branches of '?:' must have the same type, got %s and %s", t, u)
 		}
 		return t
@@ -637,7 +704,7 @@ func (c *checker) infer(e Expr, hint Type) Type {
 		t := c.target(e.Target)
 		if !known {
 			hint := t
-			if e.Op != "" && c.essences[string(t)] != nil {
+			if e.Op != "" && c.archetypes[string(t)] != nil {
 				hint = c.listHint(e.Op, e.Value, t, false)
 			}
 			c.expr(e.Value, hint)
@@ -649,7 +716,10 @@ func (c *checker) infer(e Expr, hint Type) Type {
 		} else if e.Op != "" {
 			v = c.binary(e.Op, t, v, e.Pos)
 		}
-		if v != t {
+		if v != t && (e.Op != "" || !c.becomes(v, t)) {
+			if v.isMaybe() && !t.isMaybe() {
+				c.want(e.Value, t)
+			}
 			fail(e.Value.position(), "cannot assign %s to %s", v, t)
 		}
 		e.Target.setAs(e.Target.from())
@@ -689,6 +759,10 @@ func (c *checker) infer(e Expr, hint Type) Type {
 			return c.counted(e)
 		}
 		t := c.expr(e.X, "")
+		c.solid(e.Pos, t)
+		if s := c.spirits[t]; s != nil {
+			return e.readFrom(c.shared(s, e).Type)
+		}
 		if t.isTome() && e.Pos.File != c.prog.ready {
 			if e.Name != "length" {
 				fail(e.Pos, "a tome has no property '%s', only length; for an entry, write: tome[\"%s\"]", e.Name, e.Name)
@@ -697,9 +771,9 @@ func (c *checker) infer(e Expr, hint Type) Type {
 			e.X = done(&Member{exprBase: exprBase{Pos: e.Pos, T: keys.Type}, X: e.X, Name: keys.Name, Rune: -1, Field: 0})
 			return Number
 		}
-		if r := c.essences[string(t)]; r != nil {
+		if r := c.archetypes[string(t)]; r != nil {
 			if e.Field = r.field(e.Name); e.Field < 0 {
-				fail(e.Pos, "essence '%s' has no field '%s'", t, e.Name)
+				fail(e.Pos, "archetype '%s' has no field '%s'", t, e.Name)
 			}
 			return e.readFrom(r.Fields[e.Field].Type)
 		}
@@ -753,15 +827,15 @@ func (c *checker) runesNamed(e Expr) *Runes {
 	return nil
 }
 
-func (c *checker) essenceLit(e *EssenceLit) Type {
-	r := c.essences[c.prog.typeName(e.Name, e.Pos)]
+func (c *checker) archetypeLit(e *ArchetypeLit) Type {
+	r := c.archetypes[c.prog.typeName(e.Name, e.Pos)]
 	if r == nil {
-		fail(e.Pos, "no essence is named '%s'", e.Name)
+		fail(e.Pos, "no archetype is named '%s'", e.Name)
 	}
 	given := make([]bool, len(r.Fields))
 	for _, f := range e.Fields {
 		if f.Index = r.field(f.Name); f.Index < 0 {
-			fail(f.Pos, "essence '%s' has no field '%s'", r.Name, f.Name)
+			fail(f.Pos, "archetype '%s' has no field '%s'", r.Name, f.Name)
 		}
 		if given[f.Index] {
 			fail(f.Pos, "'%s' is given twice", f.Name)
@@ -805,9 +879,40 @@ func (c *checker) target(e Expr) Type {
 	return t
 }
 
+// joined returns the type of something that is either a t or a u, or "".
+func (c *checker) joined(t, u, hint Type) Type {
+	switch {
+	case t == u:
+		return t
+	case hint != "" && c.becomes(t, hint) && c.becomes(u, hint):
+		return hint
+	case t == nothing || u == nothing:
+		if t == nothing {
+			t = u
+		}
+		if t.num() == Number || t == Boolean || c.runes[string(t)] != nil {
+			return ""
+		}
+		return t.base() + "?"
+	case c.becomes(t, u):
+		return u
+	case c.becomes(u, t):
+		return t
+	}
+	return ""
+}
+
 func (c *checker) binary(op string, l, r Type, pos Pos) Type {
+	if op == "===" || op == "!==" {
+		if t, ok := c.compare(op, l, r, pos); ok {
+			return t
+		}
+	} else if op != "+" || l != String && r != String {
+		c.solid(pos, l)
+		c.solid(pos, r)
+	}
 	if isFree(op) {
-		fail(pos, "'%s' only means something for essences that have a sigil for it, not for %s and %s", op, l, r)
+		fail(pos, "'%s' only means something for archetypes that have a sigil for it, not for %s and %s", op, l, r)
 	}
 	switch op {
 	case "+":
@@ -881,21 +986,24 @@ func (c *checker) argRange(e *Call, min int, types ...Type) {
 	}
 }
 
-// format checks JSON.parse, CSV.stringify and so on.
+// format checks JSON.parse, CSV.imprint and so on.
 func (c *checker) format(e *Call, format, name string, hint Type) Type {
 	e.Builtin = format + "." + name
 	defer func() {
 		t := hint
-		if name == "stringify" && len(e.Args) > 0 {
+		if name == "imprint" && len(e.Args) > 0 {
 			t = e.Args[0].typ()
 		}
 		c.noTomes(t, e.Pos, "become "+format)
 	}()
 	text, called := String, e.Builtin
 	if format == "SAFETENSORS" {
-		text, called = "byte[]", map[string]string{"parse": "Safetensors.unpack", "stringify": "Safetensors.pack"}[name]
+		text, called = "byte[]", map[string]string{"parse": "Safetensors.unpack", "imprint": "Safetensors.pack"}[name]
 	}
-	if name != "parse" && name != "stringify" {
+	if name == "stringify" {
+		fail(e.Pos, "'stringify' is spelled 'imprint' in ritual: %s.imprint(...)", format)
+	}
+	if name != "parse" && name != "imprint" {
 		fail(e.Pos, "%s is not supported", e.Builtin)
 	}
 	if format != "JSON" {
@@ -911,7 +1019,7 @@ func (c *checker) format(e *Call, format, name string, hint Type) Type {
 	case len(e.Args) != 1:
 		fail(e.Pos, "%s() takes exactly one argument", called)
 	}
-	if name == "stringify" {
+	if name == "imprint" {
 		c.formatType(e.Args[0].position(), format, c.expr(e.Args[0], ""))
 		return text
 	}
@@ -931,22 +1039,22 @@ func (c *checker) formatType(pos Pos, format string, t Type) {
 	}
 	switch format {
 	case "SAFETENSORS":
-		if inner := strings.TrimSuffix(string(t), "[]"); c.essences[inner] == nil {
-			fail(pos, "safetensors hold an essence with names for the matrices, not %s", t)
+		if inner := strings.TrimSuffix(string(t), "[]"); c.archetypes[inner] == nil {
+			fail(pos, "safetensors hold an archetype with names for the matrices, not %s", t)
 		}
 		c.tensors, c.formats["FLOAT"] = true, true // for byte[] and for numbers in general
 	case "TOML":
-		if c.essences[string(t)] == nil {
-			fail(pos, "TOML always holds an essence, not %s", t)
+		if c.archetypes[string(t)] == nil {
+			fail(pos, "TOML always holds an archetype, not %s", t)
 		}
 	case "CSV":
 		if t.isGrid() && t.rank() == 2 {
 			return
 		}
 		row := t.elem()
-		r := c.essences[string(row)]
+		r := c.archetypes[string(row)]
 		if !t.isArray() || r == nil && !(row.isArray() && plain(row.elem())) {
-			fail(pos, "CSV holds an array of essences, or rows such as words[][], not %s", t)
+			fail(pos, "CSV holds an array of archetypes, or rows such as words[][], not %s", t)
 		}
 		if r != nil {
 			for _, f := range r.Fields {
@@ -1016,7 +1124,7 @@ func (c *checker) call(e *Call, hint Type) Type {
 		if callee.Name == "tell" {
 			e.Builtin = "tell"
 			for i, a := range e.Args {
-				if t := c.expr(a, ""); t != artifact && c.essences[string(t)] != nil && !holdsTome(t, c.fields, map[Type]bool{}) {
+				if t := c.expr(a, ""); t != artifact && c.archetypes[string(t)] != nil && !holdsTome(t, c.fields, map[Type]bool{}) {
 					c.formats["TOML"] = true
 					e.Args[i] = &Call{exprBase: exprBase{Pos: a.position(), T: String}, Args: []Expr{a}, Builtin: "$toml"}
 				}
@@ -1056,14 +1164,28 @@ func (c *checker) call(e *Call, hint Type) Type {
 			}
 			return Void
 		}
+		if c.isNamespace(callee.X, "String") {
+			if name != "fromCharCode" {
+				fail(e.Pos, "String.%s is not supported", name)
+			}
+			e.Builtin = "String.fromCharCode"
+			if len(e.Args) == 1 && c.expr(e.Args[0], "") == "number[]" {
+				return String
+			}
+			for _, a := range e.Args {
+				c.need(a, Number)
+			}
+			e.Args = []Expr{&ArrayLit{exprBase: exprBase{Pos: e.Pos, T: "number[]"}, Elems: e.Args}}
+			return String
+		}
 		if c.isNamespace(callee.X, "Safetensors") {
 			switch name {
 			case "pack":
-				return c.format(e, "SAFETENSORS", "stringify", hint)
+				return c.format(e, "SAFETENSORS", "imprint", hint)
 			case "unpack":
 				return c.format(e, "SAFETENSORS", "parse", hint)
 			}
-			fail(e.Pos, "Safetensors has pack(essence) and unpack(bytes), but no %s", name)
+			fail(e.Pos, "Safetensors has pack(archetype) and unpack(bytes), but no %s", name)
 		}
 		for _, format := range []string{"JSON", "TOML", "CSV"} {
 			if c.isNamespace(callee.X, format) {
@@ -1101,6 +1223,7 @@ func (c *checker) call(e *Call, hint Type) Type {
 			return t
 		}
 		t := c.expr(callee.X, "")
+		c.solid(e.Pos, t)
 		switch {
 		case t.isTome():
 			return c.tomeCall(e, callee)
@@ -1122,6 +1245,22 @@ func (c *checker) call(e *Call, hint Type) Type {
 			e.Builtin = "string.substring"
 			c.argRange(e, 1, Number, Number)
 			return String
+		case t == String && slices.Contains([]string{"indexOf", "includes", "startsWith", "endsWith"}, name):
+			c.args(e, String)
+			call := c.ask("$words_"+name, e.Pos, callee.X, e.Args[0])
+			e.Flow = &Flow{Out: call}
+			return call.T
+		case t.isArray() && (name == "indexOf" || name == "includes"):
+			c.args(e, t.elem())
+			call := c.ask("$list_"+name, e.Pos, callee.X, e.Args[0])
+			e.Flow = &Flow{Out: call}
+			return call.T
+		case t == String+"[]" && name == "join":
+			e.Builtin = "array.join"
+			c.argRange(e, 0, String)
+			return String
+		case t.isArray() && name == "join":
+			fail(e.Pos, "join() works with words[]; make them first: list.map(x => `${x}`).join(\", \")")
 		case t == String && name == "split":
 			e.Builtin = "string.split"
 			c.args(e, String)

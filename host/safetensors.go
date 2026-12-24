@@ -101,14 +101,14 @@ func (p *Program) toSafetensors(v any, t string) ([]byte, error) {
 			}
 			return nil
 		}
-		fields, ok := p.types.Essences[t]
+		fields, ok := p.types.Archetypes[t]
 		if !ok {
 			words = append(words, quote(at)+":"+quote(v.(string)))
 			return nil
 		}
 		self := reflect.ValueOf(v).Pointer()
 		if path[self] {
-			return &Error{"TypeError", "this essence contains itself, so it cannot become safetensors"}
+			return &Error{"TypeError", "this archetype contains itself, so it cannot become safetensors"}
 		}
 		path[self] = true
 		defer delete(path, self)
@@ -361,16 +361,16 @@ func (p *Program) parseSafetensors(file []byte, t string) (any, error) {
 			}
 			return out, nil
 		}
-		if fields, ok := p.types.Essences[t]; ok {
-			essence := make(map[string]any, len(fields))
+		if fields, ok := p.types.Archetypes[t]; ok {
+			archetype := make(map[string]any, len(fields))
 			for _, f := range fields {
 				x, err := visit(f[1], joinPath(path, f[0]))
 				if err != nil {
 					return nil, err
 				}
-				essence[f[0]] = x
+				archetype[f[0]] = x
 			}
-			return essence, nil
+			return archetype, nil
 		}
 		word, ok := words[path]
 		if !ok {

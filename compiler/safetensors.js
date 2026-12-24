@@ -4,7 +4,7 @@
 //
 // A file starts with 8 bytes for the length of a header in JSON, which has the type,
 // shape and place of each tensor by name. Then come the numbers. The name of a tensor
-// is its path in the essence, such as "layers.0.weight". Words go to the metadata.
+// is its path in the archetype, such as "layers.0.weight". Words go to the metadata.
 export const safetensors = (() => {
   const SIZES = { __proto__: null, F64: 8, F32: 4, F16: 2, BF16: 2, I64: 8, I32: 4, I16: 2, I8: 1, U64: 8, U32: 4, U16: 2, U8: 1, BOOL: 1 };
   const KINDS = { number: "F64", float: "F32", half: "F16", byte: "U8", tiny: "I8", boolean: "BOOL" };
@@ -22,9 +22,9 @@ export const safetensors = (() => {
         tensors.push({ path, dtype: KINDS[base(t)], shape: rank(t) === 0 ? [] : rank(t) === 1 ? [v.length] : v.shape, data });
       } else if (t.endsWith("]")) {
         v.forEach((x, i) => visit(x, t.slice(0, -2), inner(String(i)), around));
-      } else if (Object.hasOwn(types.essences, t)) {
-        if (around.includes(v)) throw new TypeError("this essence contains itself, so it cannot become safetensors");
-        for (const [name, u] of types.essences[t]) visit(v[name], u, inner(name), [...around, v]);
+      } else if (Object.hasOwn(types.archetypes, t)) {
+        if (around.includes(v)) throw new TypeError("this archetype contains itself, so it cannot become safetensors");
+        for (const [name, u] of types.archetypes[t]) visit(v[name], u, inner(name), [...around, v]);
       } else {
         words.push([path, v]);
       }
@@ -130,7 +130,7 @@ export const safetensors = (() => {
         }
         return [...found].sort((a, b) => a - b).map((i) => visit(t.slice(0, -2), inner(String(i))));
       }
-      if (Object.hasOwn(types.essences, t)) return Object.fromEntries(types.essences[t].map(([name, u]) => [name, visit(u, inner(name))]));
+      if (Object.hasOwn(types.archetypes, t)) return Object.fromEntries(types.archetypes[t].map(([name, u]) => [name, visit(u, inner(name))]));
       if (!words.has(path)) throw new Error(`'${path}' is missing`);
       const word = words.get(path);
       if (t !== "string" && !types.runes[t].includes(word)) throw new Error(`'${path}': expected one of the ${t} runes (${types.runes[t].join(", ")})`);

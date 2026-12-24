@@ -76,7 +76,7 @@ func (p *Program) str(ptr uint32) string {
 	return string(utf16.Decode(units))
 }
 
-// lifter copies values to Go. It keeps one essence one map, and ends cycles.
+// lifter copies values to Go. It keeps one archetype one map, and ends cycles.
 //
 // Anything here may come from a program that is broken or hostile. A deep value
 // would overflow the stack of Go, which nothing can survive, and one that
@@ -86,6 +86,7 @@ type lifter struct {
 	seen  map[uint32]map[string]any
 	left  int // bytes that may still be copied
 	depth int
+	kinds bool // note which archetype of a spirit something is
 }
 
 func (p *Program) newLifter() *lifter {
@@ -93,6 +94,13 @@ func (p *Program) newLifter() *lifter {
 }
 
 // lift copies a single value.
+// liftToShow is for values that only become text.
+func (p *Program) liftToShow(bits uint64, t string) (any, error) {
+	l := p.newLifter()
+	l.kinds = true
+	return l.lift(bits, t)
+}
+
 func (p *Program) lift(bits uint64, t string) (any, error) { return p.newLifter().lift(bits, t) }
 
 func (l *lifter) lift(bits uint64, t string) (v any, err error) {
@@ -122,6 +130,15 @@ func (l *lifter) value(bits uint64, t string) any {
 	defer func() { l.depth-- }()
 	l.take(8)
 	ptr := uint32(bits)
+	if base, maybe := strings.CutSuffix(t, "?"); maybe {
+		if ptr == 0 {
+			return nil
+		}
+		t = base
+	}
+	if slices.Contains(l.p.types.Spirits, t) {
+		t = l.p.types.Kinds[l.p.u32(ptr-8)-1]
+	}
 	switch {
 	case isNumber(t):
 		return api.DecodeF64(bits)
@@ -144,21 +161,27 @@ func (l *lifter) value(bits uint64, t string) any {
 	if names, ok := l.p.types.Runes[t]; ok {
 		return names[ptr]
 	}
-	essence, ok := l.seen[ptr]
+	archetype, ok := l.seen[ptr]
 	if !ok {
-		l.take(8 * len(l.p.types.Essences[t]))
-		essence = map[string]any{}
-		l.seen[ptr] = essence
-		for i, f := range l.p.types.Essences[t] {
-			essence[f[0]] = l.value(l.p.read(ptr+uint32(i)*8, f[1]), f[1])
+		l.take(8 * len(l.p.types.Archetypes[t]))
+		archetype = map[string]any{}
+		l.seen[ptr] = archetype
+		if l.kinds && slices.Contains(l.p.types.Kinds, t) {
+			archetype[kindKey] = t
+		}
+		for i, f := range l.p.types.Archetypes[t] {
+			archetype[f[0]] = l.value(l.p.read(ptr+uint32(i)*8, f[1]), f[1])
 		}
 	}
-	return essence
+	return archetype
 }
+
+// kindKey is where show finds which archetype of a spirit something is.
+const kindKey = "\x00kind"
 
 // Convert stores a result of Call in the variable that target points to, which
 // may have a more precise type: any number type, a slice, or a struct for a
-// essence. A field matches the exported struct field of the same name, ignoring
+// archetype. A field matches the exported struct field of the same name, ignoring
 // case, or the one with the tag `ritual:"name"`.
 func Convert(value, target any) error {
 	dst := reflect.ValueOf(target)
@@ -173,8 +196,8 @@ func convert(dst reflect.Value, value any) error {
 }
 
 type made struct {
-	essence uintptr
-	t       reflect.Type
+	archetype uintptr
+	t         reflect.Type
 }
 
 type converter struct{ made map[made]reflect.Value } // pointers to structs
@@ -183,7 +206,7 @@ const maxDepth = 10000
 
 func (c *converter) set(dst reflect.Value, value any, depth int) error {
 	if depth > maxDepth {
-		return errors.New("this essence contains itself; use pointers to structs")
+		return errors.New("this archetype contains itself; use pointers to structs")
 	}
 	if value == nil {
 		dst.SetZero()
@@ -286,7 +309,7 @@ func describe(v any) string {
 	case *Grid:
 		return "a matrix"
 	case map[string]any:
-		return "an essence"
+		return "an archetype"
 	}
 	return fmt.Sprintf("%T", v)
 }
@@ -360,7 +383,7 @@ func (l *lowerer) value(v reflect.Value, t string) (uint64, error) {
 	for v.Kind() == reflect.Interface {
 		v = v.Elem()
 	}
-	fields, isEssence := l.p.types.Essences[t]
+	fields, isArchetype := l.p.types.Archetypes[t]
 	names, isRunes := l.p.types.Runes[t]
 	switch {
 	case !v.IsValid():
@@ -393,8 +416,8 @@ func (l *lowerer) value(v reflect.Value, t string) (uint64, error) {
 		return 0, fmt.Errorf("%q is not one of the %s runes (%s)", v.String(), t, strings.Join(names, ", "))
 	case isArray(t) && (v.Kind() == reflect.Slice || v.Kind() == reflect.Array):
 		return l.array(v, elem(t))
-	case isEssence:
-		return l.essence(v, t, fields)
+	case isArchetype:
+		return l.archetype(v, t, fields)
 	}
 	if !v.IsValid() {
 		return 0, fmt.Errorf("expected %s, got nil", ritualType(t))
@@ -438,7 +461,7 @@ func (l *lowerer) list(items []uint64, t string) (uint64, error) {
 	return uint64(ptr), nil
 }
 
-func (l *lowerer) essence(v reflect.Value, t string, fields [][2]string) (uint64, error) {
+func (l *lowerer) archetype(v reflect.Value, t string, fields [][2]string) (uint64, error) {
 	var key lowered
 	if v.Kind() == reflect.Pointer || v.Kind() == reflect.Map {
 		if v.IsNil() {
@@ -583,10 +606,18 @@ func (p *Program) text(v any, t string) (string, error) {
 	return w.b.String(), w.err
 }
 
-// "outer" holds the essences around the value.
+// "outer" holds the archetypes around the value.
 func (p *Program) show(w *writer, v any, t string, outer []map[string]any) {
 	if w.err != nil {
 		return
+	}
+	t = strings.TrimSuffix(t, "?")
+	if v == nil {
+		w.add("void")
+		return
+	}
+	if m, ok := v.(map[string]any); ok && m[kindKey] != nil {
+		t = m[kindKey].(string)
 	}
 	if list, ok := listOf(v); ok {
 		open, comma, end := "[", ", ", "]"
@@ -639,7 +670,7 @@ func (p *Program) show(w *writer, v any, t string, outer []map[string]any) {
 			return
 		}
 		w.add(t + " { ")
-		for i, f := range p.types.Essences[t] {
+		for i, f := range p.types.Archetypes[t] {
 			if i > 0 {
 				w.add(", ")
 			}
@@ -651,7 +682,7 @@ func (p *Program) show(w *writer, v any, t string, outer []map[string]any) {
 }
 
 func (p *Program) showTome(w *writer, v map[string]any, t string, outer []map[string]any) {
-	fields := p.types.Essences[t]
+	fields := p.types.Archetypes[t]
 	keys, _ := listOf(v["keys"])
 	values, _ := listOf(v["values"])
 	if keys.n == 0 {

@@ -16,12 +16,12 @@ import (
 )
 
 const gallery = `
-essence Upload { path: words, body: artifact }
-essence Picture { status, body: artifact }
-essence Get { path: words }
-essence Form { title: words, tags: words[], cover: artifact, more: artifact[] }
-essence Post { body: Form }
-essence Answer { status, body: words }
+archetype Upload { path: words, body: artifact }
+archetype Picture { status, body: artifact }
+archetype Get { path: words }
+archetype Form { title: words, tags: words[], cover: artifact, more: artifact[] }
+archetype Post { body: Form }
+archetype Answer { status, body: words }
 summon ritual read(p: words): artifact falters words;
 summon ritual write(p: words, a: artifact) falters words;
 reveal ritual put(r: Upload): Answer {
@@ -108,10 +108,10 @@ func TestArtifacts(t *testing.T) {
 // Between services, a file keeps its name and type.
 func TestArtifactsBetweenServices(t *testing.T) {
 	files, _ := Memory(map[string]string{"in/a.svg": "<svg/>"}, 1<<20)
-	front := `essence Ask { method: words, path: words, body: artifact }
-	essence Picture { status, body: artifact }
-	essence R { path: words }
-	essence A { status, body: words }
+	front := `archetype Ask { method: words, path: words, body: artifact }
+	archetype Picture { status, body: artifact }
+	archetype R { path: words }
+	archetype A { status, body: words }
 	summon distant ritual send(to: words, r: Ask): Picture falters words;
 	reveal ritual serve(r: R): A {
 		immortal none = evoke artifact { name: "", bytes: [] };

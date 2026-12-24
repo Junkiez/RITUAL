@@ -20,7 +20,7 @@ import (
 type sourceFile struct {
 	path     string // as shown in errors; "" if there is only a text
 	toks     []token
-	types    map[string]Type // names of its essences and runes -> their names in the whole program
+	types    map[string]Type // names of its archetypes and runes -> their names in the whole program
 	declared map[string]bool // its top-level names -> whether they are revealed
 	links    map[string]link // what it summons from other files, by its name here
 	summons  map[int]summons // by index of the token after "summon"
@@ -74,7 +74,7 @@ func (p *Program) parseFiles(file, src string) {
 		}
 		f.toks = tokenize(src, i)
 		for k, t := range f.toks {
-			if t.kind != tKeyword || t.text != "runes" && t.text != "essence" || f.toks[k+1].kind != tIdent {
+			if t.kind != tKeyword || t.text != "runes" && t.text != "archetype" && t.text != "spirit" || f.toks[k+1].kind != tIdent {
 				continue
 			}
 			name := f.toks[k+1]
@@ -93,6 +93,12 @@ func (p *Program) parseFiles(file, src string) {
 			}
 			taken[unique] = true
 			f.types[name.text] = unique
+			if t.text == "runes" {
+				if p.runeNames == nil {
+					p.runeNames = map[Type]bool{}
+				}
+				p.runeNames[unique] = true
+			}
 		}
 		ps := &parser{toks: f.toks, prog: p, fn: p.Main}
 		for k, t := range f.toks {
@@ -216,7 +222,7 @@ func (p *Program) key(name string, pos Pos) string {
 	return name + "\x00" + strconv.Itoa(file)
 }
 
-// typeName returns the essence or runes that a name stands for, or "".
+// typeName returns the archetype or runes that a name stands for, or "".
 func (p *Program) typeName(name string, pos Pos) string {
 	file, name := p.find(name, pos)
 	if p == nil || file >= len(p.files) {
@@ -225,18 +231,18 @@ func (p *Program) typeName(name string, pos Pos) string {
 	if t := p.files[file].types[name]; t != "" || name != artifact {
 		return string(t)
 	}
-	if !slices.ContainsFunc(p.Essences, func(r *Essence) bool { return r.Name == artifact }) {
+	if !slices.ContainsFunc(p.Archetypes, func(r *Archetype) bool { return r.Name == artifact }) {
 		return ""
 	}
 	return artifact
 }
 
-// artifact is the type of files. It is an essence that a program has if it uses it.
+// artifact is the type of files. It is an archetype that a program has if it uses it.
 const artifact = "artifact"
 
 func (p *Program) useArtifact() {
 	if len(p.files) > 0 && p.typeName(artifact, Pos{}) == "" {
-		p.Essences = append(p.Essences, &Essence{Name: artifact, Fields: []Param{{Name: "name", Type: String}, {Name: "type", Type: String}, {Name: "bytes", Type: "byte[]"}}})
+		p.Archetypes = append(p.Archetypes, &Archetype{Name: artifact, Fields: []Param{{Name: "name", Type: String}, {Name: "type", Type: String}, {Name: "bytes", Type: "byte[]"}}})
 	}
 }
 
@@ -249,7 +255,7 @@ func (p *Program) holdsArtifacts(t Type, seen map[Type]bool) bool {
 		return t == artifact
 	}
 	seen[t] = true
-	for _, r := range p.Essences {
+	for _, r := range p.Archetypes {
 		if Type(r.Name) == t {
 			return slices.ContainsFunc(r.Fields, func(f Param) bool { return p.holdsArtifacts(f.Type, seen) })
 		}

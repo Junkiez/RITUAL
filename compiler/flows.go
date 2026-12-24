@@ -301,7 +301,8 @@ func (c *checker) given(e *Call, i, usual, most int) *Lambda {
 	pos := callee.position()
 	call := &Call{exprBase: exprBase{Pos: pos}, Callee: callee}
 	l := &Lambda{exprBase: exprBase{Pos: pos}, Body: call}
-	for _, name := range []string{" a", " b", " c"}[:n] {
+	for i := range n {
+		name := " " + string(rune('a'+i))
 		l.Params = append(l.Params, &Declarator{Name: name, Pos: pos})
 		call.Args = append(call.Args, &Ident{exprBase: exprBase{Pos: pos}, Name: name})
 	}

@@ -11,7 +11,7 @@ chant (immortal i, v := ["p", "q"]) { slumber(1); tell(i, v); }
 mortal list = [1, 2]; mortal limit = 5;
 curse (list.some(x => x > limit)) { tell("cursed"); }
 list.push(3); list.push(9); limit = 20; limit = 1;
-essence Net { w: vector }
+archetype Net { w: vector }
 ritual loss(n: Net): number { give n.w.reduce((all, w, i) => all + w * w * (i + 1), 0) + sum(range(3).map(i => n.w[i])) ; }
 tell(gradient(loss(evoke Net { w: [1, 2, 3] })).w);
 ritual loss2(n: Net): number { mortal t = 0; chant (immortal i, w := n.w) t += w * i; give t; }

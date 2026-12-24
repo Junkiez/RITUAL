@@ -1,0 +1,138 @@
+// Questions about the shape of a program, like the end of compiler/effects.go.
+
+summon { Expr, Flow, Node, Stmt } from "./tree.rit";
+
+ritual some(out: Node[], n: Node?) { ask (n !== void) out.push(n); }
+ritual exprs(out: Node[], all: Expr[]) { chant (immortal e of all) out.push(e); }
+
+ritual ofFlow(f: Flow): Node[] {
+  immortal out: Node[] = [];
+  chant (immortal s of f.body) out.push(s);
+  some(out, f.out);
+  give out;
+}
+
+ritual instead(n: Node): Flow? {
+  divine (n) {
+    NumLit, StrLit, BoolLit, VoidLit, TemplateLit, ArrayLit, ArchetypeLit, Ident, Unary, Binary, Logical, Ternary, Lambda, Pass, Salvage, Coven, CharmArg, Held => give void;
+    Assign x => give x.swap;
+    Update x => give x.swap;
+    Index x => give x.swap;
+    Call x => give x.flow;
+    Member x => give x.flow;
+    else => give void;
+  }
+}
+
+// The direct parts of a statement or expression.
+reveal ritual children(n: Node): Node[] {
+  ask (immortal f := instead(n)) give ofFlow(f);
+  immortal out: Node[] = [];
+  divine (n) {
+    NumLit, StrLit, BoolLit, VoidLit, Ident, Lambda, Pass, Held, Curse, Branch => { }
+    VarDecl x => chant (immortal d of x.decls) some(out, d.start);
+    ExprStmt x => out.push(x.x);
+    Block x => chant (immortal s of x.body) out.push(s);
+    If x => { out.push(x.cond); out.push(x.then); some(out, x.other); }
+    While x => { out.push(x.cond); out.push(x.body); }
+    DoWhile x => { out.push(x.body); out.push(x.cond); }
+    For x => { some(out, x.init); some(out, x.cond); some(out, x.post); out.push(x.body); }
+    ForOf x => {
+      immortal to = x.to;
+      ask (to !== void) out.push(to);
+      else { out.push(x.x); out.push(x.body); }
+    }
+    Return x => some(out, x.x);
+    Doom x => out.push(x.x);
+    Falter x => out.push(x.x);
+    Bury x => out.push(x.body);
+    TemplateLit x => exprs(out, x.parts);
+    ArrayLit x => exprs(out, x.elems);
+    Unary x => { immortal by = x.call; ask (by !== void) out.push(by); else out.push(x.x); }
+    Binary x => {
+      immortal by = x.call;
+      ask (by === void || x.op === ">") { out.push(x.l); out.push(x.r); } // then the call has them as Held
+      some(out, by);
+    }
+    Logical x => { out.push(x.l); out.push(x.r); }
+    Is x => out.push(x.x);
+    Ternary x => { out.push(x.cond); out.push(x.yea); out.push(x.nay); }
+    Assign x => { immortal by = x.call; out.push(x.target); ask (by !== void) out.push(by); else out.push(x.value); }
+    Update x => out.push(x.target);
+    Index x => { out.push(x.x); out.push(x.i); exprs(out, x.more); }
+    Member x => out.push(x.x);
+    CharmArg x => out.push(x.x);
+    ArchetypeLit x => chant (immortal f of x.fields) out.push(f.value);
+    Call x => {
+      immortal callee = x.callee;
+      ask (callee is Member && !x.builtin.startsWith("Math.")) out.push(callee.x);
+      exprs(out, x.args);
+    }
+    Salvage x => { out.push(x.x); some(out, x.other); some(out, x.body); }
+    Coven x => { some(out, x.limit); some(out, x.over); chant (immortal a of x.arms) chant (immortal s of a.fn.body) out.push(s); }
+  }
+  give out;
+}
+
+ritual collect(n: Node, out: Node[]) {
+  out.push(n);
+  chant (immortal x of children(n)) collect(x, out);
+}
+
+// Everything in some statements, each before its parts.
+reveal ritual nodesOf(body: Stmt[]): Node[] {
+  immortal out: Node[] = [];
+  chant (immortal s of body) collect(s, out);
+  give out;
+}
+reveal ritual nodesIn(n: Node): Node[] {
+  immortal out: Node[] = [];
+  collect(n, out);
+  give out;
+}
+
+// Whether control can never run off the end of s.
+ritual terminates(s: Stmt): thuth {
+  divine (s) {
+    Return, Doom, Falter => give yes;
+    Block x => { chant (immortal one of x.body) ask (terminates(one)) give yes; give no; }
+    If x => { immortal other = x.other; give other !== void && terminates(x.then) && terminates(other); }
+    While x => give forever(x.cond) && !hasBreak(x.body);
+    DoWhile x => give forever(x.cond) && !hasBreak(x.body);
+    For x => give x.cond === void && !hasBreak(x.body);
+    else => give no;
+  }
+}
+reveal ritual allEnd(body: Stmt[]): thuth { chant (immortal s of body) ask (terminates(s)) give yes; give no; }
+
+ritual forever(e: Expr): thuth { give e is BoolLit && e.val; }
+
+// Whether control never continues after s, not even in a loop.
+reveal ritual diverts(s: Stmt): thuth {
+  divine (s) {
+    Branch => give yes;
+    Block x => give allDivert(x.body);
+    If x => { immortal other = x.other; give other !== void && diverts(x.then) && diverts(other); }
+    else => give terminates(s);
+  }
+}
+reveal ritual allDivert(body: Stmt[]): thuth { chant (immortal s of body) ask (diverts(s)) give yes; give no; }
+
+ritual maybeBreak(n: Node?): thuth { give n !== void && hasBreak(n); }
+
+// Looks for a "banish" that belongs to the loop around. It may also be in a salvage, in the
+// middle of an expression.
+ritual hasBreak(n: Node): thuth {
+  divine (n) {
+    Branch x => give !x.next;
+    Bury => give no;
+    While x => give hasBreak(x.cond);
+    DoWhile x => give hasBreak(x.cond);
+    For x => give maybeBreak(x.init) || maybeBreak(x.cond) || maybeBreak(x.post);
+    ForOf x => ask (x.to === void) give hasBreak(x.x);
+    Coven x => give maybeBreak(x.limit) || maybeBreak(x.over);
+    else => { }
+  }
+  chant (immortal x of children(n)) ask (hasBreak(x)) give yes;
+  give no;
+}

@@ -1,0 +1,51 @@
+// The compiler, written in Ritual: it turns the files of a program into WebAssembly.
+
+summon { Problem } from "./lexer.rit";
+summon { Program, newProgram } from "./tree.rit";
+summon { parseProgram } from "./parser.rit";
+summon { check } from "./checker.rit";
+summon { checkGradients, findEffects } from "./effects.rit";
+summon { Checker } from "./scope.rit";
+summon { findSources } from "./sources.rit";
+summon { generate } from "./generator.rit";
+summon { readyLines } from "./texts.rit";
+summon { moduleOf, typings } from "./wrapper.rit";
+
+reveal archetype Source { path: words, text: words }
+reveal archetype Compiled { wasm: byte[], warnings: words[] }
+reveal archetype Wrapper { js: words, types: words }
+reveal archetype Mistake { path: words, line, col, text: words }
+
+// Compiles a program; its first file is the main one. With "killable", package host can end
+// calls that are stuck; "always" makes every loop free memory at each step, for tests.
+reveal ritual compile(files: Source[], killable: thuth, always: thuth): Compiled falters Mistake {
+  immortal prog = programOf(files);
+  immortal c = checked(prog, files[0]) salvage (why) { falter mistakeOf(prog, files[0], why); };
+  give evoke Compiled { wasm: generate(c, killable, always), warnings: prog.warnings };
+}
+
+// Writes the module that JavaScript loads a program with, next to the given .wasm file, and
+// its typings. A line such as "//$ loader.js" in it stands for the text of that file.
+reveal ritual wrap(files: Source[], wasmFile: words): Wrapper falters Mistake {
+  immortal prog = programOf(files);
+  immortal c = checked(prog, files[0]) salvage (why) { falter mistakeOf(prog, files[0], why); };
+  give evoke Wrapper { js: moduleOf(c, wasmFile), types: typings(c) };
+}
+
+ritual programOf(files: Source[]): Program {
+  immortal prog = newProgram();
+  chant (immortal f of files) prog.sources[f.path] = f.text;
+  prog.sources["(ready-made)"] = readyLines.join("\n");
+  give prog;
+}
+ritual checked(prog: Program, main: Source): Checker falters Problem {
+  parseProgram(prog, main.path, main.text);
+  immortal c = check(prog);
+  findEffects(c);
+  checkGradients(c);
+  chant (immortal cu of prog.curses) findSources(c, cu);
+  give c;
+}
+ritual mistakeOf(prog: Program, main: Source, why: Problem): Mistake {
+  give evoke Mistake { path: why.pos.file < prog.files.length ? prog.files[why.pos.file].path : main.path, line: why.pos.line, col: why.pos.col, text: why.text };
+}

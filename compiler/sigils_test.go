@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-const vecSrc = `essence Vec { x, y }
+const vecSrc = `archetype Vec { x, y }
 sigil +(a: Vec, b: Vec): Vec { give evoke Vec { x: a.x + b.x, y: a.y + b.y }; }
 sigil -(a: Vec, b: Vec): Vec { give a + -b; }
 sigil -(a: Vec): Vec { give a * -1; }
@@ -30,9 +30,9 @@ func TestSigils(t *testing.T) {
 				"true false true false at Vec { x: 1, y: 2 }\nVec { x: 7, y: 10 } Vec { x: 1, y: 2 }\n" +
 				"1 Vec { x: 4, y: 6 },Vec { x: 3, y: 4 }\nVec { x: 5, y: 8 }"},
 		{"order", vecSrc + `tell(say("left", v(1, 1)) > say("right", v(0, 0)));
-			essence Box { at: Vec } ritual box(): Box { tell("box"); give evoke Box { at: v(1, 1) }; }
+			archetype Box { at: Vec } ritual box(): Box { tell("box"); give evoke Box { at: v(1, 1) }; }
 			box().at += say("value", v(2, 2));`, "left\nright\ntrue\nbox\nvalue"},
-		{"small numbers and tensors", `essence T { w: vector, f: float }
+		{"small numbers and tensors", `archetype T { w: vector, f: float }
 			sigil *(k: float, t: T): T { give evoke T { w: t.w * k, f: k }; }
 			sigil @(m: matrix, t: T): matrix { give m * t.f; }
 			sigil +(t: T, w: vector): vector { give t.w; }
@@ -45,7 +45,7 @@ func TestSigils(t *testing.T) {
 			m *= t; tell(m, before); tell(m @ t);
 			tell((t + [5, 6]) * 10, -t * 10, t.w);`,
 			"0.1 0.1,0.2 3\n0.1,0.2 1,2\n0.010000001,0.020000001\n1,2 1,2 0.1,0.2"},
-		{"free operators", `essence Bag { items: words[], w: vector }
+		{"free operators", `archetype Bag { items: words[], w: vector }
 			sigil #(b: Bag): number { give b.items.length; }
 			sigil #(b: Bag, i: number): words { give b.items[i]; }
 			sigil #(b: Bag, w: vector): number { give b.w @ w; }
@@ -58,7 +58,7 @@ func TestSigils(t *testing.T) {
 			immortal n = 5
 			#b;
 			tell(n <> a);`, "3 y x! 11\ntrue false false false true\n5 in x"},
-		{"falters", `essence Money { cents, unit: words }
+		{"falters", `archetype Money { cents, unit: words }
 			sigil +(a: Money, b: Money): Money falters words {
 				ask (a.unit !== b.unit) falter "cannot add " + b.unit + " to " + a.unit;
 				give evoke Money { cents: a.cents + b.cents, unit: a.unit };
@@ -95,7 +95,7 @@ func TestSigils(t *testing.T) {
 
 // A gradient follows operators as it follows calls.
 func TestSigilGradient(t *testing.T) {
-	body := `essence Net { w: vector, b: float }
+	body := `archetype Net { w: vector, b: float }
 		%s
 		immortal n = evoke Net { w: [1, 2], b: 0.5 };
 		immortal g = gradient(loss(n, [3, 4]));
@@ -113,9 +113,9 @@ func TestSigilGradient(t *testing.T) {
 
 func TestSigilsAcrossFiles(t *testing.T) {
 	dir := writeFiles(t, map[string]string{
-		"vec.rit": strings.Replace(vecSrc, "essence", "reveal essence", 1) + `reveal ritual one(): Vec { give v(1, 1); }`,
+		"vec.rit": strings.Replace(vecSrc, "archetype", "reveal archetype", 1) + `reveal ritual one(): Vec { give v(1, 1); }`,
 		"main.rit": `summon { one } from "./vec.rit";
-			essence Vec { z } sigil +(a: Vec, b: Vec): Vec { give evoke Vec { z: a.z * b.z }; }
+			archetype Vec { z } sigil +(a: Vec, b: Vec): Vec { give evoke Vec { z: a.z * b.z }; }
 			tell((one() + one()).x, (evoke Vec { z: 5 } + evoke Vec { z: 5 }).z);`,
 		"bad.rit": `summon { Vec } from "./vec.rit"; sigil /(a: Vec, b: Vec): Vec { give a; }`,
 	})
@@ -126,22 +126,22 @@ func TestSigilsAcrossFiles(t *testing.T) {
 	if got := runInGo(wasm); strings.TrimSpace(got) != "2 25" {
 		t.Error(got)
 	}
-	if _, _, err := CompileFile(filepath.Join(dir, "bad.rit")); err == nil || !strings.Contains(err.Error(), "sigil '/' has to be in the same file as one of its essences") {
+	if _, _, err := CompileFile(filepath.Join(dir, "bad.rit")); err == nil || !strings.Contains(err.Error(), "sigil '/' has to be in the same file as one of its archetypes") {
 		t.Error(err)
 	}
 }
 
 func TestSigilErrors(t *testing.T) {
 	for _, tt := range []struct{ src, want string }{
-		{`sigil +(a, b): number { give 1; }`, "sigil '+' needs an essence of yours on at least one side"},
-		{`sigil +(a: artifact, b): number { give 1; }`, "sigil '+' needs an essence of yours on at least one side"},
+		{`sigil +(a, b): number { give 1; }`, "sigil '+' needs an archetype of yours on at least one side"},
+		{`sigil +(a: artifact, b): number { give 1; }`, "sigil '+' needs an archetype of yours on at least one side"},
 		{`sigil >(a: Vec, b: number): thuth { give yes; }`, "declare '<' instead; a > b is b < a"},
 		{`sigil ===(a: Vec, b: Vec): thuth { give yes; }`, "'===' always asks whether both are the same one, so it cannot be a sigil"},
 		{`sigil **(a: Vec, b: Vec): Vec { give a; }`, "a sigil is one of + - * / % @ < <= >= <> #, not '**'"},
 		{`sigil plus(a: Vec, b: Vec): Vec { give a; }`, "a sigil is one of + - * / % @ < <= >= <> #, not 'plus'"},
-		{`tell(1 <> 2);`, "'<>' only means something for essences that have a sigil for it, not for number and number"},
-		{`tell(#"a");`, "'#' only means something for essences that have a sigil for it, not for words"},
-		{`tell(1 # 2);`, "'#' only means something for essences"},
+		{`tell(1 <> 2);`, "'<>' only means something for archetypes that have a sigil for it, not for number and number"},
+		{`tell(#"a");`, "'#' only means something for archetypes that have a sigil for it, not for words"},
+		{`tell(1 # 2);`, "'#' only means something for archetypes"},
 		{`tell(v(1, 1) <> v(1, 1));`, "there is no sigil '<>' for Vec and Vec"},
 		{`tell(#v(1, 1));`, "there is no sigil '#' for Vec"},
 		{`sigil <>(a: Vec): Vec { give a; }`, "sigil '<>' takes two values, got 1"},
@@ -150,7 +150,7 @@ func TestSigilErrors(t *testing.T) {
 		{`sigil <=(a: Vec, b: Vec): number { give 1; }`, "sigil '<=' has to give a thuth"},
 		{`sigil +(a: Vec, b: words): Vec { give a; }`, "'+' with words always joins them, so it cannot be a sigil"},
 		{`sigil *(a: Vec, b: float): Vec { give a; }`, "sigil '*' is already declared for Vec and float"},
-		{`reveal sigil /(a: Vec, b: Vec): Vec { give a; }`, "a sigil needs no 'reveal': it comes along with its essence"},
+		{`reveal sigil /(a: Vec, b: Vec): Vec { give a; }`, "a sigil needs no 'reveal': it comes along with its archetype"},
 		{`sigil /(a: Vec, b: Vec): Vec { }`, "sigil '/' must give Vec on every path"},
 		{`tell(2 * v(1, 1));`, "there is no sigil '*' for number and Vec, only for Vec and number"},
 		{`tell(v(1, 1) / 2);`, "there is no sigil '/' for Vec and number"},

@@ -4,6 +4,10 @@
     "named": true,
     "subtypes": [
       {
+        "type": "archetype",
+        "named": true
+      },
+      {
         "type": "array",
         "named": true
       },
@@ -24,10 +28,6 @@
         "named": true
       },
       {
-        "type": "essence",
-        "named": true
-      },
-      {
         "type": "false",
         "named": true
       },
@@ -37,6 +37,10 @@
       },
       {
         "type": "index_expression",
+        "named": true
+      },
+      {
+        "type": "is_expression",
         "named": true
       },
       {
@@ -94,6 +98,10 @@
       {
         "type": "update_expression",
         "named": true
+      },
+      {
+        "type": "void",
+        "named": true
       }
     ]
   },
@@ -119,6 +127,10 @@
       },
       {
         "type": "continue_statement",
+        "named": true
+      },
+      {
+        "type": "divine_statement",
         "named": true
       },
       {
@@ -154,6 +166,58 @@
         "named": true
       }
     ]
+  },
+  {
+    "type": "archetype",
+    "named": true,
+    "fields": {
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "field_value",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "archetype_declaration",
+    "named": true,
+    "fields": {
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "field",
+          "named": true
+        }
+      ]
+    }
   },
   {
     "type": "arguments",
@@ -274,6 +338,64 @@
           }
         ]
       }
+    }
+  },
+  {
+    "type": "case",
+    "named": true,
+    "fields": {
+      "name": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "false",
+          "named": true
+        },
+        {
+          "type": "member_expression",
+          "named": true
+        },
+        {
+          "type": "number",
+          "named": true
+        },
+        {
+          "type": "statement",
+          "named": true
+        },
+        {
+          "type": "string",
+          "named": true
+        },
+        {
+          "type": "true",
+          "named": true
+        },
+        {
+          "type": "type_identifier",
+          "named": true
+        },
+        {
+          "type": "unary_expression",
+          "named": true
+        },
+        {
+          "type": "void",
+          "named": true
+        }
+      ]
     }
   },
   {
@@ -465,6 +587,25 @@
     }
   },
   {
+    "type": "divine_statement",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "case",
+          "named": true
+        },
+        {
+          "type": "expression",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "do_statement",
     "named": true,
     "fields": {},
@@ -549,58 +690,6 @@
       "types": [
         {
           "type": "expression",
-          "named": true
-        }
-      ]
-    }
-  },
-  {
-    "type": "essence",
-    "named": true,
-    "fields": {
-      "name": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "identifier",
-            "named": true
-          }
-        ]
-      }
-    },
-    "children": {
-      "multiple": true,
-      "required": false,
-      "types": [
-        {
-          "type": "field_value",
-          "named": true
-        }
-      ]
-    }
-  },
-  {
-    "type": "essence_declaration",
-    "named": true,
-    "fields": {
-      "name": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "identifier",
-            "named": true
-          }
-        ]
-      }
-    },
-    "children": {
-      "multiple": true,
-      "required": false,
-      "types": [
-        {
-          "type": "field",
           "named": true
         }
       ]
@@ -828,7 +917,18 @@
   {
     "type": "if_statement",
     "named": true,
-    "fields": {},
+    "fields": {
+      "name": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      }
+    },
     "children": {
       "multiple": true,
       "required": true,
@@ -906,6 +1006,25 @@
       "types": [
         {
           "type": "expression",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "is_expression",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "expression",
+          "named": true
+        },
+        {
+          "type": "type_identifier",
           "named": true
         }
       ]
@@ -1048,15 +1167,15 @@
       "required": false,
       "types": [
         {
+          "type": "archetype_declaration",
+          "named": true
+        },
+        {
           "type": "curse",
           "named": true
         },
         {
           "type": "enchantment_declaration",
-          "named": true
-        },
-        {
-          "type": "essence_declaration",
           "named": true
         },
         {
@@ -1077,6 +1196,10 @@
         },
         {
           "type": "sigil_declaration",
+          "named": true
+        },
+        {
+          "type": "spirit_declaration",
           "named": true
         },
         {
@@ -1230,6 +1353,32 @@
         },
         {
           "type": "type_annotation",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "spirit_declaration",
+    "named": true,
+    "fields": {
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "type_identifier",
           "named": true
         }
       ]
@@ -1420,6 +1569,11 @@
         }
       ]
     }
+  },
+  {
+    "type": "void",
+    "named": true,
+    "fields": {}
   },
   {
     "type": "ward_declaration",
@@ -1656,6 +1810,10 @@
     "named": false
   },
   {
+    "type": "??",
+    "named": false
+  },
+  {
     "type": "@",
     "named": false
   },
@@ -1677,6 +1835,10 @@
   },
   {
     "type": "`",
+    "named": false
+  },
+  {
+    "type": "archetype",
     "named": false
   },
   {
@@ -1725,6 +1887,10 @@
     "named": false
   },
   {
+    "type": "divine",
+    "named": false
+  },
+  {
     "type": "do",
     "named": false
   },
@@ -1743,10 +1909,6 @@
   {
     "type": "escape_sequence",
     "named": true
-  },
-  {
-    "type": "essence",
-    "named": false
   },
   {
     "type": "evoke",
@@ -1778,6 +1940,10 @@
   },
   {
     "type": "immortal",
+    "named": false
+  },
+  {
+    "type": "is",
     "named": false
   },
   {
@@ -1818,6 +1984,10 @@
   },
   {
     "type": "sigil",
+    "named": false
+  },
+  {
+    "type": "spirit",
     "named": false
   },
   {

@@ -94,16 +94,22 @@ func (p *parser) instance(tm *template, types map[string]Type) *Func {
 }
 
 // fits finds the types for which a parameter of type want gets a have.
-func fits(want, have Type, types map[string]Type) bool {
+func (c *checker) fits(want, have Type, types map[string]Type) bool {
+	if want.isMaybe() && !have.isMaybe() {
+		return c.fits(want.base(), have, types)
+	}
+	if want.isMaybe() && have == nothing {
+		return true
+	}
 	w, h := string(want), string(have)
 	if strings.HasPrefix(w, "tome<") && strings.HasPrefix(h, "tome<") && w[len(w)-1] == '>' && h[len(h)-1] == '>' {
 		wk, wv := want.entry()
 		hk, hv := have.entry()
-		return fits(wk, hk, types) && fits(wv, hv, types)
+		return c.fits(wk, hk, types) && c.fits(wv, hv, types)
 	}
 	before, rest, marked := strings.Cut(w, "$")
 	if !marked {
-		return want == have || want.num() == have.num()
+		return c.becomes(have, want) || want.num() == have.num()
 	}
 	name, after, _ := strings.Cut(rest, "$")
 	if len(h) <= len(before)+len(after) || !strings.HasPrefix(h, before) || !strings.HasSuffix(h, after) {
@@ -111,7 +117,7 @@ func fits(want, have Type, types map[string]Type) bool {
 	}
 	t := Type(h[len(before) : len(h)-len(after)])
 	if known := types[name]; known != "" {
-		return known == t || known.num() == t
+		return c.becomes(t, known) || known.num() == t
 	}
 	types[name] = t
 	return true
@@ -152,7 +158,7 @@ func (c *checker) templated(e *Call, list []*template, checked int) Type {
 			for n, t := range types {
 				found[n] = t
 			}
-			return !fits(tm.sketch.Params[i].Type, a.typ(), found)
+			return !c.fits(tm.sketch.Params[i].Type, a.typ(), found)
 		})
 		if len(list) == 0 {
 			if known := fill(want, types); !isMarked(known) {
@@ -160,7 +166,7 @@ func (c *checker) templated(e *Call, list []*template, checked int) Type {
 			}
 			fail(a.position(), "%s() cannot work with %s here", name, a.typ())
 		}
-		fits(list[0].sketch.Params[i].Type, a.typ(), types)
+		c.fits(list[0].sketch.Params[i].Type, a.typ(), types)
 	}
 	tm := list[0]
 	f := c.made(tm, types, e.Pos)
@@ -221,9 +227,9 @@ func (c *checker) made(tm *template, types map[string]Type, pos Pos) *Func {
 
 // adopt notes the tomes that came up on the way.
 func (c *checker) adopt() {
-	for _, r := range c.prog.Essences {
-		if c.essences[r.Name] == nil {
-			c.essences[r.Name] = r
+	for _, r := range c.prog.Archetypes {
+		if c.archetypes[r.Name] == nil {
+			c.archetypes[r.Name] = r
 			c.fields[Type(r.Name)] = r.Fields
 		}
 	}

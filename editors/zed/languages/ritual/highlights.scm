@@ -6,6 +6,7 @@
 (comment) @comment
 (number) @number
 [(true) (false)] @boolean
+(void) @constant.builtin
 [(string) (template_string)] @string
 (escape_sequence) @string.escape
 
@@ -15,9 +16,9 @@
   (#any-of? @type.builtin "artifact" "float" "half" "byte" "tiny" "vector" "matrix" "cube" "tome"))
 
 ; Themes without these finer names use their "keyword" color.
-["ask" "bury" "chant" "clash" "continue" "coven" "do" "else" "evoke" "as" "from" "of" "salvage"] @keyword.control
+["ask" "bury" "chant" "clash" "continue" "coven" "divine" "do" "else" "is" "evoke" "as" "from" "of" "salvage"] @keyword.control
 ["banish" "falter" "give"] @keyword.return
-["essence" "ritual" "runes" "sigil"] @keyword.declaration
+["archetype" "ritual" "runes" "sigil" "spirit"] @keyword.declaration
 ["distant" "falters" "reveal" "summon"] @keyword.modifier
 "immortal" @keyword.immortal
 "mortal" @keyword.mortal
@@ -28,7 +29,7 @@
   "=" ":=" "=>" "+=" "-=" "*=" "/=" "%=" "**=" "&=" "|=" "^=" "<<=" ">>=" ">>>="
   "+" "-" "*" "/" "%" "**" "++" "--"
   "==" "===" "!=" "!==" "<" "<=" ">" ">=" "<>" "#"
-  "|>" "&&" "||" "!" "&" "|" "^" "~" "<<" ">>" ">>>"
+  "|>" "&&" "||" "??" "!" "&" "|" "^" "~" "<<" ">>" ">>>"
 ] @operator
 
 [";" "," "." ":"] @punctuation.delimiter
@@ -52,14 +53,16 @@
   property: (property_identifier) @constant
   (#match? @type "^[A-Z].*[a-z]"))
 
-; Essences
-(essence_declaration
+; Archetypes
+(archetype_declaration
   name: (identifier) @type)
-(essence
+(archetype
   name: (identifier) @type)
-((essence
+((archetype
   name: (identifier) @type.builtin)
   (#eq? @type.builtin "artifact"))
+(spirit_declaration
+  name: (identifier) @type)
 (field
   name: (identifier) @property)
 
@@ -102,7 +105,7 @@
     "exp" "log" "sqrt" "tanh" "sigmoid" "relu" "abs" "softmax" "logSoftmax" "sum" "mean" "max" "min" "argmax" "transpose"
     "sin" "cos" "erf" "floor" "round" "clamp" "gelu" "silu" "softplus" "elu" "leakyRelu" "dropout" "crossEntropy"
     "equal" "where" "join" "take" "permute" "uniform" "normal" "gradient" "zeros" "descend" "adam"
-    "transmute" "condense" "clip" "attention" "past" "rotate" "layerNorm" "rmsNorm"
+    "transmute" "condense" "clip" "toUtf8" "fromUtf8" "attention" "past" "rotate" "layerNorm" "rmsNorm"
     "floats" "halves" "bytes" "tinies" "numbers" "matrix" "toHex" "fromHex"))
 (call_expression
   function: (member_expression

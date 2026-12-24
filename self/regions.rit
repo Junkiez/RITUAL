@@ -1,0 +1,143 @@
+// Loops that free memory, like the first part of compiler/regions.go.
+
+summon { Expr, Node, Stmt, Var } from "./tree.rit";
+summon { isArray, isGrid } from "./types.rit";
+summon { nodesIn } from "./walk.rit";
+summon { Generator, Region, callKernel, constant, freed, getVar, isMovable, isPointer, moveLayout, op, opWith, pointer, reserve, setVar } from "./emit.rit";
+
+// Addresses that such loops use.
+reveal immortal regionHead = 48;
+reveal immortal regionLog = 52; // number of entries in the log: [address of a pointer] [layout]
+reveal immortal logSize = 64;
+reveal immortal slack = "#65536"; // bytes that a loop allocates before it frees any
+
+ritual makesPointer(t: words): thuth { give t === "words" || isArray(t) || isGrid(t); }
+
+// Whether running these parts may use memory.
+ritual allocates(e: Expr?, post: Expr?, body: Stmt): thuth {
+  give e !== void && allocatesIn(nodesIn(e)) || post !== void && allocatesIn(nodesIn(post)) || allocatesIn(nodesIn(body));
+}
+ritual allocatesIn(all: Node[]): thuth {
+  chant (immortal n of all) divine (n) {
+    Call x => { ask (x.flow === void && (x.fn !== void || !x.builtin.startsWith("Math."))) give yes; }
+    Pass, ArrayLit, ArchetypeLit, TemplateLit, Coven => give yes;
+    Index x => { ask (x.make !== "" || x.x.t === "words") give yes; }
+    Assign x => { ask (makesPointer(x.t) || x.target.t === "words") give yes; }
+    Binary x => { ask (makesPointer(x.t)) give yes; }
+    Unary x => { ask (makesPointer(x.t)) give yes; }
+    else => { }
+  }
+  give no;
+}
+
+reveal ritual openRegion(g: Generator, outer, cond: Expr?, post: Expr?, body: Stmt): Region? {
+  ask (!g.regions || g.taping || !g.always && !allocates(cond, post, body)) give void;
+  immortal r = evoke Region { record: pointer(g), outer };
+  callKernel(g, "region");
+  opWith(g, "local.set", r.record);
+  g.regs.push(r);
+  give r;
+}
+
+reveal ritual closeRegion(g: Generator, r: Region?) {
+  ask (r === void) give;
+  g.regs.pop();
+  constant(g, 0);
+  opWith(g, "local.get", r.record);
+  op(g, "i32.load");
+  opWith(g, "i32.store", regionHead);
+  freed(g, r.record);
+}
+
+// Frees memory at the start of a step.
+reveal ritual sweep(g: Generator, r: Region?) {
+  ask (r === void) give;
+  ask (!g.always) {
+    opWith(g, "global.get", 0);
+    opWith(g, "local.get", r.record);
+    opWith(g, "i32.load", 8);
+    op(g, "i32.gt_u");
+    op(g, "if");
+  }
+  immortal vars: number[] = [];
+  chant (immortal i := range(r.outer)) ask (isMovable(g.fn.locals[i])) vars.push(i);
+  // What was declared in the loop is over, and may refer to garbage soon.
+  chant (immortal i := range(r.outer, g.declared)) ask (isPointer(g, g.fn.locals[i]) && !g.fn.captures.some(cp => cp.to.index === i)) {
+    constant(g, 0);
+    opWith(g, "local.set", i + g.shift);
+  }
+  immortal spill = reserve(g, 4 * vars.length);
+  opWith(g, "local.get", r.record);
+  callKernel(g, "sweep");
+  chant (immortal i, v of vars) {
+    constant(g, spill + 4 * i);
+    opWith(g, "local.get", v + g.shift);
+    op(g, "i32.store");
+    constant(g, spill + 4 * i);
+    constant(g, moveLayout(g.fn.locals[v]));
+    callKernel(g, "rescue");
+  }
+  callKernel(g, "rescue_rest");
+  chant (immortal i, v of vars) {
+    constant(g, spill + 4 * i);
+    op(g, "i32.load");
+    opWith(g, "local.set", v + g.shift);
+  }
+  ask (!g.always) op(g, "end");
+}
+
+// A place in memory: what a local refers to, or its data for an array, and how far from there.
+reveal archetype Slot { at, data: thuth, offset }
+
+ritual pushSlot(g: Generator, s: Slot) {
+  opWith(g, "local.get", s.at);
+  ask (s.data) opWith(g, "i32.load", 8);
+  ask (s.offset >= 0) { constant(g, s.offset); op(g, "i32.add"); }
+}
+
+// Says that the program stored a pointer of type t there.
+reveal ritual escapes(g: Generator, t: words, at: Slot) {
+  ask (!g.regions || !isPointer(g, t)) give;
+  pushSlot(g, at);
+  ask (isMovable(t)) {
+    constant(g, moveLayout(t));
+    callKernel(g, "remember");
+  } else callKernel(g, "escape_from");
+}
+
+// The same for a part of a new object. That is not as new as it seems if making the part has
+// called a ritual that raised the floor.
+reveal ritual filled(g: Generator, part: Expr, at: Slot) { ask (!(part is StrLit)) escapes(g, part.t, at); }
+
+// Sets a variable, which may be outside of the current loops.
+reveal ritual putVar(g: Generator, v: Var) {
+  setVar(g, v);
+  ask (!g.regions || !isPointer(g, v.t) || isMovable(v.t)) give; // sweep looks at those
+  ask (v.global) {
+    constant(g, 0);
+    getVar(g, v);
+    callKernel(g, "escape");
+    give;
+  }
+  mortal n = 0; // how many loops it is outside of
+  chant (n < g.regs.length && v.index < g.regs[g.regs.length - 1 - n].outer) n++;
+  ask (n === 0) give;
+  immortal regs = g.regs.slice(g.regs.length - n, g.regs.length);
+  // Forget loops that were left early, so that floors never go down on the way from the
+  // outermost loop to the innermost one.
+  constant(g, 0);
+  opWith(g, "local.get", regs[n - 1].record);
+  opWith(g, "i32.store", regionHead);
+  getVar(g, v);
+  opWith(g, "local.get", regs[0].record);
+  opWith(g, "i32.load", 4);
+  op(g, "i32.ge_u");
+  op(g, "if");
+  chant (immortal r of regs) {
+    opWith(g, "local.get", r.record);
+    opWith(g, "global.get", 0);
+    opWith(g, "i32.store", 4);
+  }
+  op(g, "end");
+}
+

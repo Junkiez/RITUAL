@@ -1,0 +1,8 @@
+// A program may have several files. This one summons from phases.rit.
+summon { Phase, phaseOn } from "./phases.rit";
+
+chant (immortal day := range(0, 30, 5)) tell("day", day, "·", phaseOn(day));
+
+mortal nights = 0;
+chant (phaseOn(nights) !== Phase.Full) nights++;
+tell("full moon after", nights, "nights");

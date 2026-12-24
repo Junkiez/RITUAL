@@ -1,0 +1,244 @@
+// Kernels that combine, reduce and rearrange matrices of any number of directions, like
+// compiler/tensors.go. The notation is explained in compiler/kernels.go.
+
+summon { Kernel, count, dim, each, eachOf, kernel, makeOf, product, repeat, sizesAt, whole } from "./notation.rit";
+summon { Generator, said } from "./emit.rit";
+
+// These work number by number. The argument is on the stack; there are two spare locals,
+// "one", which is 1, and "t".
+reveal immortal functions: tome<words, words> = {
+  "neg": "f32x4.neg", "abs": "f32x4.abs", "sqrt": "f32x4.sqrt", "exp": "$v_exp", "log": "$v_log", "tanh": "$v_tanh",
+  "floor": "f32x4.floor", "round": "=t t f32x4.floor t t f32x4.floor f- f32.const 0.5 f32x4.splat f32x4.ge one v128.and f+",
+  "sin": "#0 $v_sin", "cos": "#2 $v_sin", "erf": "$v_erf",
+  "sign": "=t t f32.const 0 f32x4.splat f32x4.gt one v128.and t f32.const 0 f32x4.splat f32x4.lt one v128.and f-",
+  "relu": "f32.const 0 f32x4.splat f32x4.max",
+  "sigmoid": "f32x4.neg $v_exp one f+ =t one t f/",
+  "silu": "=t t one t f32x4.neg $v_exp one f+ f/ f*",
+  "softplus": "=t t f32.const 0 f32x4.splat f32x4.max one t f32x4.abs f32x4.neg $v_exp f+ $v_log f+",
+  "elu": "=t t t $v_exp one f- t f32.const 0 f32x4.splat f32x4.gt v128.bitselect",
+  "gelu": "=t t f32.const 0.5 f32x4.splat f* one t f32.const 0.70710678118654752 f32x4.splat f* $v_erf f+ f*"
+};
+
+// Operators of two numbers.
+immortal operators: tome<words, words> = {
+  "add": "f+", "sub": "f-", "mul": "f*", "div": "f/", "lt": "f32x4.lt one v128.and", "gt": "f32x4.gt one v128.and",
+  "le": "f32x4.le one v128.and", "ge": "f32x4.ge one v128.and", "eq": "f32x4.eq one v128.and"
+};
+
+ritual number(x: words): words { give x + " f64.convert_i32_u $num_to_str"; }
+
+reveal ritual tensorKernel(g: Generator, part: words[], rank): Kernel? {
+  immortal second = part.length > 1 ? part[1] : "";
+  immortal copying = `f if:i32 a else a $like:2:${second} end =c a .data =p c .data =r a .len =n`;
+  divine (part[0]) {
+    "bin" => give bin(second, whole(part[2]), whole(part[3]));
+    "wide" => { // wide:verb:rank:rank -> an empty grid that both fit in
+      immortal ra = whole(part[2]);
+      immortal rb = whole(part[3]);
+      immortal most = Math.max(ra, rb);
+      mortal body = "";
+      chant (immortal i := range(most)) {
+        immortal x = i >= most - ra ? dim("a", i - most + ra, ra) : "#1";
+        immortal y = i >= most - rb ? dim("b", i - most + rb, rb) : "#1";
+        body += ` ${x} =x ${y} =y x y == y #1 == | if:i32 x else x #1 == if:i32 y else a b $misfit:${second}:${ra}:${rb} unreachable end end`;
+      }
+      give kernel("a:i b:i", "i", "x:i y:i", body + " " + makeOf("2", most));
+    }
+    "expand" => { // expand:rank:rank (w, a) -> a, repeated so that it is as large as w
+      immortal r = whole(second);
+      immortal most = whole(part[2]);
+      give kernel("w:i a:i", "i", "c:i", `w $like:2:${most} =c ${sizesAt("c", most)} #${most} c .data ${sizesAt("a", r)} #${r} a .data #0 $spread c`);
+    }
+    "sum_to" => { // sum_to:rank:rank (g, a) -> the opposite: g, added up until it is as large as a
+      immortal most = whole(second);
+      immortal r = whole(part[2]);
+      immortal same = "#1" + range(r).map(i => ` ${dim("g", most - r + i, most)} ${dim("a", i, r)} == &`).join("");
+      immortal out = r === most ? "g return" : // or the most common case, such as a vector that was added to every row
+        "g .data =p a .len if g .len a .len i32.div_u =rows end" + repeat("i", "rows", "c .data =r a .len =n" + each("n", "p r", "r", "r LOAD p LOAD f+")) + " c return";
+      give kernel("g:i a:i", "i", "c:i p:i r:i n:i i:i rows:i",
+        `a $like:2:${r} =c ${same} if ${out} end ${sizesAt("g", most)} #${most} g .data ${sizesAt("c", r)} #${r} c .data #1 $spread c`);
+    }
+    // (sizes, how many, data, smaller sizes, how many, data, 1 to add the first to the second)
+    "spread" => give kernel("dd:i dr:i d:i sd:i sr:i s:i back:i", "", "n:i i:i ds:i ss:i same:i", `dr sr == =same
+      dd i32.load =n dd #4 + dr #1 - $prod #2 << =ds same if sd i32.load #1 != if sd #4 + sr #1 - $prod #2 << =ss end end dr #1 == if` +
+      repeat("i", "n", "back if s s f32.load d f32.load f32.add f32.store else d s f32.load f32.store end d ds + =d s ss + =s") + " else" +
+      repeat("i", "n", "dd #4 + dr #1 - d same if:i32 sd #4 + else sd end same if:i32 sr #1 - else sr end s back $spread d ds + =d s ss + =s") + "end");
+    "prod" => give kernel("p:i n:i", "i", "x:i i:i", "#1 =x" + repeat("i", "n", "x p i32.load * =x p #4 + =p") + "x"); // multiplies sizes
+
+    "where" => { // where:rank:rank:rank (mask, a, b): a where the mask is not 0
+      immortal rm = whole(second);
+      immortal ra = whole(part[2]);
+      immortal rb = whole(part[3]);
+      immortal r = Math.max(rm, ra);
+      immortal most = Math.max(r, rb);
+      give kernel("m:i a:i b:i", "i", "w:i n:i p:i q:i s:i r:i c:i", `m a $wide:where:${rm}:${ra} b $wide:where:${r}:${rb} =w
+        w m $expand:${rm}:${most} =m w a $expand:${ra}:${most} =a w b $expand:${rb}:${most} =b
+        m .data =p a .data =q b .data =s m .data =r w .len =n` +
+        each("n", "p q s r", "r", "q LOAD s LOAD p LOAD f32.const 0 f32x4.splat f32x4.ne v128.bitselect") + "m");
+    }
+    "one" => give kernel("x:f", "i", "c:i", "#1 $vector:2 =c c .data x f32.demote_f64 f32.store c"); // a vector with one number, which fits everything
+    // These end with 1 if a can hold the result.
+    "clamp" => give kernel("a:i l:f h:f f:i", "i", "c:i n:i p:i r:i lo:v hi:v", `l f32.demote_f64 f32x4.splat =lo h f32.demote_f64 f32x4.splat =hi ${copying}` +
+      each("n", "p r", "r", "p LOAD lo f32x4.max hi f32x4.min") + "c");
+    "leaky" => give kernel("a:i x:f f:i", "i", "c:i n:i p:i r:i s:v t:v", `x f32.demote_f64 f32x4.splat =s ${copying}` +
+      each("n", "p r", "r", "p LOAD :t t s f* t f32.const 0 f32x4.splat f32x4.gt v128.bitselect") + "c");
+    // Small whole exponents multiply; others go through exp and log.
+    "pow" => give kernel("a:i y:f f:i", "i", "c:i n:i p:i r:i s:v e:i whole:i t:v", `y f32.demote_f64 f32x4.splat =s
+      y f64.abs i32.trunc_sat_f64_u =e y f64.abs e f64.convert_i32_u f64.eq e #64 < & =whole ${copying}` +
+      each("n", "p r", "r", `p LOAD =t whole if t e $v_powi =t y f64.const 0 f64.lt if f32.const 1 f32x4.splat t f/ =t end
+        else t $v_log s f* $v_exp =t end t`) + "c");
+
+    // ---- Along one direction ----
+
+    // axis(direction, how many there are) counts from the end if it is negative.
+    "axis" => give kernel("x:f n:i", "i", "y:f", `x x f64.const 0 f64.lt if:f64 n f64.convert_i32_u else f64.const 0 end f64.add =y
+      y y f64.floor f64.ne y f64.const 0 f64.lt | y n f64.convert_i32_u f64.ge |
+      if ${said(g, "there is no direction ")} x $num_to_str $concat ${said(g, " in something with ")} $concat ${number("n")} $concat $doom unreachable end
+      y i32.trunc_sat_f64_u`);
+    "reduce" => { // reduce:op:rank (a, direction) -> one direction less
+      immortal most = second === "max" || second === "min";
+      immortal by = most ? "f32x4." + second : "f+";
+      immortal sizes = range(rank - 1).map(i => ` a #12 + #${i} #${i} axis >= + #2 << + i32.load`).join("");
+      immortal fill = most ? `c f64.const ${second === "max" ? "-Inf" : "Inf"} $fill:2` : "";
+      immortal all = second === "mean" ? "$r_sum" : "$r_" + second;
+      immortal end = second === "mean" ? ` c m f64.convert_i32_u #1 $bin:div:${rank - 1}:0 drop` : "";
+      give kernel("a:i x:f", "i", "axis:i c:i outer:i m:i inner:i i:i j:i p:i r:i q:i n:i", `x #${rank} $axis =axis${sizes} ${makeOf("2", rank - 1)} =c
+        a #12 + axis $prod =outer a #12 + axis #2 << + i32.load =m a #16 + axis #2 << + #${rank - 1} axis - $prod =inner
+        ${fill} a .data =p c .data =r inner #1 == if` +
+        repeat("i", "outer", `r p m ${all} f32.demote_f64 f32.store p m #2 << + =p r #4 + =r`) + " else" +
+        repeat("i", "outer", repeat("j", "m", "r =q inner =n" + each("n", "p q", "q", `q LOAD p LOAD ${by}`)) + " r inner #2 << + =r") + "end" + end + " c");
+    }
+    // unreduce:rank (g, a, direction) -> as large as a: g again and again in that direction
+    "unreduce" => give kernel("g:i a:i x:f", "i", "axis:i c:i outer:i m:i inner:i i:i j:i p:i r:i", `x #${second} $axis =axis a $like:2:${second} =c
+      a #12 + axis $prod =outer a #12 + axis #2 << + i32.load =m a #16 + axis #2 << + #${rank - 1} axis - $prod #2 << =inner g .data =p c .data =r` +
+      repeat("i", "outer", repeat("j", "m", "r p inner memory.copy r inner + =r") + " p inner + =p") + " c");
+    "join" => { // join:rank (a, b, direction)
+      mortal check = "#1";
+      mortal sizes = "";
+      chant (immortal i := range(rank)) {
+        immortal x = dim("a", i, rank);
+        immortal y = dim("b", i, rank);
+        check += ` ${x} ${y} == axis #${i} == | &`;
+        sizes += ` ${x} axis #${i} == if:i32 ${y} else #0 end +`;
+      }
+      immortal a = sizesAt("a", rank);
+      immortal b = sizesAt("b", rank);
+      give kernel("a:i b:i x:f", "i", "axis:i c:i outer:i na:i nb:i i:i p:i q:i r:i", `x #${rank} $axis =axis ${check} ! if a b $misfit:join:${rank}:${rank} unreachable end
+        ${sizes} ${makeOf("2", rank)} =c ${a} axis $prod =outer
+        ${a} axis #2 << + #${rank} axis - $prod #2 << =na ${b} axis #2 << + #${rank} axis - $prod #2 << =nb a .data =p b .data =q c .data =r` +
+        repeat("i", "outer", "r p na memory.copy r na + =r p na + =p r q nb memory.copy r nb + =r q nb + =q") + "c");
+    }
+    "take" => { // take:rank (a, number[]) -> those rows, or elements of a vector
+      immortal sizes = "k .len" + range(1, rank).map(i => " " + dim("a", i, rank)).join("");
+      give kernel("a:i k:i", "i", "c:i w:i i:i r:i", `${sizes} ${makeOf("2", rank)} =c ${product("a", 1, rank, rank)} #2 << =w c .data =r` +
+        count("i", "k .len", `r a .data k .data i #3 << + f64.load ${dim("a", 0, rank)} $bounds w * + w memory.copy r w + =r`) + "c");
+    }
+    "transpose" => { // transpose:rank: swaps the last two
+      immortal sizes = range(rank - 2).map(i => " " + dim("a", i, rank)).join("");
+      give kernel("a:i", "i", "c:i i:i j:i b:i rows:i cols:i p:i q:i to:i",
+        `${dim("a", rank - 2, rank)} =rows ${dim("a", rank - 1, rank)} =cols${sizes} cols rows ${makeOf("2", rank)} =c a .data =p c .data =to` +
+        repeat("b", product("a", 0, rank - 2, rank), count("i", "rows", "to i #2 << + =q" +
+          count("j", "cols", "q p f32.load f32.store p #4 + =p q rows #2 << + =q")) + " to rows cols * #2 << + =to") + "c");
+    }
+    "permute" => { // permute:rank (a, directions...)
+      mortal params = "a:i";
+      mortal body = `#${4 * rank} $alloc =s`;
+      mortal sizes = "";
+      chant (immortal i := range(rank)) {
+        params += ` x${i}:f`;
+        body += ` x${i} #${rank} $axis =k seen #1 k << & if ${said(g, "every direction can only be there once")} $doom unreachable end seen #1 k << | =seen
+          s a #16 + k #2 << + #${rank - 1} k - $prod #2 << i32.store ${4 * i}`;
+        sizes += ` a #12 + x${i} #${rank} $axis #2 << + i32.load`;
+      }
+      give kernel(params, "i", "c:i k:i seen:i s:i", `${body}${sizes} ${makeOf("2", rank)} =c ${sizesAt("c", rank)} s #${rank} a .data c .data $walk drop c`);
+    }
+    // walk(sizes, steps, how many, from, to) -> where it stopped
+    "walk" => give kernel("d:i s:i r:i p:i q:i", "i", "i:i", "r ! if q p f32.load f32.store q #4 + return end" +
+      repeat("i", "d i32.load", "r #1 == if q p f32.load f32.store q #4 + =q else d #4 + s #4 + r #1 - p q $walk =q end p s i32.load + =p") + "q");
+
+    // ---- Matrices ----
+
+    "matmul" => { // matmul:rank:rank
+      immortal ra = whole(second);
+      immortal rb = whole(part[2]);
+      immortal k = dim("a", ra - 1, ra);
+      immortal rows = rb === 2 ? product("a", 0, ra - 1, ra) : dim("a", ra - 2, ra); // all rows at once, if possible
+      mortal check = `${k} ${dim("b", rb - 2, rb)} !=`;
+      mortal sizes = "";
+      mortal batches = "#1";
+      chant (immortal i := range(ra - 2)) {
+        sizes += " " + dim("a", i, ra);
+        ask (rb <= 2) continue;
+        check += ` ${dim("a", i, ra)} ${dim("b", i, rb)} != |`;
+        batches += ` ${dim("a", i, ra)} *`;
+      }
+      give kernel("a:i b:i", "i", "c:i i:i p:i q:i r:i k:i rows:i cols:i", `${check} if a b $misfit:@:${ra}:${rb} unreachable end
+        ${k} =k ${rows} =rows ${dim("b", rb - 1, rb)} =cols${sizes} ${dim("a", ra - 2, ra)} cols ${makeOf("2", ra)} =c a .data =p b .data =q c .data =r` +
+        repeat("i", batches, "p q r rows k cols $mm_into p rows k * #2 << + =p q k cols * #2 << + =q r rows cols * #2 << + =r") + "c");
+    }
+
+    // ---- Chance ----
+    //
+    // Every number comes from the seed and its place alone, so it is the same everywhere.
+
+    "mix" => give kernel("x:l", "l", "", `x x i64.const 30 i64.shr_u i64.xor i64.const -4658895280553007687 i64.mul =x
+      x x i64.const 27 i64.shr_u i64.xor i64.const -7723592293110705685 i64.mul =x x x i64.const 31 i64.shr_u i64.xor`);
+    "bits" => give kernel("seed:f i:i", "l", "",
+      "seed i64.reinterpret_f64 $mix i i64.extend_i32_u i64.const 1 i64.add i64.const -7046029254386353131 i64.mul i64.add $mix");
+    "uniform" => give kernel("a:i seed:f", "i", "i:i", count("i", "a .len", `a .data i #2 << +
+      seed i $bits i64.const 40 i64.shr_u i32.wrap_i64 f64.convert_i32_u f64.const 5.9604644775390625e-8 f64.mul f32.demote_f64 f32.store`) + "a");
+    "normal" => give kernel("a:i seed:f", "i", "i:i b:l u:f v:f", count("i", "a .len", `seed i $bits =b
+      b i64.const 40 i64.shr_u i32.wrap_i64 #1 + f64.convert_i32_u f64.const 5.9604644775390625e-8 f64.mul =u
+      b i32.wrap_i64 #8 >> f64.convert_i32_u f64.const 3.7450702829239286e-7 f64.mul =v
+      a .data i #2 << + u f32.demote_f64 f32x4.splat $v_log f32.const -2 f32x4.splat f* f32x4.sqrt
+      v f32.demote_f64 f32x4.splat #2 $v_sin f* f32x4.extract_lane 0 f32.store`) + "a");
+    // drops:rank (a, rate, seed) -> 0 or 1 / (1 - rate), to multiply a with
+    "drops" => give kernel("a:i rate:f seed:f", "i", "", `rate f64.const 0 f64.ge rate f64.const 1 f64.lt &
+      ! if ${said(g, "a rate has to be from 0 to 1, not ")} rate $num_to_str $concat $doom unreachable end
+      a $like:2:${second} seed $uniform rate #1 $bin:ge:${second}:0 f64.const 1 rate f64.sub #1 $bin:div:${second}:0`);
+
+    // ---- Rows of chances ----
+
+    "log_softmax" => give kernel("a:i f:i", "i", "c:i n:i p:i r:i i:i w:i s:v start:i x:v sum:v", `f if:i32 a else a $like:2:${second} end =c
+      a .data =p c .data =r ${dim("a", rank - 1, rank)} =w` +
+      repeat("i", product("a", 0, rank - 1, rank), "p w $r_max f32.demote_f64 f32x4.splat =s w =n r =start f32.const 0 f32x4.splat =sum" +
+        each("n", "p r", "r", "p LOAD s f-") + "start w $r_expsum f32.demote_f64 f32x4.splat $v_log =s w =n start =r" + each("n", "r", "r", "r LOAD s f-")) + "c");
+    "r_expsum" => give kernel("p:i n:i", "f", "s:v x:v", eachOf("n", "p", "", // (data, count)
+      "p v128.load $v_exp =x s x f64x2.promote_low_f32x4 f64x2.add x x i64x2.high_twice f64x2.promote_low_f32x4 f64x2.add =s",
+      "s p v128.load32_splat $v_exp f32x4.extract_lane 0 f64.promote_f32 f64x2.splat #0 f64.convert_i32_u f64x2.replace_lane 1 f64x2.add =s") +
+      "s f64x2.extract_lane 0 s f64x2.extract_lane 1 f64.add");
+    // cross_entropy(rows of scores, number[] with the right place in each)
+    "cross_entropy" => give kernel("a:i b:i", "f", "l:i i:i s:f", "a .d0 b .len != if a b $misfit:compare:2:1 unreachable end a #0 $log_softmax:2 =l" +
+      count("i", "b .len", "s l .data i a .d1 * b .data i #3 << + f64.load a .d1 $bounds + #2 << + f32.load f64.promote_f32 f64.sub =s") +
+      "s a .d0 f64.convert_i32_u f64.div");
+    else => give void;
+  }
+}
+
+// bin:op:rank:rank (left, right, flags); rank 0 is a number. Flags: 1 if left can hold the
+// result, 2 if right can, 4 if left has to.
+ritual bin(name: words, ra, rb): Kernel {
+  immortal by = operators[name];
+  immortal one = "f32.const 1 f32x4.splat =one ";
+  ask (ra === 0 || rb === 0) {
+    give kernel(ra === 0 ? "x:f a:i f:i" : "a:i x:f f:i", "i", "c:i n:i p:i r:i s:v one:v", `${one}f #${ra === 0 ? 2 : 1} & if:i32 a else a $like:2:${ra + rb} end =c
+      x f32.demote_f64 f32x4.splat =s a .data =p c .data =r a .len =n` + each("n", "p r", "r", ra === 0 ? `s p LOAD ${by}` : `p LOAD s ${by}`) + "c");
+  }
+  // The big one has all directions, and the small one goes with every row of it.
+  immortal most = Math.max(ra, rb);
+  immortal least = Math.min(ra, rb);
+  immortal big = rb > ra ? "b" : "a";
+  immortal small = rb > ra ? "a" : "b";
+  immortal fits = "#1" + range(least).map(i => ` ${dim(big, most - least + i, most)} ${dim(small, i, least)} == &`).join("");
+  mortal must = `a b $misfit:${name}:${ra}:${rb} unreachable`; // the left one cannot grow
+  ask (ra === most) must = "#1" + range(most).map(i => ` ${dim("w", i, most)} ${dim("a", i, most)} == &`).join("") + ` ! if ${must} end`;
+  immortal spare = ra === rb ? ` f #2 & if:i32 b else a $like:2:${most} end` : ` ${big} $like:2:${most}`;
+  give kernel("a:i b:i f:i", "i", "c:i n:i p:i q:i r:i i:i rows:i w:i one:v", `${one}${fits} ! if
+      a b $wide:${name}:${ra}:${rb} =w
+      f #4 & if ${must} else w a $expand:${ra}:${most} =a end
+      w b $expand:${rb}:${most} =b f #3 | =f
+    end
+    f #${rb > ra ? 2 : 1} & if:i32 ${big} else${spare} end =c
+    ${big} .data =p c .data =r ${small} .len if ${big} .len ${small} .len i32.div_u =rows end` +
+    repeat("i", "rows", `${small} .data =q ${small} .len =n` + each("n", "p q r", "r", big === "a" ? `p LOAD q LOAD ${by}` : `q LOAD p LOAD ${by}`)) + "c");
+}

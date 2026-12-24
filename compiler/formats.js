@@ -198,14 +198,14 @@ export const formats = (() => {
   function toTOML(root, rootType, types) {
     const out = [];
     const around = new Set();
-    const isEssence = (type) => Object.hasOwn(types.essences, type);
+    const isArchetype = (type) => Object.hasOwn(types.archetypes, type);
     const quote = (s) => JSON.stringify(s.toWellFormed()).replaceAll("\x7f", "\\u007f");
     const key = (name) => (/^[A-Za-z0-9_-]+$/.test(name) ? name : quote(name));
-    const within = (essence, fn) => {
-      if (around.has(essence)) throw new TypeError("this essence contains itself, so it cannot become TOML");
-      around.add(essence);
+    const within = (archetype, fn) => {
+      if (around.has(archetype)) throw new TypeError("this archetype contains itself, so it cannot become TOML");
+      around.add(archetype);
       const result = fn();
-      around.delete(essence);
+      around.delete(archetype);
       return result;
     };
 
@@ -218,21 +218,21 @@ export const formats = (() => {
       }
       if (type === "boolean") return String(v);
       if (Array.isArray(v)) return `[${v.map((x) => inline(x, type.slice(0, -2))).join(", ")}]`;
-      if (!isEssence(type)) return quote(v);
-      const fields = within(v, () => types.essences[type].map(([name, t]) => `${key(name)} = ${inline(v[name], t)}`));
+      if (!isArchetype(type)) return quote(v);
+      const fields = within(v, () => types.archetypes[type].map(([name, t]) => `${key(name)} = ${inline(v[name], t)}`));
       return fields.length ? `{ ${fields.join(", ")} }` : "{}";
     }
 
-    function section(essence, type, path) {
+    function section(archetype, type, path) {
       const later = [];
-      for (const [name, t] of types.essences[type]) {
-        const v = essence[name];
-        if (isEssence(t)) later.push([name, t, [v], "[", "]"]);
-        else if (t.endsWith("[]") && isEssence(t.slice(0, -2)) && v.length) later.push([name, t.slice(0, -2), v, "[[", "]]"]);
+      for (const [name, t] of types.archetypes[type]) {
+        const v = archetype[name];
+        if (isArchetype(t)) later.push([name, t, [v], "[", "]"]);
+        else if (t.endsWith("[]") && isArchetype(t.slice(0, -2)) && v.length) later.push([name, t.slice(0, -2), v, "[[", "]]"]);
         else out.push(`${key(name)} = ${inline(v, t)}\n`);
       }
-      for (const [name, t, essences, open, close] of later) {
-        for (const r of essences) {
+      for (const [name, t, archetypes, open, close] of later) {
+        for (const r of archetypes) {
           within(r, () => {
             out.push(`${out.length ? "\n" : ""}${open}${path}${key(name)}${close}\n`);
             section(r, t, `${path}${key(name)}.`);
@@ -244,7 +244,7 @@ export const formats = (() => {
     return out.join("");
   }
 
-  // ---- CSV: essences with a header, or arrays of cells without one ----
+  // ---- CSV: archetypes with a header, or arrays of cells without one ----
 
   const rowOf = (type) => (type.endsWith(",]") ? type.slice(0, -2) + "]" : type.slice(0, -2));
 
@@ -312,7 +312,7 @@ export const formats = (() => {
       return rows.map(({ line, cells }) => cells.map((c, i) => cell(c, row.slice(0, -2), line, `cell ${i + 1}`)));
     }
     const header = rows.shift()?.cells ?? [];
-    const columns = types.essences[row].map(([name, t]) => {
+    const columns = types.archetypes[row].map(([name, t]) => {
       const at = header.indexOf(name);
       if (at < 0) throw new Error(`the column '${name}' is missing`);
       if (header.includes(name, at + 1)) throw new Error(`the column '${name}' is there twice`);
@@ -320,9 +320,9 @@ export const formats = (() => {
     });
     return rows.map(({ line, cells }) => {
       if (cells.length !== header.length) fail(line, `expected ${header.length} cells, got ${cells.length}`);
-      const essence = {};
-      for (const [name, t, at] of columns) essence[name] = cell(cells[at], t, line, name);
-      return essence;
+      const archetype = {};
+      for (const [name, t, at] of columns) archetype[name] = cell(cells[at], t, line, name);
+      return archetype;
     });
   }
 
@@ -334,7 +334,7 @@ export const formats = (() => {
       return plain ? s : `"${s.replaceAll('"', '""')}"`;
     }).join(by) + "\n";
     if (row.endsWith("[]")) return rows.map(write).join("");
-    const names = types.essences[row].map(([name]) => name);
+    const names = types.archetypes[row].map(([name]) => name);
     return write(names) + rows.map((r) => write(names.map((name) => r[name]))).join("");
   }
 

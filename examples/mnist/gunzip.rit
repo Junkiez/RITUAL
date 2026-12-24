@@ -1,6 +1,6 @@
 // Unpacks .gz files (RFC 1951 and 1952).
 
-essence Bits { data: byte[], at, hold, have } // hold has the next bits, the first one lowest
+archetype Bits { data: byte[], at, hold, have } // hold has the next bits, the first one lowest
 
 ritual fill(b: Bits) {
   chant (b.have <= 16) {

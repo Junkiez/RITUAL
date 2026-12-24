@@ -91,7 +91,7 @@ func typings(p *Program) []byte {
 		}
 		fmt.Fprintf(&b, "export type %s = %s;\n", r.Name, strings.Join(names, " | "))
 	}
-	for _, r := range p.Essences {
+	for _, r := range p.Archetypes {
 		if r.Name == artifact || holdsTome(Type(r.Name), fieldsOf(p), map[Type]bool{}) { // JavaScript never sees tomes
 			continue
 		}

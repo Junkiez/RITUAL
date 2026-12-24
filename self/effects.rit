@@ -1,0 +1,124 @@
+// Which rituals may wait, run under a deadline or call themselves, like the end of
+// compiler/effects.go.
+
+summon { Pos, Problem } from "./lexer.rit";
+summon { isArray, num } from "./types.rit";
+summon { Bury, Func, Node } from "./tree.rit";
+summon { bad } from "./program.rit";
+summon { Checker, isNumbers } from "./scope.rit";
+summon { derivatives, flatMath } from "./rules.rit";
+summon { children, nodesOf } from "./walk.rit";
+
+// Whether running n can suspend the ritual.
+reveal ritual mayWait(n: Node): thuth {
+  divine (n) {
+    Coven => give yes;
+    Pass x => give x.fn.waits;
+    Call x => {
+      ask (x.builtin === "slumber") give yes;
+      ask (immortal f := x.fn) { ask (f.waits) give yes; }
+    }
+    else => { }
+  }
+  chant (immortal x of children(n)) ask (mayWait(x)) give yes;
+  give no;
+}
+
+reveal ritual findEffects(c: Checker) falters Problem {
+  immortal all = [c.prog.main];
+  chant (immortal f of c.prog.funcs) all.push(f);
+  immortal rituals = all.length;
+  chant (immortal f of c.arms) all.push(f);
+  chant (immortal i, f of all) f.user = i;
+
+  // What each one calls.
+  immortal calls: number[][] = [];
+  immortal timed: number[] = []; // arms with a deadline
+  chant (immortal f of all) {
+    immortal to: number[] = [];
+    chant (immortal n of nodesOf(f.body)) divine (n) {
+      Pass x => noteCall(f, x.fn, to);
+      Call x => {
+        ask (x.builtin === "slumber") f.waits = yes;
+        ask (immortal fn := x.fn) noteCall(f, fn, to);
+      }
+      Coven x => {
+        f.waits = yes;
+        chant (immortal a of x.arms) noteCall(f, a.fn, to);
+        ask (x.first) timed.push(x.arms[x.arms.length - 1].fn.user);
+      }
+      else => { }
+    }
+    calls.push(to);
+  }
+
+  mortal changed = yes;
+  chant (changed) {
+    changed = no;
+    chant (immortal i := range(rituals)) ask (!all[i].waits && calls[i].some(k => all[k].waits)) { all[i].waits = yes; changed = yes; }
+  }
+  chant (immortal cu of c.prog.curses) ask (cu.fn.waits || mayWait(cu.cond)) falter bad(cu.fn.pos, "a curse cannot wait: it strikes in the middle of other rituals");
+  chant (immortal b of c.buries) ask (mayWait(b.body)) falter bad(b.pos, "bury cannot wait");
+
+  chant (timed.length > 0) {
+    immortal k = timed.pop();
+    immortal f = all[k];
+    ask (f.stops || f.declared) continue;
+    f.stops = yes;
+    chant (immortal to of calls[k]) timed.push(to);
+  }
+  chant (immortal i, f of all) {
+    immortal seen: thuth[] = all.map(_ => no);
+    immortal left = calls[i].map(k => k);
+    chant (left.length > 0 && !f.recurs) {
+      immortal k = left.pop();
+      ask (k === i) f.recurs = yes;
+      ask (seen[k]) continue;
+      seen[k] = yes;
+      chant (immortal n of calls[k]) left.push(n);
+    }
+  }
+}
+// ---- Gradients ----
+
+immortal maxNodes = 64; // parameters of a ritual
+
+
+// Makes sure that all rituals behind a gradient can be followed.
+reveal ritual checkGradients(c: Checker) falters Problem {
+  chant (immortal gr of c.gradients) follow(c, gr.pos, gr.fn, {});
+}
+
+ritual follow(c: Checker, pos: Pos, f: Func, seen: tome<number, thuth>) falters Problem {
+  ask (seen.has(f.user)) give;
+  seen[f.user] = yes;
+  ask (f.waits) falter cannot(pos, f, "it waits");
+  ask (f.falters !== "") falter cannot(pos, f, "it may falter");
+  ask (f.params.length > maxNodes) falter cannot(pos, f, "it has too many parameters");
+  ask (f.declared) {
+    ask (num(f.result) === "number" || isNumbers(f.result) || c.archetypes.has(f.result) || isArray(f.result)) falter cannot(pos, f, "it is not written in Ritual");
+    give;
+  }
+  chant (immortal n of nodesOf(f.body)) divine (n) {
+    Salvage, Falter => falter cannot(pos, f, "it uses salvage or falter");
+    Coven => falter cannot(pos, f, "it runs several rituals at once");
+    Bury => falter cannot(pos, f, "it uses bury");
+    Pass x => follow(c, pos, x.fn, seen);
+    Binary x => { ask (x.op === "**" && x.t === "number") c.mathUsed["log"] = yes; }
+    Assign x => { ask (x.op === "**" && x.t === "number") c.mathUsed["log"] = yes; }
+    Call x => {
+      ask (immortal fn := x.fn) follow(c, pos, fn, seen);
+      ask (x.builtin === "gradient" || x.builtin === "descend" || x.builtin === "adam") falter cannot(pos, f, `it uses ${x.builtin}() itself`);
+      ask (x.builtin === "slumber") falter cannot(pos, f, "it waits");
+      ask (!x.builtin.startsWith("Math.")) continue;
+      immortal name = x.builtin.substring(5);
+      ask (derivatives.has(name)) chant (immortal needed of derivatives[name].needs) c.mathUsed[needed] = yes;
+      else ask (!flatMath.has(name) && name !== "min" && name !== "max") falter cannot(pos, f, `it uses Math.${name}(), which is not supported`);
+    }
+    else => { }
+  }
+  ask (f.captures.length > 0) falter cannot(pos, f, "it is part of a coven");
+}
+ritual cannot(pos: Pos, f: Func, why: words): Problem { give bad(pos, `a gradient cannot follow '${f.name}': ${why}`); }
+
+ritual noteCall(f: Func, to: Func, calls: number[]) { ask (!calls.includes(to.user)) calls.push(to.user); }

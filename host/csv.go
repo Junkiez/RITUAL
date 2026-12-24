@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-// CSV: essences with a header, or arrays of cells without one. This does exactly
+// CSV: archetypes with a header, or arrays of cells without one. This does exactly
 // the same as compiler/formats.js, with the same messages.
 
 type csvRow struct {
@@ -47,7 +47,7 @@ func (p *Program) parseCSV(s, t, by string) (_ any, err error) {
 	if len(rows) > 0 {
 		header, rows = rows[0].cells, rows[1:]
 	}
-	fields := p.types.Essences[row]
+	fields := p.types.Archetypes[row]
 	columns := make([]int, len(fields))
 	for i, f := range fields {
 		at := slices.Index(header, f[0])
@@ -63,11 +63,11 @@ func (p *Program) parseCSV(s, t, by string) (_ any, err error) {
 		if len(r.cells) != len(header) {
 			badLine(r.line, ": expected %d cells, got %d", len(header), len(r.cells))
 		}
-		essence := make(map[string]any, len(fields))
+		archetype := make(map[string]any, len(fields))
 		for i, f := range fields {
-			essence[f[0]] = p.csvCell(r.cells[columns[i]], f[1], r.line, f[0])
+			archetype[f[0]] = p.csvCell(r.cells[columns[i]], f[1], r.line, f[0])
 		}
-		out = append(out, essence)
+		out = append(out, archetype)
 	}
 	return out, nil
 }
@@ -196,7 +196,7 @@ func (p *Program) toCSV(w *writer, v any, t, by string) {
 		}
 		return v.(string)
 	}
-	fields := p.types.Essences[row]
+	fields := p.types.Archetypes[row]
 	if !isArray(row) {
 		for i, f := range fields {
 			add(i, len(fields), f[0])

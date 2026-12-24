@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ritual playground</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="play.css">
+</head>
+<body>
+<header>
+  <h1>Ritual</h1>
+  <label>Example <select id="example"></select></label>
+  <button id="run" title="Ctrl+Enter">Run</button>
+  <button id="stop" disabled>Stop</button>
+  <details id="export">
+    <summary>Export</summary>
+    <div>
+      <button data-kind="wasm">.wasm<small>only the binary</small></button>
+      <button data-kind="zip">.zip<small>with a JavaScript module and typings</small></button>
+    </div>
+  </details>
+  <button id="self" class="quiet">Compile the compiler</button>
+</header>
+<main>
+  <section class="editor" aria-label="Program">
+    <nav id="files" aria-label="Files"></nav>
+    <div class="field">
+      <pre id="paint" aria-hidden="true"></pre>
+      <textarea id="code" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Source code" aria-describedby="status"></textarea>
+    </div>
+  </section>
+  <section class="result" aria-label="Output">
+    <pre id="out" tabindex="0"></pre>
+  </section>
+</main>
+<footer>
+  <button id="status" class="status" role="status">Loading the compiler…</button>
+  <span>The compiler is written in Ritual and runs in this page.</span>
+</footer>
+<script type="module" src="play.js"></script>
+</body>
+</html>

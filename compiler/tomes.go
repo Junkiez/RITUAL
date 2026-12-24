@@ -10,7 +10,7 @@ import (
 //	mortal ages: tome<words, number> = { "Ada": 36 };
 //	ages["Alan"] = 41;
 //
-// A tome is an essence with the fields below, and the rituals for it are in ready.rit.
+// A tome is an archetype with the fields below, and the rituals for it are in ready.rit.
 
 func (t Type) isTome() bool { return strings.HasPrefix(string(t), "tome<") && t[len(t)-1] == '>' }
 
@@ -22,8 +22,8 @@ func (t Type) entry() (key, value Type) {
 
 func (p *Program) tome(key, value Type) Type {
 	t := Type("tome<" + string(key) + ", " + string(value) + ">")
-	if !isMarked(t) && !slices.ContainsFunc(p.Essences, func(r *Essence) bool { return r.Name == string(t) }) {
-		p.Essences = append(p.Essences, &Essence{Name: string(t), Fields: []Param{{Name: "keys", Type: key + "[]"}, {Name: "values", Type: value + "[]"}, {Name: "slots", Type: "number[]"}}})
+	if !isMarked(t) && !slices.ContainsFunc(p.Archetypes, func(r *Archetype) bool { return r.Name == string(t) }) {
+		p.Archetypes = append(p.Archetypes, &Archetype{Name: string(t), Fields: []Param{{Name: "keys", Type: key + "[]"}, {Name: "values", Type: value + "[]"}, {Name: "slots", Type: "number[]"}}})
 	}
 	return t
 }
@@ -61,7 +61,7 @@ func (p *parser) tomeLit(base exprBase) Expr {
 		case t.kind == tString || t.kind == tNumber:
 			key = p.primary()
 		default:
-			fail(t.pos, `the keys of a tome look like this: { "gold": 3, 7: 4, [name]: 5 }; for an essence, use evoke`)
+			fail(t.pos, `the keys of a tome look like this: { "gold": 3, 7: 4, [name]: 5 }; for an archetype, use evoke`)
 		}
 		p.expect(":")
 		e.Args = append(e.Args, key, p.expr())
@@ -90,7 +90,7 @@ func (c *checker) tomeLit(e *Call, hint Type) Type {
 		c.need(e.Args[1], value)
 	}
 	key, value := hint.entry()
-	lit := &EssenceLit{exprBase: exprBase{Pos: e.Pos, T: hint}, Name: string(hint)}
+	lit := &ArchetypeLit{exprBase: exprBase{Pos: e.Pos, T: hint}, Name: string(hint)}
 	for i, f := range c.fields[hint] {
 		lit.Fields = append(lit.Fields, &FieldInit{Name: f.Name, Pos: e.Pos, Index: i, Value: &ArrayLit{exprBase: exprBase{Pos: e.Pos, T: f.Type}}})
 	}
@@ -203,22 +203,39 @@ func (c *checker) chantTome(s *ForOf) {
 	s.As = &Block{[]Stmt{setTo(d, s.X), loop}}
 }
 
-// holdsTome reports whether a t has a tome in it.
+// holdsTome reports whether a t has something in it that only exists in Ritual: a
+// tome, a spirit or something that may be void.
 func holdsTome(t Type, fields map[Type][]Param, seen map[Type]bool) bool {
+	return confined(t, fields, seen) != ""
+}
+
+// confined returns the first such type in a t, or "".
+func confined(t Type, fields map[Type][]Param, seen map[Type]bool) Type {
 	for t.isArray() || t.isGrid() {
 		t = t.elem()
 	}
-	if t.isTome() || seen[t] {
-		return t.isTome()
+	if t.isTome() || t.isMaybe() {
+		return t
+	}
+	if seen[t] {
+		return ""
 	}
 	seen[t] = true
-	return slices.ContainsFunc(fields[t], func(f Param) bool { return holdsTome(f.Type, fields, seen) })
+	for _, f := range fields[t] {
+		if in := confined(f.Type, fields, seen); in != "" {
+			return in
+		}
+	}
+	return ""
 }
 
 // noTomes requires that a value that leaves the program has no tomes.
 func (c *checker) noTomes(t Type, pos Pos, where string) {
-	if holdsTome(t, c.fields, map[Type]bool{}) {
-		fail(pos, "a tome cannot %s yet; use its keys() and values()", where)
+	if in := confined(t, c.fields, map[Type]bool{}); in != "" {
+		if in.isTome() {
+			fail(pos, "a tome cannot %s yet; use its keys() and values()", where)
+		}
+		fail(pos, "%s cannot %s yet, because it is or has a spirit or something that may be void", t, where)
 	}
 }
 

@@ -76,6 +76,73 @@ ritual $slice<T>(list: T[], from, to): T[] {
   give range(start, Math.trunc(Math.min(Math.max(to, 0), list.length))).map(i => list[i]);
 }
 
+// ---- Words ----
+
+ritual $words_indexOf(s: words, part: words): number {
+  chant (mortal i = 0; i <= s.length - part.length; i++) {
+    mortal n = 0;
+    chant (n < part.length && s.charCodeAt(i + n) === part.charCodeAt(n)) n++;
+    ask (n === part.length) give i;
+  }
+  give -1;
+}
+ritual $words_includes(s: words, part: words): thuth { give $words_indexOf(s, part) >= 0; }
+ritual $words_startsWith(s: words, part: words): thuth {
+  ask (part.length > s.length) give no;
+  chant (mortal i = 0; i < part.length; i++) ask (s.charCodeAt(i) !== part.charCodeAt(i)) give no;
+  give yes;
+}
+ritual $words_endsWith(s: words, part: words): thuth { give s.length >= part.length && $words_startsWith(s.substring(s.length - part.length), part); }
+
+ritual $list_indexOf<T>(list: T[], x: T): number {
+  chant (mortal i = 0; i < list.length; i++) ask (list[i] === x) give i;
+  give -1;
+}
+ritual $list_includes<T>(list: T[], x: T): thuth { give $list_indexOf(list, x) >= 0; }
+
+ritual toUtf8(s: words): byte[] {
+  immortal out: byte[] = [];
+  chant (mortal i = 0; i < s.length; i++) {
+    mortal c = s.charCodeAt(i);
+    ask (c < 128) { out.push(c); continue; }
+    ask (c >= 0xD800 && c < 0xE000) { // half of a pair
+      immortal low = i + 1 < s.length ? s.charCodeAt(i + 1) : 0;
+      ask (c < 0xDC00 && low >= 0xDC00 && low < 0xE000) { c = (c - 0xD800) * 1024 + low - 0xDC00 + 0x10000; i++; }
+      else c = 0xFFFD;
+    }
+    ask (c < 0x800) out.push(0xC0 | c >> 6);
+    else {
+      ask (c < 0x10000) out.push(0xE0 | c >> 12);
+      else { out.push(0xF0 | c >> 18); out.push(0x80 | c >> 12 & 63); }
+      out.push(0x80 | c >> 6 & 63);
+    }
+    out.push(0x80 | c & 63);
+  }
+  give out;
+}
+
+// What is not UTF-8 becomes U+FFFD, one for each byte.
+ritual fromUtf8(b: byte[]): words {
+  immortal out: number[] = [];
+  mortal i = 0;
+  chant (i < b.length) {
+    immortal first = b[i];
+    immortal more = first < 0x80 ? 0 : first >= 0xC2 && first < 0xE0 ? 1 : first >= 0xE0 && first < 0xF0 ? 2 : first >= 0xF0 && first < 0xF5 ? 3 : -1;
+    mortal c = more < 1 ? first : first & 63 >> more;
+    mortal n = 1;
+    chant (n <= more && i + n < b.length && (b[i + n] & 0xC0) === 0x80) { c = c << 6 | b[i + n] & 63; n++; }
+    ask (more < 0 || n <= more || more === 2 && c < 0x800 || c >= 0xD800 && c < 0xE000 || more === 3 && c < 0x10000 || c > 0x10FFFF) {
+      out.push(0xFFFD);
+      i++;
+    } else {
+      ask (c < 0x10000) out.push(c);
+      else { out.push(0xD800 + (c - 0x10000 >> 10)); out.push(0xDC00 + (c - 0x10000 & 1023)); }
+      i += n;
+    }
+  }
+  give String.fromCharCode(out);
+}
+
 // ---- Tomes ----
 //
 // "slots" says where in keys and values an entry is, plus 1, or has 0 for a free slot. Its

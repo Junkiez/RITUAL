@@ -10,7 +10,7 @@ tell(range(10).filter(n => n % 2 === 1).length, sum(range(101)), places.reduce((
 tell(places.some(p => p === 20), places.every(p => p > 10), places.findIndex(p => p === 20), places.findIndex(p => p === 21));
 ritual double(x): number { give x * 2; } ritual both(x, i): number { give x * i; }
 tell(places.map(double), places.map(both), places.map(Math.sqrt).map(Math.floor), ["1", "x"].map(Number), [1, 2].map(String));
-essence P { name: words, age }
+archetype P { name: words, age }
 immortal people = [evoke P { name: "Ann", age: 30 }, evoke P { name: "Bob", age: 5 }];
 tell(people.filter(p => p.age > 10).map(p => p.name), people.map(p => evoke P { name: p.name + "2", age: p.age + 1 })[1].name);
 tell(matrix[2, 3].map((_, i, j) => i * 10 + j), matrix[2, 2].map((x, i) => i).map(x => x + 0.5));

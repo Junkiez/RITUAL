@@ -12,11 +12,11 @@ import (
 
 func TestBytesAndMatrices(t *testing.T) {
 	src := `
-	essence Raw { path: words, body: byte[] }
-	essence Blob { status: number, body: byte[] }
-	essence Points { x: matrix, scale: float }
-	essence In { body: Points }
-	essence Out { status: number, body: matrix }
+	archetype Raw { path: words, body: byte[] }
+	archetype Blob { status: number, body: byte[] }
+	archetype Points { x: matrix, scale: float }
+	archetype In { body: Points }
+	archetype Out { status: number, body: matrix }
 	summon ritual read(p: words): byte[] falters words;
 	summon ritual write(p: words, data: byte[]) falters words;
 	reveal ritual post(r: Raw): Blob {

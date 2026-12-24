@@ -17,7 +17,7 @@ type Artifact struct {
 
 const artifact = "artifact"
 
-// ParseForm makes an essence of this type from a form that was sent as
+// ParseForm makes an archetype of this type from a form that was sent as
 // multipart/form-data. An artifact is there exactly once; an artifact[] takes all
 // files of that name, also none. For the other fields see "query" at Fits.
 func (t Type) ParseForm(values url.Values, files map[string][]Artifact) (any, error) {
@@ -28,12 +28,12 @@ func (t Type) ParseForm(values url.Values, files map[string][]Artifact) (any, er
 		return nil, ErrFormat
 	}
 	var plain [][2]string
-	essence := map[string]any{}
-	for _, f := range t.p.types.Essences[t.name] {
+	archetype := map[string]any{}
+	for _, f := range t.p.types.Archetypes[t.name] {
 		name, got := f[0], files[f[0]]
 		switch f[1] {
 		case artifact + "[]":
-			essence[name] = slices.Clone(got)
+			archetype[name] = slices.Clone(got)
 		case artifact:
 			if len(got) == 0 {
 				return nil, fmt.Errorf("the file '%s' is missing", name)
@@ -41,7 +41,7 @@ func (t Type) ParseForm(values url.Values, files map[string][]Artifact) (any, er
 			if len(got) > 1 {
 				return nil, fmt.Errorf("'%s' is there twice", name)
 			}
-			essence[name] = got[0]
+			archetype[name] = got[0]
 		default:
 			if len(got) > 0 {
 				return nil, fmt.Errorf("%s: expected %s, got a file", name, ritualType(f[1]))
@@ -49,10 +49,10 @@ func (t Type) ParseForm(values url.Values, files map[string][]Artifact) (any, er
 			plain = append(plain, f)
 		}
 	}
-	if err := t.p.fromQuery(essence, values, plain); err != nil {
+	if err := t.p.fromQuery(archetype, values, plain); err != nil {
 		return nil, err
 	}
-	return essence, nil
+	return archetype, nil
 }
 
 var errQuery = errors.New("this is not a query")

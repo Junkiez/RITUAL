@@ -20,8 +20,8 @@ import (
 )
 
 const common = `
-	essence Request { method: words, path: words, body: words, from: words }
-	essence Response { status, body: words }
+	archetype Request { method: words, path: words, body: words, from: words }
+	archetype Response { status, body: words }
 	ritual ok(body: words): Response { give evoke Response { status: 200, body } }
 	ritual get(path: words): Request { give evoke Request { method: "", path, body: "", from: "liar" } }
 `

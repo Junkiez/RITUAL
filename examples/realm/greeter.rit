@@ -1,7 +1,7 @@
 // The only service that the outside can reach. It has no files of its own, and
 // may only talk to "visits" and "omens".
-essence Request { method: words, path: words, body: words }
-essence Response { status, body: words }
+archetype Request { method: words, path: words, body: words }
+archetype Response { status, body: words }
 
 summon distant ritual send(to: words, r: Request): Response falters words;
 

@@ -29,8 +29,8 @@ func expect(t *testing.T, head string, tests []struct{ src, want string }) {
 	}
 }
 
-const netSrc = `essence Part { w: matrix, b: vector }
-essence Net { parts: Part[], f: float, n: number, name: words, c: cube }
+const netSrc = `archetype Part { w: matrix, b: vector }
+archetype Net { parts: Part[], f: float, n: number, name: words, c: cube }
 ritual net(k): Net { give evoke Net { parts: [evoke Part { w: float[2, 3] + k, b: [k, 2 * k] }], f: k, n: 7, name: "x", c: cube[1, 2, 2] + k }; }
 `
 
@@ -82,7 +82,7 @@ func TestFormulas(t *testing.T) {
 		{`transmute([1] + 0, 5);`, "needs a function, like this"},
 		{`transmute(x => x);`, "is used like this"},
 		{`condense([1] + 0, (s, x) => s + x);`, "is used like this"},
-		{`essence Tree { v: vector, kids: Tree[] } transmute(evoke Tree { v: [1], kids: [] }, x => x);`, "contains others of its kind"},
+		{`archetype Tree { v: vector, kids: Tree[] } transmute(evoke Tree { v: [1], kids: [] }, x => x);`, "contains others of its kind"},
 		{`transmute(net(1), [1] + 0, (a, b) => a);`, "expected Net, got float[]"},
 	})
 }
@@ -94,7 +94,7 @@ func TestTomes(t *testing.T) {
 		{`immortal d = { 1.5: "a", 0: "b", [-0]: "c" }; tell(d, d[1.5]); tell(d.drop(1.5), d.drop(1.5), d);`, "{ 1.5: \"a\", 0: \"c\" } a\ntrue false { 0: \"c\" }"},
 		{`immortal d: tome<words, float> = { "a": 0.1 }; tell(d["a"], d); d["a"] = 0.2; tell(d["a"], d.get("b", 0.3));`, "0.1 { \"a\": 0.1 }\n0.2 0.3"},
 		{`immortal d: tome<words, tome<number, thuth>> = {}; d["a"] = { 1: yes }; d["a"][2] = no; tell(d); immortal e: tome<number, tome<number, number>>[] = [{}]; tell(e.length);`, "{ \"a\": { 1: true, 2: false } }\n1"},
-		{`essence Bag { items: tome<words, number> } immortal b = evoke Bag { items: { "a": 1 } }; b.items["b"] = 2; tell(b); tell(b.items.length);`, "Bag { items: { \"a\": 1, \"b\": 2 } }\n2"},
+		{`archetype Bag { items: tome<words, number> } immortal b = evoke Bag { items: { "a": 1 } }; b.items["b"] = 2; tell(b); tell(b.items.length);`, "Bag { items: { \"a\": 1, \"b\": 2 } }\n2"},
 		{`chant (immortal k, v := { "a": 1, "b": 2 }) { ask (v > 1) banish; tell(k, v); }`, "a 1"},
 		{`ritual later(n): number { slumber(1); give n; } immortal d: tome<number, number> = {}; d[later(1)] = later(2); d[later(1)] += later(3); d[1]++; chant (immortal k, v := d) tell(later(k), v);`, "1 6"},
 		{`mortal d: tome<words, number> = {}; curse (d.get("a", 0) > 2) { tell("struck"); } d["a"] = 1; d["a"] = 3;`, "struck"},
@@ -111,7 +111,7 @@ func TestTomes(t *testing.T) {
 		{`immortal d = { "a": 1 }; d.clear();`, "a tome has no method 'clear'"},
 		{`immortal d = { "a": 1 }; chant (immortal k := d) { }`, "a tome has keys and values"},
 		{`reveal ritual f(d: tome<words, number>) { }`, "cannot go to JavaScript or come from there yet"},
-		{`essence A { d: tome<words, number>[] } tell(JSON.stringify(evoke A { d: [] }));`, "a tome cannot become JSON yet"},
+		{`archetype A { d: tome<words, number>[] } tell(JSON.imprint(evoke A { d: [] }));`, "a tome cannot become JSON yet"},
 		{`immortal d: tome<number, number> = {}; d[NaN] = 1;`, "Doom: NaN cannot be the key of a tome"},
 
 		// Against another way to keep the same entries.
@@ -133,7 +133,7 @@ func TestTomes(t *testing.T) {
 }
 
 func TestTomesInTypings(t *testing.T) {
-	out, err := Build(`essence Bag { items: tome<words, number> } essence P { x } reveal ritual f(p: P): number { give evoke Bag { items: { "a": p.x } }.items["a"]; }`, "a.wasm")
+	out, err := Build(`archetype Bag { items: tome<words, number> } archetype P { x } reveal ritual f(p: P): number { give evoke Bag { items: { "a": p.x } }.items["a"]; }`, "a.wasm")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +143,7 @@ func TestTomesInTypings(t *testing.T) {
 }
 
 func TestSort(t *testing.T) {
-	expect(t, "essence P { name: words, age }\nritual p(name: words, age): P { give evoke P { name, age }; }\n", []struct{ src, want string }{
+	expect(t, "archetype P { name: words, age }\nritual p(name: words, age): P { give evoke P { name, age }; }\n", []struct{ src, want string }{
 		{`tell([3, 1, 2].sort(), ["b", "a", "B"].sort(), [1, 2, 3].sort(x => -x), [0.5, 0.25].sort(Math.sqrt));`, "1,2,3 B,a,b 3,2,1 0.25,0.5"},
 		{`immortal l = [p("c", 2), p("a", 1), p("b", 2)]; tell(l.sort(x => x.age).map(x => x.name), l.sort(x => x.name).sort(x => -x.age).map(x => x.name), l[0].name);`, "a,c,b b,c,a c"},
 		{`immortal none: number[] = []; tell(none.sort().length, [1].sort(), range(5).map(x => x * 7 % 5).sort(), [2, 1] |> sort);`, "0 1 0,1,2,3,4 1,2"},

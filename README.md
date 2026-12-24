@@ -1,10 +1,10 @@
 # ritual
 
-A small compiler, written in Go, that turns a JS-like language with words of its own into WebAssembly. The programs run in
-browsers, in Node, and inside Go programs.
+A small compiler that turns a JS-like language with words of its own into WebAssembly. The programs run in browsers, in Node,
+and inside Go programs. There are two that make the same bytes: one in Go, and one in Ritual itself.
 
 ```ts
-essence Candle { color: words, height }
+archetype Candle { color: words, height }
 
 ritual burn(c: Candle, hours): words falters words {
   ask (hours > c.height) falter `the ${c.color} candle went out`;
@@ -41,6 +41,26 @@ go run . serve
 
 The page has to be served over HTTP: browsers block `fetch` and modules on `file://`.
 
+### Playground
+
+A page where you write Ritual and run it. The compiler in it is a Ritual program itself (`self/compiler.rit`), so there is no server behind
+it: these files work on any web server, GitHub Pages included.
+
+```
+go run ./playground/build
+go run . serve playground
+```
+
+"Compile the compiler" lets it compile its own source, which gives the same bytes as the file that is running.
+
+A program may have several files: "+" adds one, which others summon from as in `summon { phaseOn } from "./phases.rit";`. The page offers the
+programs no functions from JavaScript and does not use the graphics card. Several cores work if the server isolates the page, as
+`ritual serve` does.
+
+"Export" saves the program: `.wasm` is only the binary, and `.zip` has the same three files that `ritual build` writes, with the JavaScript
+module and its typings. Functions from JavaScript and the graphics card work there. If the program summons from your own `.js` files, put
+them next to it.
+
 ### MNIST
 
 `examples/mnist` has a page where you draw a digit and a small network reads it. Its weights are in the repository:
@@ -75,7 +95,8 @@ The syntax is a subset of JavaScript, plus TypeScript-style annotations, with so
 | `boolean` | `thuth` |
 | `true`, `false` | `yes`, `no` |
 | `enum` | `runes` |
-| `class` | `essence` (fields only, no methods yet) |
+| `class` | `archetype` (fields only, no methods yet) |
+| `JSON.stringify` | `JSON.imprint` |
 | `new` | `evoke` |
 | `throw` | `doom`, or `falter` if the caller can handle it |
 | `catch` | `salvage` |
@@ -139,7 +160,7 @@ Everything is statically typed:
   - Everything else binds tighter: `1 + 2 |> double` is 6. To go on with the result, use parentheses: `(x |> double) + 1`.
     After a `? :`, it belongs to the last part, unless that is in parentheses.
 - **Sorting:** `list.sort()` for numbers and words, or `people.sort(p => p.age)` with what to sort by; `-p.age` turns it around. It gives a new
-  list, and what is equal stays in the same order. `list.slice(from, to)` gives a part of any list.
+  list, and what is equal stays in the same order. `list.slice(from, to)` gives a part of any list, `list.indexOf(x)` a place or -1, and `list.includes(x)` whether it is there.
 - **Tomes** are dictionaries, from words or numbers to anything:
 
   ```ts
@@ -167,10 +188,10 @@ Everything is statically typed:
 
   They can only be compared with `===` and `!==`, turn into their name as text, and are plain strings on the
   JavaScript side: `Phase` becomes `"Dawn" | "Dusk" | "Night"`.
-- **Essences:** structures with a fixed set of typed fields. A field without a type is a `number`:
+- **Archetypes:** structures with a fixed set of typed fields. A field without a type is a `number`:
 
   ```ts
-  essence Candle { x, y, color: words, lit: thuth }
+  archetype Candle { x, y, color: words, lit: thuth }
 
   immortal y = 20;
   immortal c = evoke Candle { x: 10, y, color: "red", lit: no }; // "y" is short for "y: y"
@@ -178,10 +199,46 @@ Everything is statically typed:
   console.log(c); // Candle { x: 10, y: 20, color: "red", lit: true }
   ```
 
-  Every field needs a value. As with JavaScript objects, variables share an essence instead of copying it, `===` asks
+  Every field needs a value. As with JavaScript objects, variables share an archetype instead of copying it, `===` asks
   whether two are the same one, and `immortal` protects the variable but not the fields. There is no `null`, so
-  an essence that refers to its own kind does so through an array: `essence Tree { name: words, kids: Tree[] }`.
+  an archetype that refers to its own kind does so through an array: `archetype Tree { name: words, kids: Tree[] }`.
   On the JavaScript side they are plain objects, copied on the way in and out.
+- **Spirits** are one of several archetypes:
+
+  ```ts
+  archetype Circle { x, y, r }
+  archetype Box { x, y, width, height }
+  spirit Shape { Circle, Box }
+
+  ritual area(s: Shape): number {
+    divine (s) {
+      Circle c => give Math.PI * c.r ** 2;
+      Box b => give b.width * b.height;
+    }
+  }
+  ```
+
+  - `divine` looks at what something is. It has to cover everything, or have an `else =>`. After `=>` comes a statement or a block, and several
+    cases can share one: `Circle, Box => { }`. It also works for runes, numbers and words: `divine (op) { "+", "-" => … else => … }`.
+  - A file does not have to summon the archetypes of a spirit to ask for them.
+  - `s is Circle` asks the same. In `ask (s is Circle) { … }`, `s` is a `Circle` then.
+  - `s.x` works right away, because all of them have an `x` of the same type at the same place.
+- **Void** means that there is nothing. Only a type with a `?` allows it, so a program cannot forget to check:
+
+  ```ts
+  ritual find(people: Person[], name: words): Person? {
+    chant (immortal p of people) ask (p.name === name) give p;
+    give void;
+  }
+
+  ask (immortal p := find(people, "Ada")) tell(p.age); // only if there is one
+  tell(nickname ?? "nobody");                          // or something else instead
+  ask (p === void) give;                               // after that, p is a Person
+  ```
+
+  - What a check finds out only counts for immortals, and for local mortals and parameters that never change. For others, use `ask (immortal x := …)`.
+  - Words, arrays, archetypes, spirits and tomes can be void; numbers, `thuth` and runes cannot.
+  - Spirits and values that may be void cannot go to JavaScript or Go, or become JSON, TOML or CSV yet. `tell` prints them.
 - **Doom:** `doom "too late"` is for mistakes in the program. It stops everything with that message, from anywhere.
   There is no way to catch it in ritual; JavaScript gets an `Error` named `Doom`.
 - **Falter** is for failures that can be expected. A ritual says what it falters with, and its callers must react:
@@ -236,7 +293,7 @@ Everything is statically typed:
 
   - A program runs one thing at a time. When a `chant` or a ritual that calls itself has kept it busy for 10 ms, those whose
     slumber is over run right there, until they end or wait again. Then the calculation continues.
-  - So a top-level variable, and what is in an essence or an array, may change in the middle of a `chant`. A ritual that never waits and
+  - So a top-level variable, and what is in an archetype or an array, may change in the middle of a `chant`. A ritual that never waits and
     has neither a `chant` nor calls itself is not interrupted.
   - Only slumbers do this. The answer of a `distant` ritual, a click or a new call from outside arrives when the calculation
     waits or ends, and two long calculations run one after the other. A page in a browser does not repaint meanwhile either.
@@ -314,10 +371,10 @@ Everything is statically typed:
 
   - A curse strikes when the condition turns from `no` to `yes`, or at once if it already holds when the program reaches
     the curse. It strikes again only after the condition has been `no` in between. `banish` lifts it for good.
-  - The condition may read top-level `mortal`s, fields of essences and arrays, directly or through rituals that it calls, so
+  - The condition may read top-level `mortal`s, fields of archetypes and arrays, directly or through rituals that it calls, so
     `ritual danger() { give souls * 2; }` works as a derived value. It must not change anything or ask JavaScript.
   - The compiler traces what the condition reads and adds a check right after each write that may matter; there
-    are no subscriptions and no polling. Essences and arrays can be shared, so they are traced by type: a condition that reads
+    are no subscriptions and no polling. Archetypes and arrays can be shared, so they are traced by type: a condition that reads
     `ball.x` is checked after a change to `x` of any `Ball`.
   - The check happens in the middle of a ritual, so a curse can see one variable updated and the next one not yet.
   - A curse may set off others, but not itself while it runs.
@@ -362,7 +419,7 @@ Everything is statically typed:
 - **Learning:**
 
   ```ts
-  essence Net { w: matrix, b: vector }
+  archetype Net { w: matrix, b: vector }
   ritual loss(net: Net, x: matrix, labels: number[]): float { give crossEntropy(x @ net.w + net.b, labels); }
 
   immortal net = evoke Net { w: normal(1, 784, 10) * 0.01, b: float[10] };
@@ -376,7 +433,7 @@ Everything is statically typed:
   ```
 
   - `gradient(f(net, …))` runs a ritual of yours that gives a number, and works out how the result changes with every float in
-    the first argument. It has the same type as that argument: an essence, a matrix, an array of essences, or one number. A field
+    the first argument. It has the same type as that argument: an archetype, a matrix, an array of archetypes, or one number. A field
     with a `number` or a `half` is a setting, and stays as it is.
   - The ritual may use chants, asks, recursion and other rituals. It cannot wait or falter. Inside it, make new matrices rather
     than change those that were used: `x = x + y`, not `x += y`. What a gradient cannot follow is an error or a doom, never a wrong result.
@@ -406,10 +463,10 @@ Everything is statically typed:
   - `examples/mnist` learns the real MNIST digits in under 3 minutes and gets 99.2% of the test pictures right.
     It is made of several files and runs both in Node and with `ritual run`. `ritual serve examples/mnist` has a page where you draw a digit and the model reads it.
   - `examples/digits.rit` learns to read digits in a few seconds; `examples/neurons.rit` works out its gradients by hand.
-- **Sigils** give a meaning to operators on your essences:
+- **Sigils** give a meaning to operators on your archetypes:
 
   ```ts
-  essence Vec { x, y }
+  archetype Vec { x, y }
   sigil +(a: Vec, b: Vec): Vec { give evoke Vec { x: a.x + b.x, y: a.y + b.y }; }
   sigil *(a: Vec, k: number): Vec { give evoke Vec { x: a.x * k, y: a.y * k }; }
   sigil -(a: Vec): Vec { give a * -1; }
@@ -421,8 +478,8 @@ Everything is statically typed:
   - They are `+ - * / % @ < <= >= <> #` with two values, and `-` and `#` with one. `<>` and `#` have no meaning of their own, so they are
     yours to define: `sigil <>(a: Vec, b: Vec): thuth { give a.x === b.x && a.y === b.y; }`. `+=` and the like follow from their operator, and `a > b` is `b < a`.
   - The compiler picks the sigil by the types, which have to match exactly: `Vec * number` does not allow `number * Vec`.
-  - At least one side is an essence, and the sigil is in the same file as that. Whoever summons the essence, or just gets one, can use it.
-  - `===` still asks whether both are the same essence, and `+` with words still joins them.
+  - At least one side is an archetype, and the sigil is in the same file as that. Whoever summons the archetype, or just gets one, can use it.
+  - `===` still asks whether both are the same archetype, and `+` with words still joins them.
   - A sigil can do what a ritual can: wait, falter, be enchanted, and be followed by a gradient. JavaScript does not see it.
 - **Artifacts** are files as values, with `name`, `type` (the media type) and `bytes`:
 
@@ -434,33 +491,33 @@ Everything is statically typed:
   ```
 
   - In JavaScript they are `File`s: `await shout(input.files[0])`. Reading a `File` takes time, so a revealed ritual that takes artifacts,
-    also inside an essence or array, always gives a `Promise`. A `Blob` or `{ name, type, bytes }` works as well.
+    also inside an archetype or array, always gives a `Promise`. A `Blob` or `{ name, type, bytes }` works as well.
   - A summoned ritual that gives a `File` has to be `distant`, for the same reason. Otherwise it can give `{ name, type, bytes }`.
   - `type` may be left out if it is not known; then it is `""`. `tell(a)` prints `cat.png (image/png, 1234 bytes)`.
   - Files on disk and services: see "Files" and "Realm". In Go they are `host.Artifact`.
-- **Safetensors:** `Safetensors.pack(net)` makes a `byte[]` of an essence in the file format that PyTorch and others use, and
+- **Safetensors:** `Safetensors.pack(net)` makes a `byte[]` of an archetype in the file format that PyTorch and others use, and
   `immortal net: Net = Safetensors.unpack(file) salvage …` reads one. The names are the path to a matrix, such as
-  `layers.0.weight`. What the essence does not mention is ignored; 16-bit floats and whole numbers are converted to what the field says.
+  `layers.0.weight`. What the archetype does not mention is ignored; 16-bit floats and whole numbers are converted to what the field says.
 - **Operators:** all the arithmetic, bitwise, comparison, logical, ternary and assignment ones, `++`/`--`, and
   template strings. `==` means `===`.
-- **Built-ins:** `tell`, `console.log`, `String(x)`, `Number(words)`, `isNaN(x)`, most of `Math`, `.length`, `push`, `pop`, `charCodeAt`,
-  `substring`, `split`, `JSON`, `TOML` and `CSV` with `.stringify` and `.parse`.
+- **Built-ins:** `tell`, `console.log`, `String(x)`, `Number(words)`, `isNaN(x)`, most of `Math`, `.length`, `push`, `pop`, `charCodeAt`, `indexOf`, `includes`, `startsWith`, `endsWith`,
+  `substring`, `split`, `join` for words[], `String.fromCharCode`, `toUtf8` and `fromUtf8`, `JSON`, `TOML` and `CSV` with `.imprint` and `.parse`.
 - **JSON:** `JSON.parse` gives the type that the place asks for, and falters with words if the text does not fit it:
   `immortal gift: Gift = JSON.parse(text) salvage (why) { … };` where `why` is for example `offerings[0]: 'weight' is missing`.
-  Every field of the essence must be there and none may be `null`; others are ignored. Runes are written as their names.
-- **`tell(x)`** prints. An essence is printed as TOML, everything else as `console.log` does. A ritual of your own with that name
+  Every field of the archetype must be there and none may be `null`; others are ignored. Runes are written as their names.
+- **`tell(x)`** prints. An archetype is printed as TOML, everything else as `console.log` does. A ritual of your own with that name
   takes its place.
-- **TOML:** works the same for essences: `immortal c: Config = TOML.parse(text) salvage …`. Reads TOML 1.0 and 1.1. Dates and times
+- **TOML:** works the same for archetypes: `immortal c: Config = TOML.parse(text) salvage …`. Reads TOML 1.0 and 1.1. Dates and times
   become `words`, just as they are written. Mistakes come with the line: `line 3: 'port' is there twice`.
-- **CSV:** essences with a header (`Row[]`), or plain rows (`words[][]`, `number[][]`). Columns are found by name, in any order; more
+- **CSV:** archetypes with a header (`Row[]`), or plain rows (`words[][]`, `number[][]`). Columns are found by name, in any order; more
   are ignored. The fields must be `number`, `words`, `thuth` or runes. Another separator is the second argument:
   `CSV.parse(text, ";")`, or `"\t"`, `"|"`, `":"`. Mistakes come with line and column: `line 2, weight: expected number`.
 - The JavaScript for TOML and CSV is only part of the module if the program uses them.
-- **Several files:** `reveal` lets other files use a ritual, essence, runes, enchantment, ward or top-level variable, and `summon` gets them:
+- **Several files:** `reveal` lets other files use a ritual, archetype, runes, enchantment, ward or top-level variable, and `summon` gets them:
 
   ```ts
   // net.rit
-  reveal essence Net { w: matrix }
+  reveal archetype Net { w: matrix }
   reveal ritual create(): Net { give evoke Net { w: normal(1, 784, 10) }; }
   ritual helper() { }                                  // only for this file
 
@@ -481,11 +538,11 @@ Differences from JS at run time:
 - Reading outside an array or string throws a `RangeError` instead of giving `undefined`. `a[a.length] = x` appends.
 - Converting a `thuth` to text gives `"true"` or `"false"`, as in JS.
 - Memory is freed automatically, but only while no ritual is running: after a call from JavaScript has returned, or while all
-  rituals are waiting. Essences, arrays and words that nothing can reach anymore go away then. One long calculation keeps
+  rituals are waiting. Archetypes, arrays and words that nothing can reach anymore go away then. One long calculation keeps
   everything it makes until it ends or waits, and memory that the module once had is reused but not given back to the browser.
 - In a program with vectors or matrices, loops free memory as well, at the start of a step: matrices, arrays of numbers and
-  words that are not needed anymore. A new essence that the loop stores outside of itself keeps everything alive that was made until then, so
-  change the fields of one essence in a long loop rather than making a new one in every step.
+  words that are not needed anymore. A new archetype that the loop stores outside of itself keeps everything alive that was made until then, so
+  change the fields of one archetype in a long loop rather than making a new one in every step.
 
 ## JavaScript module
 
@@ -564,8 +621,8 @@ defer program.Close()
 result, err := program.Call(ctx, "fib", 20) // 6765.0
 ```
 
-- **Values:** numbers are `float64`, words and runes `string`, arrays `[]any` and essences `map[string]any`. Parameters of your
-  functions, and arguments, can also have more precise types: `int`, `[]string`, or a struct for an essence. `host.Convert`
+- **Values:** numbers are `float64`, words and runes `string`, arrays `[]any` and archetypes `map[string]any`. Parameters of your
+  functions, and arguments, can also have more precise types: `int`, `[]string`, or a struct for an archetype. `host.Convert`
   does the same for a result.
 - **Matrices:** a `float[]` or `half[]` is a `[]float32`, a `byte[]` a `[]byte`, a `tiny[]` an `[]int8`, and a matrix a `*host.Grid` or, if you ask for it, `[][]float32`.
   `host.Options.Cores` lets several cores work on big multiplications; each needs memory of its own.
@@ -613,8 +670,8 @@ own memory, virtual files, and a virtual network on which only the services it m
 answers requests:
 
 ```ts
-essence Request { method: words, path: words, body: words, from: words } // also: query, type
-essence Response { status, body: words }                                 // also: type
+archetype Request { method: words, path: words, body: words, from: words } // also: query, type
+archetype Response { status, body: words }                                 // also: type
 summon distant ritual send(to: words, r: Request): Response falters words;
 
 reveal ritual serve(r: Request): Response {
@@ -626,12 +683,12 @@ Or one for each method: `get`, `post`, `put`, `patch`, `delete`. The query and t
 and refuses a request that does not fit, with the reason, before the service runs (see `examples/realm/scales.rit`):
 
 ```ts
-essence Search { name: words, page, tags: words[], exact: thuth }
-essence Find { query: Search }                // GET /?name=Mira&page=2&tags=a&tags=b&exact
-essence Found { status, body: Person[] }      // sent as JSON
+archetype Search { name: words, page, tags: words[], exact: thuth }
+archetype Find { query: Search }                // GET /?name=Mira&page=2&tags=a&tags=b&exact
+archetype Found { status, body: Person[] }      // sent as JSON
 
-essence Join { body: Person }                 // POST with JSON, TOML, CSV or a form
-essence Problem { status, body: words }
+archetype Join { body: Person }                 // POST with JSON, TOML, CSV or a form
+archetype Problem { status, body: words }
 
 reveal ritual get(r: Find): Found { /* … */ }
 reveal ritual post(r: Join): Found falters Problem {
@@ -643,12 +700,12 @@ reveal ritual post(r: Join): Found falters Problem {
 - **Bytes:** a `body: byte[]` is what was sent or will be sent, whatever its type.
 - **Artifacts:** a `body: artifact` is a file. Its name comes from the header `Content-Disposition`, or else from the end of the path. An answer
   gets both headers, so the browser shows or saves it under its name. The type is what the sender says, so check it before you show uploads to others.
-- **Forms with files** (`multipart/form-data`): `essence Form { title: words, cover: artifact, more: artifact[] }` as the body.
+- **Forms with files** (`multipart/form-data`): `archetype Form { title: words, cover: artifact, more: artifact[] }` as the body.
 - **Query:** `number`, `words`, `thuth`, runes and arrays of them. A `thuth` that is not there is `no`, and an array may be empty;
   everything else has to be there, once. Arrays take repeated names, and `ns=1,2` too unless they hold words. More names are ignored.
-- **Body:** read by its media type: `application/json` (also if there is none), `application/toml`, `text/csv` for arrays of essences,
+- **Body:** read by its media type: `application/json` (also if there is none), `application/toml`, `text/csv` for arrays of archetypes,
   `application/x-www-form-urlencoded` like a query. Status 400 means that it does not fit, 415 that this type cannot be read.
-- **Answer:** a typed body is written as JSON, or as what the field `type` of the response says. A ritual may also falter with an essence
+- **Answer:** a typed body is written as JSON, or as what the field `type` of the response says. A ritual may also falter with an archetype
   that has a `status`: that is the answer then.
 - `send` works the same way in both directions. With a typed body in the response, it falters if the answer does not fit, or has a status
   of 400 or more.
@@ -684,7 +741,7 @@ Syntax highlighting for `.rit` files is in `editors/zed`, with its own tree-sitt
 
 The extension also has two themes, **Ritual Night** (dark) and **Ritual Dawn** (light), in `editors/zed/themes/ritual.json`.
 Pick one with `theme selector: toggle`. They work for every language, and color ritual's own words by meaning: `immortal`
-is gold, `mortal` is ash, `ritual`, `essence` and `runes` are blood red.
+is gold, `mortal` is ash, `ritual`, `archetype` and `runes` are blood red.
 
 After changing `grammar.js`, run `npx tree-sitter-cli generate --abi 14` in its folder, repeat step 1 and rebuild the
 extension in Zed.
@@ -705,13 +762,16 @@ extension in Zed.
 | `compiler/anytype.go`, `ready.rit` | rituals for any type, and the ready-made ones |
 | `compiler/expand.go` | `transmute`, `condense` and other functions that stand for a piece of code |
 | `compiler/tomes.go` | tomes and `sort` |
-| `compiler/sigils.go` | operators for essences |
+| `compiler/spirits.go` | spirits, `void`, and what is known after a check |
+| `self/` | the whole compiler once more, written in Ritual; tests check that it makes the same files and gives the same messages as the one in Go |
+| `playground/` | a page that runs that compiler in the browser |
+| `compiler/sigils.go` | operators for archetypes |
 | `compiler/files.go` | programs of several files |
 | `compiler/gradients.go` | gradients, `descend` and `adam` |
 | `compiler/safetensors.js`, `host/safetensors.go` | safetensors, once for JavaScript and once for Go |
 | `compiler/regions.go` | how loops free memory |
 | `compiler/codegen.go`, `runtime.go`, `wasm.go` | code generation, built-in helper functions, binary encoder |
-| `compiler/jsmodule.go`, `loader.js` | generated JS module and typings; conversion of strings, arrays and essences; freeing memory |
+| `compiler/jsmodule.go`, `loader.js` | generated JS module and typings; conversion of strings, arrays and archetypes; freeing memory |
 | `compiler/formats.js`, `host/toml.go`, `host/csv.go` | TOML and CSV, once for JavaScript and once for Go; tests check that both agree |
 | `host/` | runs programs inside Go: values, waiting and freeing memory, like `loader.js` |
 | `host/cores.go` | big multiplications on several cores |

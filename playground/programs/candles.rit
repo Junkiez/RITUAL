@@ -1,0 +1,18 @@
+// Change something: it is compiled as you type.
+archetype Candle { color: words, height }
+
+ritual burn(candle: Candle, hours): number falters words {
+  ask (hours > candle.height) falter `the ${candle.color} candle is gone`;
+  candle.height -= hours;
+  give candle.height;
+}
+
+immortal candle = evoke Candle { color: "red", height: 5 };
+chant (immortal hours of [2, 2, 2]) {
+  immortal left = burn(candle, hours) salvage (why) {
+    tell(why);
+    banish;
+  };
+  tell(`${left} left`);
+}
+tell(candle);

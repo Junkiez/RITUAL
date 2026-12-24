@@ -1,0 +1,148 @@
+// Prints the tree of a program as text. The tests compare it with that of the compiler in Go.
+
+summon { Pos, Problem } from "./lexer.rit";
+summon { Block, Declarator, Expr, Func, Param, Program, Stmt, newProgram } from "./tree.rit";
+summon { loadReady, parseProgram } from "./parser.rit";
+
+archetype Out { text: words[] }
+
+ritual put(o: Out, s: words) { o.text.push(" "); o.text.push(s); }
+ritual word(o: Out, s: words) { put(o, `${s.length}:${s}`); }
+ritual flag(o: Out, b: thuth) { put(o, b ? "yes" : "no"); }
+ritual place(o: Out, p: Pos) { put(o, `${p.file}:${p.line}:${p.col}`); }
+ritual open(o: Out, name: words) { put(o, "(" + name); }
+ritual close(o: Out) { o.text.push(")"); }
+ritual node(o: Out, name: words, pos: Pos) { open(o, name); place(o, pos); }
+
+ritual showWords(o: Out, all: words[]) { open(o, "words"); chant (immortal s of all) word(o, s); close(o); }
+ritual showParams(o: Out, all: Param[]) {
+  open(o, "params");
+  chant (immortal p of all) { word(o, p.name); word(o, p.t); place(o, p.pos); }
+  close(o);
+}
+ritual maybeExpr(o: Out, e: Expr?) { ask (e === void) put(o, "-"); else expr(o, e); }
+ritual maybeStmt(o: Out, s: Stmt?) { ask (s === void) put(o, "-"); else stmt(o, s); }
+ritual exprs(o: Out, all: Expr[]) { open(o, "list"); chant (immortal e of all) expr(o, e); close(o); }
+ritual stmts(o: Out, all: Stmt[]) { open(o, "body"); chant (immortal s of all) stmt(o, s); close(o); }
+ritual decl(o: Out, d: Declarator?) {
+  ask (d === void) { put(o, "-"); give; }
+  node(o, "decl", d.pos); word(o, d.name); word(o, d.t); maybeExpr(o, d.start); close(o);
+}
+
+ritual expr(o: Out, e: Expr) {
+  divine (e) {
+    NumLit x => { node(o, "NumLit", e.pos); put(o, `${x.val}`); }
+    StrLit x => { node(o, "StrLit", e.pos); word(o, x.val); }
+    BoolLit x => { node(o, "BoolLit", e.pos); flag(o, x.val); }
+    VoidLit => node(o, "VoidLit", e.pos);
+    TemplateLit x => { node(o, "TemplateLit", e.pos); exprs(o, x.parts); }
+    ArrayLit x => { node(o, "ArrayLit", e.pos); exprs(o, x.elems); }
+    ArchetypeLit x => {
+      node(o, "ArchetypeLit", e.pos); word(o, x.name);
+      chant (immortal f of x.fields) { word(o, f.name); place(o, f.pos); expr(o, f.value); }
+    }
+    Ident x => { node(o, "Ident", e.pos); word(o, x.name); }
+    Unary x => { node(o, "Unary", e.pos); put(o, x.op); expr(o, x.x); }
+    Binary x => { node(o, "Binary", e.pos); put(o, x.op); expr(o, x.l); expr(o, x.r); }
+    Logical x => { node(o, "Logical", e.pos); put(o, x.op); expr(o, x.l); expr(o, x.r); }
+    Ternary x => { node(o, "Ternary", e.pos); expr(o, x.cond); expr(o, x.yea); expr(o, x.nay); }
+    Assign x => { node(o, "Assign", e.pos); word(o, x.op); expr(o, x.target); expr(o, x.value); }
+    Update x => { node(o, "Update", e.pos); put(o, x.op); flag(o, x.prefix); expr(o, x.target); }
+    Call x => { node(o, "Call", e.pos); flag(o, x.piped); expr(o, x.callee); exprs(o, x.args); }
+    Member x => { node(o, "Member", e.pos); word(o, x.name); put(o, `${x.rune} ${x.field}`); expr(o, x.x); }
+    Index x => { node(o, "Index", e.pos); expr(o, x.x); expr(o, x.i); exprs(o, x.more); }
+    Is x => { node(o, "Is", e.pos); word(o, x.name); expr(o, x.x); }
+    Lambda x => {
+      node(o, "Lambda", e.pos);
+      chant (immortal d of x.params) decl(o, d);
+      expr(o, x.body);
+      put(o, `${x.end - x.start}`);
+    }
+    Pass x => { node(o, "Pass", e.pos); word(o, x.fn.name); word(o, x.fn.charm); put(o, `${x.args}`); }
+    Salvage x => {
+      node(o, "Salvage", e.pos); expr(o, x.x); maybeExpr(o, x.other); decl(o, x.why); flag(o, x.stmt);
+      ask (immortal b := x.body) stmts(o, b.body);
+    }
+    Coven x => {
+      node(o, "Coven", e.pos); flag(o, x.clash); flag(o, x.first); maybeExpr(o, x.limit); decl(o, x.loop); flag(o, x.loopFixed); maybeExpr(o, x.over); flag(o, x.stmt);
+      chant (immortal a of x.arms) { decl(o, a.decl); flag(o, a.fixed); ritual_(o, a.fn); }
+    }
+    Held => node(o, "Held", e.pos);
+    CharmArg x => { node(o, "CharmArg", e.pos); expr(o, x.x); }
+  }
+  close(o);
+}
+
+ritual stmt(o: Out, s: Stmt) {
+  divine (s) {
+    VarDecl x => { open(o, "VarDecl"); flag(o, x.fixed); chant (immortal d of x.decls) decl(o, d); }
+    ExprStmt x => { open(o, "ExprStmt"); expr(o, x.x); }
+    Block x => { open(o, "Block"); stmts(o, x.body); }
+    If x => {
+      open(o, "If"); expr(o, x.cond); stmt(o, x.then); maybeStmt(o, x.other);
+      ask (immortal d := x.divined) { node(o, "divine", d.pos); expr(o, d.x); showParams(o, d.kinds); exprs(o, d.values); flag(o, d.nothing); flag(o, d.last !== void); close(o); }
+    }
+    While x => { open(o, "While"); expr(o, x.cond); stmt(o, x.body); }
+    DoWhile x => { open(o, "DoWhile"); stmt(o, x.body); expr(o, x.cond); }
+    For x => { open(o, "For"); maybeStmt(o, x.init); maybeExpr(o, x.cond); maybeExpr(o, x.post); stmt(o, x.body); }
+    ForOf x => { open(o, "ForOf"); decl(o, x.index); decl(o, x.decl); flag(o, x.fixed); expr(o, x.x); stmt(o, x.body); }
+    Return x => { node(o, "Return", x.pos); maybeExpr(o, x.x); }
+    Doom x => { open(o, "Doom"); expr(o, x.x); }
+    Falter x => { node(o, "Falter", x.pos); expr(o, x.x); }
+    Bury x => { node(o, "Bury", x.pos); stmt(o, x.body); }
+    Curse x => { open(o, "Curse"); expr(o, x.cond); }
+    Branch x => { node(o, "Branch", x.pos); flag(o, x.next); }
+  }
+  close(o);
+}
+
+ritual ritual_(o: Out, f: Func) {
+  node(o, "Func", f.pos); word(o, f.name); showParams(o, f.params); word(o, f.result);
+  flag(o, f.exported); flag(o, f.declared); word(o, f.from); word(o, f.falters); flag(o, f.distant); flag(o, f.waits); flag(o, f.explicitResult);
+  ask (immortal r := f.relic) word(o, r);
+  ask (immortal i := f.inner) word(o, i.name + " " + i.charm);
+  ask (immortal p := f.charmPos) place(o, p);
+  flag(o, f.hidden); word(o, f.charm); word(o, f.op); word(o, f.kind);
+  chant (immortal c of f.charms) { word(o, c.name); place(o, c.pos); exprs(o, c.args); }
+  stmts(o, f.body);
+  close(o);
+}
+
+ritual program(o: Out, p: Program) {
+  chant (immortal r of p.runes) { open(o, "runes"); word(o, r.name); showWords(o, r.names); close(o); }
+  chant (immortal r of p.archetypes) { node(o, "archetype", r.pos); word(o, r.name); showParams(o, r.fields); close(o); }
+  chant (immortal s of p.spirits) { node(o, "spirit", s.pos); word(o, s.name); showParams(o, s.of); close(o); }
+  chant (immortal f of p.funcs) ritual_(o, f);
+  ritual_(o, p.main);
+  put(o, `${p.curses.length}`);
+  showWords(o, p.enchantments.keys().sort());
+  showWords(o, p.wards.keys().sort());
+  showWords(o, p.runeNames.keys().sort());
+  chant (immortal k of p.templates.keys().sort()) {
+    word(o, k);
+    chant (immortal t of p.templates[k]) { showWords(o, t.names); flag(o, t.ready); ritual_(o, t.sketch); }
+  }
+  chant (immortal f of p.files) {
+    open(o, "file"); word(o, f.path);
+    chant (immortal k of f.types.keys().sort()) { word(o, k); word(o, f.types[k]); }
+    chant (immortal k of f.declared.keys().sort()) { word(o, k); flag(o, f.declared[k]); }
+    chant (immortal k of f.links.keys().sort()) { word(o, k); word(o, f.links[k].name); put(o, `${f.links[k].file}`); }
+    close(o);
+  }
+}
+
+reveal archetype Source { path: words, text: words }
+
+// The tree of a program: its first file is the main one. With "ready", the ready-made
+// rituals are parsed as well. Falters with file:line:column and what is wrong.
+reveal ritual show(files: Source[], ready: words): words falters words {
+  immortal prog = newProgram();
+  chant (immortal f of files) prog.sources[f.path] = f.text;
+  parseProgram(prog, files[0].path, files[0].text) salvage (why) { falter told(why); };
+  ask (ready !== "") loadReady(prog, ready) salvage (why) { falter told(why); };
+  immortal o = evoke Out { text: [] };
+  program(o, prog);
+  give o.text.join("");
+}
+
+ritual told(p: Problem): words { give `${p.pos.file}:${p.pos.line}:${p.pos.col} ${p.text}`; }

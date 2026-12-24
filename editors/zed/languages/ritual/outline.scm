@@ -22,8 +22,12 @@
   "runes" @context
   name: (_) @name) @item
 
-(essence_declaration
-  "essence" @context
+(archetype_declaration
+  "archetype" @context
+  name: (_) @name) @item
+
+(spirit_declaration
+  "spirit" @context
   name: (_) @name) @item
 
 (host_declaration

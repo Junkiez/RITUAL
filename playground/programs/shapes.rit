@@ -1,0 +1,15 @@
+// A spirit is one of several archetypes; divine takes them apart.
+archetype Circle { radius }
+archetype Box { width, height }
+spirit Shape { Circle, Box }
+
+ritual area(s: Shape): number {
+  divine (s) {
+    Circle c => give Math.PI * c.radius ** 2;
+    Box b => give b.width * b.height;
+  }
+}
+
+immortal shapes: Shape[] = [evoke Circle { radius: 1 }, evoke Box { width: 2, height: 3 }];
+chant (immortal i, s of shapes) tell(i, area(s));
+tell("together:", shapes.map(s => area(s)).reduce((a, b) => a + b, 0));

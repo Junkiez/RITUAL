@@ -1,5 +1,5 @@
-essence Request { path: words }
-essence Response { status, body: words }
+archetype Request { path: words }
+archetype Response { status, body: words }
 
 immortal omens = ["The moon is full.", "A raven circles.", "The candles burn low."];
 

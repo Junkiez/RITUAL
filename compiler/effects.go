@@ -243,6 +243,9 @@ func (c *checker) salvage(e *Salvage, hint Type) Type {
 			return Void
 		}
 		if u != t {
+			if j := c.joined(t, u, hint); j != "" {
+				return j
+			}
 			fail(e.Pos, "both sides of 'salvage' must have the same type, got %s and %s", t, u)
 		}
 		return t
@@ -402,6 +405,12 @@ func (c *checker) giveFromArm(s *Return) {
 			hint = f.Result
 		}
 		t = c.any(s.X, hint)
+	}
+	if want := f.hint; !f.given && want != "" && c.becomes(t, want) || f.given && c.becomes(t, f.Result) {
+		if f.given {
+			want = f.Result
+		}
+		t = want
 	}
 	if f.given && t != f.Result {
 		fail(s.Pos, "this arm gives both %s and %s", f.Result, t)
@@ -625,6 +634,8 @@ func children(n any) []any {
 		return []any{n.L, n.R}
 	case *Logical:
 		return []any{n.L, n.R}
+	case *Is:
+		return []any{n.X}
 	case *Ternary:
 		return []any{n.Cond, n.Then, n.Else}
 	case *Assign:
@@ -644,7 +655,7 @@ func children(n any) []any {
 		return []any{n.X}
 	case *CharmArg:
 		return []any{n.X}
-	case *EssenceLit:
+	case *ArchetypeLit:
 		for _, f := range n.Fields {
 			out = append(out, f.Value)
 		}

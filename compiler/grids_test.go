@@ -62,8 +62,8 @@ func TestSmallNumbers(t *testing.T) {
 		{`mortal x: float = 0.1; tell(x, x === 0.1, x * 1); x += 0.2; tell(x); x++; tell(x);`, "0.1 false 0.10000000149011612\n0.3\n1.3"},
 		{`mortal b: byte = 250; b += 10; tell(b); b = -1; tell(b); b = 3.9; tell(b); b--; tell(b); b = 0 / 0; tell(b);`, "4\n255\n3\n2\n0"},
 		{`ritual f(x: float, b: byte): float { give x + b; } tell(f(0.1, 257)); immortal y = f(1/3, 0); tell(y);`, "1.1\n0.3333333432674408"},
-		{`essence P { x: float, b: byte, v: vector } immortal p = evoke P { x: 0.1, b: 300, v: [0.1] }; tell(p.x, p.b); p.b--; p.x *= 3; p.v[0] += 1; tell(p);
-		  tell(JSON.stringify(p)); immortal q: P = JSON.parse("{\"x\":0.7,\"b\":7,\"v\":[1,2.5]}") salvage p; tell(q.x, q.b, q.v);`,
+		{`archetype P { x: float, b: byte, v: vector } immortal p = evoke P { x: 0.1, b: 300, v: [0.1] }; tell(p.x, p.b); p.b--; p.x *= 3; p.v[0] += 1; tell(p);
+		  tell(JSON.imprint(p)); immortal q: P = JSON.parse("{\"x\":0.7,\"b\":7,\"v\":[1,2.5]}") salvage p; tell(q.x, q.b, q.v);`,
 			"0.1 44\nx = 0.3\nb = 43\nv = [1.1]\n{\"x\":0.3,\"b\":43,\"v\":[1.1]}\n0.7 7 1,2.5"},
 		{`mortal b: byte[] = [1, 2]; b.push(258); b[3] = 7; b[0] -= 2; b[1]++; tell(b, b.length, b.pop(), b); chant (immortal x of b) { tell(x + 0.5); }`,
 			"255,3,2,7 4 7 255,3,2\n255.5\n3.5\n2.5"},
@@ -128,7 +128,7 @@ func TestGridMistakes(t *testing.T) {
 		{`tell(exp(1));`, "use Math.exp"},
 		{`immortal m: matrix = [[1, 2], [3]];`, "this row has 1 values, not 2"},
 		{`immortal m: matrix = [1, 2];`, "is written as rows of numbers"},
-		{`essence byte { a: number }`, "reserved for a type of numbers"},
+		{`archetype byte { a: number }`, "reserved for a type of numbers"},
 		{`mortal m: matrix;`, "needs a value"},
 		{`chant (immortal x of float[2, 2]) {}`, "chant over the rows"},
 		{`float[2] = 3;`, ""},
@@ -333,7 +333,7 @@ func runSafely(wasm []byte) (out string) {
 func TestRegions(t *testing.T) {
 	for _, src := range []string{
 		// The same matrix under several names, in a field, and in an array.
-		`essence Net { w: matrix, name: words, old: matrix[] }
+		`archetype Net { w: matrix, name: words, old: matrix[] }
 		immortal net = evoke Net { w: [[1, 2], [3, 4]], name: "a", old: [] };
 		mortal g: matrix = [[1, 0], [0, 1]];
 		ritual step(n: number): matrix {
@@ -380,8 +380,8 @@ func TestRegions(t *testing.T) {
 		ritual tick() { chant (mortal i = 0; i < 5; i++) { slumber(1); shared = shared + 1; log = log + i; chant (mortal k = 0; k < 3; k++) { shared = shared * 1; } } }
 		ritual busy(): vector { mortal v = float[8]; chant (mortal i = 0; i < 400000; i++) { v = v + 1; } give v; }
 		coven { tick(); immortal v = busy(); }; tell(v[0] === 400000, log.length, shared);`,
-		// A loop that was left early, and then its essence gets a new part.
-		`essence Box { m: matrix, s: words }
+		// A loop that was left early, and then its archetype gets a new part.
+		`archetype Box { m: matrix, s: words }
 		ritual make(n: number): Box { mortal b = evoke Box { m: float[2, 2], s: "" }; chant (yes) { b = evoke Box { m: float[2, 2] + n, s: "s" + n }; give b; } give b; }
 		ritual f(): Box {
 			mortal b = make(0);
@@ -555,10 +555,10 @@ func (g *randomProgram) stmt() {
 }
 
 func (g *randomProgram) program() string {
-	g.b.WriteString(`essence Box { m: matrix, s: words, v: number[] }
+	g.b.WriteString(`archetype Box { m: matrix, s: words, v: number[] }
 mortal k = 0; mortal limit = 400; mortal gs = "g";
 mortal box = evoke Box { m: [[1, 0.5], [0, 1]], s: "box", v: [] };
-essence Pair { a: Box, n: number }
+archetype Pair { a: Box, n: number }
 mortal pair = evoke Pair { a: box, n: 1 };
 mortal boxes = [box];
 ritual fb(m: matrix): Box { mortal b = box; chant (yes) { k++; b = evoke Box { m: m + 1, s: "fb" + k, v: [] }; ask (k % 3 === 0) { give b; } } give b; }
@@ -586,16 +586,16 @@ ritual ok(n: number): thuth { give n % 3 === 1; }
 // A training loop must not need more and more memory.
 func TestLoopMemory(t *testing.T) {
 	src := `reveal ritual train(steps: number): number {
-		mortal w = float[64, 32] + 0.01; immortal x = float[16, 64] + 1; essencew.w = w;
+		mortal w = float[64, 32] + 0.01; immortal x = float[16, 64] + 1; archetypew.w = w;
 		chant (mortal i = 0; i < steps; i++) {
 			immortal y = tanh(x @ w); immortal grad = transpose(x) @ (y - 0.5);
-			w = w - grad * 0.001; essencew.w = w + 0; essencew.note = "step";
+			w = w - grad * 0.001; archetypew.w = w + 0; archetypew.note = "step";
 			w -= grad * 0.0001;
 		}
-		give sum(w) + sum(essencew.w);
+		give sum(w) + sum(archetypew.w);
 	}
-	essence R { w: matrix, note: words }
-	mortal essencew = evoke R { w: float[1, 1], note: "" };`
+	archetype R { w: matrix, note: words }
+	mortal archetypew = evoke R { w: float[1, 1], note: "" };`
 	program := load(t, src, host.Options{MaxMemory: 4 << 20})
 	if _, err := program.Call(context.Background(), "train", 20000); err != nil {
 		t.Fatal(err)

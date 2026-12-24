@@ -45,7 +45,7 @@ type candle struct {
 }
 
 const candles = `runes Mood { Calm, Wild }
-	essence Candle { x, color: words, lit: thuth, kids: Candle[] }
+	archetype Candle { x, color: words, lit: thuth, kids: Candle[] }
 	`
 
 func TestValues(t *testing.T) {
@@ -359,17 +359,17 @@ func TestMemoryLimit(t *testing.T) {
 // TestHostileValues makes values that would take down Go if they were copied
 // without care.
 func TestHostileValues(t *testing.T) {
-	wasm, err := compiler.Compile(`essence N { k: N[] }  essence D { a: words[][], s: words }
+	wasm, err := compiler.Compile(`archetype N { k: N[] }  archetype D { a: words[][], s: words }
 		summon ritual take(n: N)
 		summon distant ritual wait(n: N)
 		ritual chain(): N { mortal n = evoke N { k: [] }; chant (mortal i = 0; i < 30000; i++) n = evoke N { k: [n] }; give n }
 		ritual wide(): D { mortal s = "xxxxxxxx"; chant (s.length < 100000) s += s; immortal a = [s]; chant (a.length < 1000) a.push(s); immortal b = [a]; chant (b.length < 1000) b.push(a); give evoke D { a: b, s } }
 		ritual dag(): N { mortal n = evoke N { k: [] }; chant (mortal i = 0; i < 60; i++) n = evoke N { k: [n, n] }; give n }
 		reveal ritual a(): N { give chain() }          reveal ritual b(): number { give String(chain()).length }
-		reveal ritual c(): words { give JSON.stringify(chain()) }  reveal ritual d() { take(chain()) }
+		reveal ritual c(): words { give JSON.imprint(chain()) }  reveal ritual d() { take(chain()) }
 		reveal ritual e(): N { slumber(0); give chain() }  reveal ritual f() { wait(chain()) }  reveal ritual g(): N falters N { falter chain() }
 		reveal ritual h(): D { give wide() }           reveal ritual i(): number { give String(wide()).length }
-		reveal ritual j(): number { give String(dag()).length }  reveal ritual k(): number { give JSON.stringify(dag()).length }
+		reveal ritual j(): number { give String(dag()).length }  reveal ritual k(): number { give JSON.imprint(dag()).length }
 		reveal ritual fine(): number { give 1 }`)
 	if err != nil {
 		t.Fatal(err)
@@ -394,7 +394,7 @@ func TestHostileValues(t *testing.T) {
 }
 
 func TestMemoryStaysFlat(t *testing.T) {
-	wasm, err := compiler.Compile(`essence P { x, name: words } mortal keep: P[] = []
+	wasm, err := compiler.Compile(`archetype P { x, name: words } mortal keep: P[] = []
 		reveal ritual f(n): number { keep = []; chant (mortal i = 0; i < n; i++) keep.push(evoke P { x: i, name: "p" + i }); give keep.length }`)
 	if err != nil {
 		t.Fatal(err)

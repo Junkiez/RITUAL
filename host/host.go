@@ -221,7 +221,7 @@ func (p *Program) Rituals() []string {
 }
 
 // Call runs a revealed ritual and returns its result: a float64, string, bool,
-// []any, map[string]any for an essence, or nil. See Convert for other types. If the
+// []any, map[string]any for an archetype, or nil. See Convert for other types. If the
 // ritual waits, so does Call, while other calls can run.
 //
 // A function that the program has called may use Call too, with the context that
@@ -559,7 +559,7 @@ func (p *Program) env(name string) api.GoModuleFunc {
 	case "val_to_str":
 		return func(ctx context.Context, _ api.Module, stack []uint64) {
 			t := p.types.Texts[uint32(stack[1])]
-			v, err := p.lift(stack[0], t)
+			v, err := p.liftToShow(stack[0], t)
 			if err != nil {
 				stop(err)
 			}
@@ -689,7 +689,7 @@ func (p *Program) env(name string) api.GoModuleFunc {
 			case -1:
 				stop(&Error{"RangeError", "cannot pop: the array is empty"})
 			case -2:
-				stop(&Error{"Error", "this essence was used before it was made"})
+				stop(&Error{"Error", "this archetype was used before it was made"})
 			}
 			stop(&Error{"RangeError", fmt.Sprintf("index %s is beyond the end (length %s)", formatNumber(index), formatNumber(length))})
 		}

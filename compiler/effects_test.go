@@ -50,7 +50,7 @@ func TestEffects(t *testing.T) {
 			"loop 0\nloop 1\nend\nsecond\nouter 1\n1\nloop 0\nloop 1\nloop 2\nsecond\nouter 5\n10\n" +
 				"loop 0\nloop 1\nsecond\nouter 9\nloop 0\nloop 1\nsecond\nouter 9\ncleaned\nnine"},
 		{"bury at the top level", `bury console.log("last"); console.log("first")`, "", "first\nlast"},
-		{"falter to JavaScript", `essence Why { code, text: words } reveal ritual f(n): number falters Why { ask (n) falter evoke Why { code: n, text: "t" }; give 1 }`,
+		{"falter to JavaScript", `archetype Why { code, text: words } reveal ritual f(n): number falters Why { ask (n) falter evoke Why { code: n, text: "t" }; give 1 }`,
 			`[x.f(0), (() => { try { x.f(7) } catch (e) { return [e.name, e.message, e.reason] } })(), x.f(0)]`,
 			`[1,["Falter","Why { code: 7, text: \"t\" }",{"code":7,"text":"t"}],1]`},
 		{"falter from JavaScript", hosts + `console.log(risky(1) salvage -1, risky(5) salvage -1); risky(5) salvage (why) { console.log(why) }`, "", "1 -1\ntoo much"},
@@ -66,7 +66,7 @@ func TestEffects(t *testing.T) {
 			reveal ritual f(n): words { give later("x", 1) + n }`, `x.f(2)`, "ab\nend\n\"x2\""},
 		{"wait everywhere", hosts + `ritual n(v): number { slumber(0); give v }
 			ritual t(v: thuth): thuth { slumber(0); give v }
-			essence P { x, k: words[] }
+			archetype P { x, k: words[] }
 			reveal ritual f(from): words {
 				mortal log = "", i = 0, a = [n(1), 2, n(3)]
 				immortal p = evoke P { x: n(4), k: [later("k", 1)] }
@@ -174,18 +174,18 @@ func TestEffects(t *testing.T) {
 				"inf", "nan", "0x", "12px", "1 2", "1e", ".", "0x1p3", "0x20000000000001", "\u00a03\ufeff", "9007199254740993"]) console.log(Number(s), isNaN(Number(s)))`, "",
 			"42 false\n-1500 false\n0 false\n0.5 false\n5 false\n7 false\n31 false\n5 false\n15 false\nNaN true\nNaN true\nInfinity false\n-Infinity false\n" +
 				strings.Repeat("NaN true\n", 8) + "9007199254740992 false\n3 false\n9007199254740992 false"},
-		{"split", `ritual show(p: words[]) { console.log(p.length, JSON.stringify(p)) }
+		{"split", `ritual show(p: words[]) { console.log(p.length, JSON.imprint(p)) }
 			show("a=1&b=2".split("&")); show("".split(",")); show("".split("")); show(",a,".split(",")); show("abc".split("")); show("abc".split("abcd")); show("aaa".split("aa"))
 			show("wörd ✨ wörd".split("ö")); mortal parts = "a b".split(" "); parts.push("c"); show(parts); console.log("✨😈".split("").length)`, "",
 			"2 [\"a=1\",\"b=2\"]\n1 [\"\"]\n0 []\n3 [\"\",\"a\",\"\"]\n3 [\"a\",\"b\",\"c\"]\n1 [\"abc\"]\n2 [\"\",\"a\"]\n3 [\"w\",\"rd ✨ w\",\"rd\"]\n3 [\"a\",\"b\",\"c\"]\n3"},
-		{"to JSON", hosts + `essence P { name: words, n, lit: thuth, t: Trouble, kids: P[], grid: number[][] }
+		{"to JSON", hosts + `archetype P { name: words, n, lit: thuth, t: Trouble, kids: P[], grid: number[][] }
 			immortal k = evoke P { name: "a\"\\\n\t<é>", n: -0, lit: no, t: Trouble.Silent, kids: [], grid: [[1, 2.5], []] }
-			console.log(JSON.stringify(evoke P { name: "", n: 1e21, lit: yes, t: Trouble.Lost, kids: [k, k], grid: [] }))
-			console.log(JSON.stringify(1 / 0), JSON.stringify(yes), JSON.stringify("x"), JSON.stringify(Trouble.Lost), JSON.stringify([0 / 0, 1e-7]))
-			k.kids.push(k); JSON.stringify(k)`, "",
+			console.log(JSON.imprint(evoke P { name: "", n: 1e21, lit: yes, t: Trouble.Lost, kids: [k, k], grid: [] }))
+			console.log(JSON.imprint(1 / 0), JSON.imprint(yes), JSON.imprint("x"), JSON.imprint(Trouble.Lost), JSON.imprint([0 / 0, 1e-7]))
+			k.kids.push(k); JSON.imprint(k)`, "",
 			`{"name":"","n":1e+21,"lit":true,"t":"Lost","kids":[{"name":"a\"\\\n\t<é>","n":0,"lit":false,"t":"Silent","kids":[],"grid":[[1,2.5],[]]},{"name":"a\"\\\n\t<é>","n":0,"lit":false,"t":"Silent","kids":[],"grid":[[1,2.5],[]]}],"grid":[]}` +
-				"\nnull true \"x\" \"Lost\" [null,1e-7]\nTypeError: this essence contains itself, so it cannot become JSON"},
-		{"from JSON", hosts + `essence P { name: words, n, t: Trouble, kids: P[] }  essence Odd { toString: words }
+				"\nnull true \"x\" \"Lost\" [null,1e-7]\nTypeError: this archetype contains itself, so it cannot become JSON"},
+		{"from JSON", hosts + `archetype P { name: words, n, t: Trouble, kids: P[] }  archetype Odd { toString: words }
 			ritual p(s: words): words { immortal x: P = JSON.parse(s) salvage (w) { give w }; give String(x) }
 			ritual n(s: words): number falters words { give JSON.parse(s) }
 			ritual odd(s: words): words falters words { immortal o: Odd = JSON.parse(s); give o.toString }
@@ -196,11 +196,11 @@ func TestEffects(t *testing.T) {
 			console.log(n(" 1e999 ") salvage 0, n("01") salvage -1, n("-0.5e1") salvage 0, odd("{}") salvage (w) { doom w })`, "", strings.Join([]string{
 			`P { name: "é", n: 1, t: Lost, kids: [P { name: "b", n: 2000, t: Silent, kids: [] }] }`, "this is not JSON", "this is not JSON", "this is not JSON",
 			"expected P, got null", "expected P, got an array", "expected P, got a number", "'name' is missing", "name: expected words, got a number", "name: expected words, got null",
-			"n: expected number, got words", "t: expected one of the Trouble runes (Lost, Silent)", "t: expected Trouble, got a number", "kids: expected P[], got an essence",
+			"n: expected number, got words", "t: expected one of the Trouble runes (Lost, Silent)", "t: expected Trouble, got a number", "kids: expected P[], got an archetype",
 			"kids[0].kids[0]: expected P, got a thuth", `P { name: "", n: 2, t: Lost, kids: [] }`, "Doom: 'toString' is missing"}, "\n")},
-		{"TOML", hosts + `essence Server { host: words, ports: number[], on: thuth }  essence Item { name: words, mood: Trouble, tags: Tag[][] }  essence Tag { t }
-			essence Config { title: words, since: words, n, main: Server, items: Item[], none: Item[] }
-			ritual read(s: words): words { immortal c: Config = TOML.parse(s) salvage (w) { give w }; give TOML.stringify(c) }
+		{"TOML", hosts + `archetype Server { host: words, ports: number[], on: thuth }  archetype Item { name: words, mood: Trouble, tags: Tag[][] }  archetype Tag { t }
+			archetype Config { title: words, since: words, n, main: Server, items: Item[], none: Item[] }
+			ritual read(s: words): words { immortal c: Config = TOML.parse(s) salvage (w) { give w }; give TOML.imprint(c) }
 			immortal text = "title = 'A \"b\"'\nsince = 2024-01-31 # a day\nn = 1_000\nnone = []\nextra = {}\nmain = { host = \"h\", ports = [80, 0x1F90], on = true }\n[[items]]\nname = \"é\"\nmood = 'Lost'\ntags = [[{ t = 1 }, { t = nan }], []]\n[[items]]\nname = ''\nmood = 'Silent'\ntags = []"
 			console.log(read(text)); console.log(read(read(text)) === read(text))
 			chant (immortal s of ["x", "title = 1", "a = 1\na = 2", "[a]\n[a]", "title = \"", "title = 'x'\n\nn = 'y'", "a = {b = 1}\n[a.c]", "a = 08", "\n\na = [1 2]", "a = \"\\q\"", ""]) console.log(read(s))`, "",
@@ -208,19 +208,19 @@ func TestEffects(t *testing.T) {
 				"[[items]]\nname = \"é\"\nmood = \"Lost\"\ntags = [[{ t = 1 }, { t = nan }], []]\n\n[[items]]\nname = \"\"\nmood = \"Silent\"\ntags = []\n\ntrue\n" +
 				"line 1: expected = after the name\ntitle: expected words, got a number\nline 2: 'a' is there twice\nline 2: 'a' is there twice\nline 1: this text is never closed\n" +
 				"'since' is missing\nline 2: nothing can be added to 'a' here\nline 1: this is not a value\nline 3: expected , or ]\nline 1: this escape is unknown\n'title' is missing"},
-		{"tell", hosts + `essence Tag { t: words }  essence P { name: words, n, t: Trouble, tag: Tag, kids: Tag[] }
+		{"tell", hosts + `archetype Tag { t: words }  archetype P { name: words, n, t: Trouble, tag: Tag, kids: Tag[] }
 			enchantment told { tell(evoke Tag { t: "in" }); give unleash() }
 			@told ritual make(n): P { give evoke P { name: "Mira", n, t: Trouble.Lost, tag: evoke Tag { t: later("x", 1) }, kids: [evoke Tag { t: "a" }] } }
 			@told ritual hush() {}
 			immortal p = make(2); tell(p); tell("p is", 1, p.tag, p.tag, "and", yes, p.t, [1, 2]); tell(); tell("words"); hush(); tell(make(1).tag)
 			mortal n = 0; ritual quiet() { tell(n) } quiet(); tell(p.kids)`, "",
 			"t = \"in\"\nname = \"Mira\"\nn = 2\nt = \"Lost\"\n\n[tag]\nt = \"x\"\n\n[[kids]]\nt = \"a\"\np is 1\nt = \"x\"\nt = \"x\"\nand true Lost 1,2\n\nwords\nt = \"in\"\nt = \"in\"\nt = \"x\"\n0\nTag { t: \"a\" }"},
-		{"own tell", `essence P { x } ritual tell(p: P) { console.log("mine", p.x) } tell(evoke P { x: 1 })`, "", "mine 1"},
-		{"writing TOML", `essence P { a, b, $c: words, kids: P[], q: Q }  essence Q { z }  immortal p = evoke P { a: 1e20, b: -1 / 0, $c: "\n\u007f\\é", kids: [], q: evoke Q { z: 1 } }
-			console.log(TOML.stringify(p)); p.kids.push(p); TOML.stringify(p)`, "",
-			"a = 100000000000000000000.0\nb = -inf\n\"$c\" = \"\\n\\u007f\\\\é\"\nkids = []\n\n[q]\nz = 1\n\nTypeError: this essence contains itself, so it cannot become TOML"},
-		{"CSV", hosts + `essence Row { name: words, n, ok: thuth, why: Trouble }
-			ritual read(s: words): words { immortal rows: Row[] = CSV.parse(s) salvage (w) { give w }; give CSV.stringify(rows, ";") }
+		{"own tell", `archetype P { x } ritual tell(p: P) { console.log("mine", p.x) } tell(evoke P { x: 1 })`, "", "mine 1"},
+		{"writing TOML", `archetype P { a, b, $c: words, kids: P[], q: Q }  archetype Q { z }  immortal p = evoke P { a: 1e20, b: -1 / 0, $c: "\n\u007f\\é", kids: [], q: evoke Q { z: 1 } }
+			console.log(TOML.imprint(p)); p.kids.push(p); TOML.imprint(p)`, "",
+			"a = 100000000000000000000.0\nb = -inf\n\"$c\" = \"\\n\\u007f\\\\é\"\nkids = []\n\n[q]\nz = 1\n\nTypeError: this archetype contains itself, so it cannot become TOML"},
+		{"CSV", hosts + `archetype Row { name: words, n, ok: thuth, why: Trouble }
+			ritual read(s: words): words { immortal rows: Row[] = CSV.parse(s) salvage (w) { give w }; give CSV.imprint(rows, ";") }
 			immortal top = "why,extra,name,ok,n\n"
 			console.log(read("\ufeffwhy,extra,name,ok,n\r\nLost,,\"a \"\"b\"\"; c\nd\",TRUE, 1.5 \r\n\r\nSilent,x,,false,-2e3"))
 			chant (immortal s of ["", "name,n,ok\n", top, "n," + top, top + "Lost,,a,true", top + "Lost,,a,true,", top + "Lost,,a,true,x", top + "Lost,,\"\n\n\",true,1\nLost,,b,maybe,2", top + "Won,,a,true,1",
@@ -228,21 +228,21 @@ func TestEffects(t *testing.T) {
 			"name;n;ok;why\n\"a \"\"b\"\"; c\nd\";1.5;true;Lost\n;-2000;false;Silent\n\nthe column 'name' is missing\nthe column 'why' is missing\nname;n;ok;why\n\nthe column 'n' is there twice\n" +
 				"line 2: expected 5 cells, got 4\nline 2, n: expected number\nline 2, n: expected number\nline 5, ok: expected true or false\nline 2, why: expected one of the Trouble runes (Lost, Silent)\n" +
 				"line 2: a cell with quotes in it must be in quotes itself\nline 2: this quote is never closed\nline 2: expected the end of the cell after the quote"},
-		{"CSV rows", `immortal rows: words[][] = CSV.parse("a\tb\n\" c\"\n\"\"\nd\t", "\t") salvage (w) { doom w }; console.log(JSON.stringify(rows), JSON.stringify(CSV.stringify(rows)))
-			ritual back(r: words[][]): words[][] falters words { give CSV.parse(CSV.stringify(r, "|"), "|") }
-			console.log(JSON.stringify(back([["|", "\"", "\n", "\r", "", " x "], [""], ["\ufeff"]]) salvage []))
-			immortal grid: number[][] = CSV.parse("1,2\n3,NaN") salvage (w) { doom w }; console.log(JSON.stringify(grid), CSV.stringify([[yes]]) + "."); immortal bad: number[][] = CSV.parse("1,2\n3,") salvage (w) { doom w }`, "",
+		{"CSV rows", `immortal rows: words[][] = CSV.parse("a\tb\n\" c\"\n\"\"\nd\t", "\t") salvage (w) { doom w }; console.log(JSON.imprint(rows), JSON.imprint(CSV.imprint(rows)))
+			ritual back(r: words[][]): words[][] falters words { give CSV.parse(CSV.imprint(r, "|"), "|") }
+			console.log(JSON.imprint(back([["|", "\"", "\n", "\r", "", " x "], [""], ["\ufeff"]]) salvage []))
+			immortal grid: number[][] = CSV.parse("1,2\n3,NaN") salvage (w) { doom w }; console.log(JSON.imprint(grid), CSV.imprint([[yes]]) + "."); immortal bad: number[][] = CSV.parse("1,2\n3,") salvage (w) { doom w }`, "",
 			`[["a","b"],[" c"],[""],["d",""]] "a,b\n\" c\"\n\"\"\nd,\n"` + "\n" + `[["|","\"","\n","\r",""," x "],[""],["` + "\ufeff" + `"]]` + "\n[[1,2],[3,null]] true\n.\nDoom: line 2, cell 2: expected number"},
 		{"JSON of all types", hosts + `ritual f(): words falters words {
 				immortal a: number[][] = JSON.parse("[[1],[],[2,3]]"); a[1].push(9); immortal b: thuth = JSON.parse("true"); immortal c: words = JSON.parse('"q"')
 				immortal d: Trouble = JSON.parse('"Silent"'); immortal e: words[] = JSON.parse("[]"); mortal g: number = JSON.parse(later("4", 1)); g++; bury console.log("bury")
-				give JSON.stringify(a) + b + c + d + e.length + g }
+				give JSON.imprint(a) + b + c + d + e.length + g }
 			console.log(f() salvage (w) { doom w })
 			ritual deep(n): words { mortal s = ""; chant (mortal i = 0; i < n; i++) s += "["; chant (mortal i = 0; i < n; i++) s += "]"; give s }
-			essence R { r: R[] } ritual nest(n): words { mortal s = '{"r":[]}'; chant (mortal i = 0; i < n; i++) s = '{"r":[' + s + "]}"; immortal r: R = JSON.parse(s) salvage (w) { give w }; give String(r.r.length) }
+			archetype R { r: R[] } ritual nest(n): words { mortal s = '{"r":[]}'; chant (mortal i = 0; i < n; i++) s = '{"r":[' + s + "]}"; immortal r: R = JSON.parse(s) salvage (w) { give w }; give String(r.r.length) }
 			console.log(nest(400), nest(600)); immortal x: number[] = JSON.parse(deep(3)) salvage (w) { doom w }`, "",
 			"bury\n[[1],[9],[2,3]]trueqSilent05\n1 this is nested too deeply\nDoom: [0]: expected number, got an array"},
-		{"a curse on JSON", `essence P { x } immortal p = evoke P { x: 1 }; curse (JSON.stringify(p) === '{"x":2}') console.log("two"); p.x++`, "", "two"},
+		{"a curse on JSON", `archetype P { x } immortal p = evoke P { x: 1 }; curse (JSON.imprint(p) === '{"x":2}') console.log("two"); p.x++`, "", "two"},
 		{"arms work on copies", hosts + `mortal shared = 0
 			ritual f(p): number { mortal sum = 0
 				chant (mortal i = 0; i < 3; i++) { immortal r = coven (immortal q of [1, 2]) { slumber(q); shared += q; give i * 10 + q + p }; sum += r[0] + r[1] }
@@ -262,7 +262,7 @@ func TestEffects(t *testing.T) {
 // The test host frees memory after every call, so that everything moves.
 func TestMemory(t *testing.T) {
 	const tree = `
-		essence Node { name: words, kids: Node[], weight }
+		archetype Node { name: words, kids: Node[], weight }
 		ritual node(name: words): Node { give evoke Node { name, kids: [], weight: name.length } }
 	`
 	// ¤ stands for a backtick.
@@ -300,7 +300,7 @@ func TestMemory(t *testing.T) {
 			reveal ritual g(): words { immortal parts = ["a" + 1, "b" + 2]; slumber(60); give parts[0] + parts[1] }
 			reveal ritual h() { later("h", 10); doom "h" }`,
 			"Promise.all([x.f(1), x.g(), x.f(2), x.h().catch(String), x.f(3)])", `["quick1","a1b2","quick2","Doom: h","quick3"]`},
-		{"reasons survive", tree + `essence Why { text: words, node: Node } reveal ritual f(): number falters Why { immortal t = "t" + 1; slumber(1); falter evoke Why { text: t, node: node("in") } }
+		{"reasons survive", tree + `archetype Why { text: words, node: Node } reveal ritual f(): number falters Why { immortal t = "t" + 1; slumber(1); falter evoke Why { text: t, node: node("in") } }
 			reveal ritual g(): words { ask (f() salvage (w) { slumber(1); give w.text + w.node.name }) give "?"; give "!" }`,
 			"Promise.all([x.g(), x.f().catch((e) => e.reason.node.name), x.g()])", `["t1in","in","t1in"]`},
 	}
@@ -418,24 +418,25 @@ func TestEffectErrors(t *testing.T) {
 		{`immortal x: number = JSON.parse("1")`, "JSON.parse() may falter with words: add salvage"},
 		{`ritual parsed(): number { immortal x: number = JSON.parse("1"); give x }`, "falters words"},
 		{`immortal x: number = JSON.parse(1) salvage 2`, "expected words, got number"},
-		{`JSON.stringify()`, "takes exactly one argument"},
+		{`JSON.imprint()`, "takes exactly one argument"},
+		{`JSON.stringify(1)`, "'stringify' is spelled 'imprint' in ritual"},
 		{`JSON.eat("")`, "JSON.eat is not supported"},
-		{`TOML.stringify([1])`, "TOML always holds an essence, not number[]"},
-		{`immortal x: words = TOML.parse("") salvage ""`, "TOML always holds an essence, not words"},
-		{`immortal x: words = CSV.parse("") salvage ""`, "CSV holds an array of essences, or rows such as words[][], not words"},
+		{`TOML.imprint([1])`, "TOML always holds an archetype, not number[]"},
+		{`immortal x: words = TOML.parse("") salvage ""`, "TOML always holds an archetype, not words"},
+		{`immortal x: words = CSV.parse("") salvage ""`, "CSV holds an array of archetypes, or rows such as words[][], not words"},
 		{`immortal x: words[] = CSV.parse("") salvage []`, "not words[]"},
-		{`essence P1 { k: number[] } CSV.stringify([evoke P1 { k: [] }])`, "'k' does not fit in a cell of CSV: it is number[]"},
-		{`immortal s = ","; CSV.stringify([["a"]], s)`, "the separator must be one of"},
-		{`CSV.stringify([["a"]], "ab")`, "the separator must be one of"},
+		{`archetype P1 { k: number[] } CSV.imprint([evoke P1 { k: [] }])`, "'k' does not fit in a cell of CSV: it is number[]"},
+		{`immortal s = ","; CSV.imprint([["a"]], s)`, "the separator must be one of"},
+		{`CSV.imprint([["a"]], "ab")`, "the separator must be one of"},
 		{`immortal x: words[][] = CSV.parse("")`, "CSV.parse() may falter with words: add salvage"},
 		{`TOML.eat("")`, "TOML.eat is not supported"},
-		{`essence CSV { x }`, "an essence cannot be named 'CSV'"},
+		{`archetype CSV { x }`, "an archetype cannot be named 'CSV'"},
 		{`ritual mute() {} tell(mute())`, "gives nothing back"},
 		{`mortal x = tell(1)`, "gives nothing back"},
 		{`Number(1)`, "expected words, got number"},
 		{`isNaN("a")`, "expected number, got words"},
 		{`"a".split()`, "expected 1, got 0"},
-		{`essence JSON { x }`, "an essence cannot be named 'JSON'"},
+		{`archetype JSON { x }`, "an archetype cannot be named 'JSON'"},
 		{`mortal x = v() salvage { console.log("a") }`, "a value is needed here"},
 		{`{ f() } salvage 2`, "'salvage' is not allowed here"},
 		{`ritual h(): number falters number { falter 1 } mortal x = (h() + v()) salvage (w) { doom w }`, "falter with different types"},
@@ -481,7 +482,7 @@ func TestEffectErrors(t *testing.T) {
 }
 
 func FuzzEffects(f *testing.F) {
-	f.Add("essence P { x, w: words[] } reveal ritual f(s: words): P falters words { immortal p: P = JSON.parse(s); p.w = JSON.stringify(p).split(\",\"); p.x = isNaN(Number(s)) ? 0 : 1; give JSON.parse(s) salvage p }")
+	f.Add("archetype P { x, w: words[] } reveal ritual f(s: words): P falters words { immortal p: P = JSON.parse(s); p.w = JSON.imprint(p).split(\",\"); p.x = isNaN(Number(s)) ? 0 : 1; give JSON.parse(s) salvage p }")
 	f.Add(hosts + "reveal ritual f(n): words falters Trouble { bury console.log(`${n}`); chant (n > 0) { n--; coven 2 (immortal s of [\"a\"]) found(s, n) } give clash { found(\"x\", 1); { slumber(n); give \"y\" } } salvage (w) { ask (n) falter w; give \"z\" } }")
 	f.Add(`@retry(3, 5) @timeout(9) reveal ritual f(): number falters words { slumber(1); give 1 } console.log(f() salvage 2)`)
 	f.Fuzz(func(t *testing.T, src string) {

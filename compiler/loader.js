@@ -1,7 +1,7 @@
 // Loader for modules produced by the ritual compiler. Works in browsers and
 // Node. The compiler copies it into every JS module it generates.
 //
-// Strings, arrays and essences are copied on the way in and out, based on the signatures
+// Strings, arrays and archetypes are copied on the way in and out, based on the signatures
 // the compiler stores in the "ritual" custom section.
 
 // "cores" is how many may work on a big matrix multiplication: by default as
@@ -41,9 +41,13 @@ export async function load(source, { host = {}, formats, log = console.log, minH
 
   const isRunes = (type) => Object.hasOwn(types.runes, type);
 
-  // "seen" holds the essences already copied in this call, by address. It keeps
-  // one essence one object, and ends cycles.
+  const kindOf = new WeakMap(); // which archetype of a spirit something is; see compiler/spirits.go
+
+  // "seen" holds the archetypes already copied in this call, by address. It keeps
+  // one archetype one object, and ends cycles.
   function lift(value, type, seen = new Map()) {
+    if (type.endsWith("?")) return value === 0 ? null : lift(value, type.slice(0, -1), seen);
+    if (types.spirits?.includes(type)) type = types.kinds[view().getUint32((value >>> 0) - 8, true) - 1];
     if (type === "boolean") return value !== 0;
     if (type === "string") {
       const ptr = value >>> 0;
@@ -73,15 +77,16 @@ export async function load(source, { host = {}, formats, log = console.log, minH
     if (isNumber(type) || type === "void") return value;
     if (isRunes(type)) return types.runes[type][value];
     const ptr = value >>> 0;
-    let essence = seen.get(ptr);
-    if (!essence) {
-      seen.set(ptr, essence = {});
+    let archetype = seen.get(ptr);
+    if (!archetype) {
+      seen.set(ptr, archetype = {});
+      if (types.kinds?.includes(type)) kindOf.set(archetype, type);
       const mem = view();
-      types.essences[type].forEach(([name, t], i) => {
-        essence[name] = isNumber(t) ? mem.getFloat64(ptr + i * 8, true) : lift(mem.getInt32(ptr + i * 8, true), t, seen);
+      types.archetypes[type].forEach(([name, t], i) => {
+        archetype[name] = isNumber(t) ? mem.getFloat64(ptr + i * 8, true) : lift(mem.getInt32(ptr + i * 8, true), t, seen);
       });
     }
-    return essence;
+    return archetype;
   }
 
   // Here "seen" holds the address of each object, for each type it was used as.
@@ -121,7 +126,7 @@ export async function load(source, { host = {}, formats, log = console.log, minH
     if (type === "number") return Number(value);
     if (isNumber(type)) return fit(Number(value), type);
     if (type === "void") return undefined;
-    if (!isRunes(type)) return lowerEssence(value, type, seen);
+    if (!isRunes(type)) return lowerArchetype(value, type, seen);
     const index = types.runes[type].indexOf(value);
     if (index < 0) throw new TypeError(`"${value}" is not one of the ${type} runes (${types.runes[type].join(", ")})`);
     return index;
@@ -137,10 +142,10 @@ export async function load(source, { host = {}, formats, log = console.log, minH
   function holdsArtifacts(type) {
     const reaches = (t, seen) => {
       while (isList(t)) t = elemType(t);
-      if (t === "artifact") return Object.hasOwn(types.essences, t);
-      if (seen.has(t) || !Object.hasOwn(types.essences, t)) return false;
+      if (t === "artifact") return Object.hasOwn(types.archetypes, t);
+      if (seen.has(t) || !Object.hasOwn(types.archetypes, t)) return false;
       seen.add(t);
-      return types.essences[t].some(([, u]) => reaches(u, seen));
+      return types.archetypes[t].some(([, u]) => reaches(u, seen));
     };
     if (!holding.has(type)) holding.set(type, reaches(type, new Set()));
     return holding.get(type);
@@ -158,7 +163,7 @@ export async function load(source, { host = {}, formats, log = console.log, minH
       if (!seen.has(type)) seen.set(type, new Set());
       if (seen.get(type).has(value)) return;
       seen.get(type).add(value);
-      for (const [name, t] of types.essences[type]) look(value[name], t);
+      for (const [name, t] of types.archetypes[type]) look(value[name], t);
     };
     values.forEach((v, i) => look(v, itsTypes[i]));
     await Promise.all(Array.from(found.keys(), async (file) => found.set(file, new Uint8Array(await file.arrayBuffer()))));
@@ -186,7 +191,7 @@ export async function load(source, { host = {}, formats, log = console.log, minH
       return file;
     }
     seen.set(value, value);
-    for (const [name, t] of types.essences[type]) value[name] = outside(value[name], t, seen);
+    for (const [name, t] of types.archetypes[type]) value[name] = outside(value[name], t, seen);
     return value;
   }
 
@@ -199,12 +204,12 @@ export async function load(source, { host = {}, formats, log = console.log, minH
     return { type: "", ...value };
   }
 
-  function lowerEssence(value, type, seen) {
-    if (value === null || typeof value !== "object") throw new TypeError(`expected ${type === "artifact" ? "an artifact" : `a ${type} essence`}, got ${value}`);
+  function lowerArchetype(value, type, seen) {
+    if (value === null || typeof value !== "object") throw new TypeError(`expected ${type === "artifact" ? "an artifact" : `a ${type} archetype`}, got ${value}`);
     if (!seen.has(type)) seen.set(type, new Map());
     const made = seen.get(type);
     if (made.has(value)) return made.get(value);
-    const fields = types.essences[type];
+    const fields = types.archetypes[type];
     const ptr = wasm.$alloc(fields.length * 8) >>> 0;
     made.set(value, ptr);
     if (type === "artifact") value = insideOf(value);
@@ -307,7 +312,7 @@ export async function load(source, { host = {}, formats, log = console.log, minH
       if (t === "float" || t === "half" || isPacked(t)) return true;
       if (seen.has(t)) return false;
       seen.add(t);
-      const parts = isList(t) ? [elemType(t)] : (Object.hasOwn(types.essences, t) ? types.essences[t] : []).map(([, u]) => u);
+      const parts = isList(t) ? [elemType(t)] : (Object.hasOwn(types.archetypes, t) ? types.archetypes[t] : []).map(([, u]) => u);
       return parts.some((u) => reaches(u, seen));
     };
     if (!special.has(type)) special.set(type, reaches(type, new Set()));
@@ -317,29 +322,31 @@ export async function load(source, { host = {}, formats, log = console.log, minH
     if (type === "float" || type === "half") return short(value, type);
     if (!isSpecial(type)) return value;
     if (isList(type)) return items(value, type).map((v) => plain(v, elemType(type), format, around));
-    if (around.includes(value)) throw new TypeError(`this essence contains itself, so it cannot become ${format}`);
-    return Object.fromEntries(types.essences[type].map(([name, t]) => [name, plain(value[name], t, format, [...around, value])]));
+    if (around.includes(value)) throw new TypeError(`this archetype contains itself, so it cannot become ${format}`);
+    return Object.fromEntries(types.archetypes[type].map(([name, t]) => [name, plain(value[name], t, format, [...around, value])]));
   }
 
   // text writes a lifted value the way `${value}` shows it. "outer" holds the
-  // essences around it.
+  // archetypes around it.
   function text(value, type, outer = []) {
+    if (value === null) return "void";
+    type = kindOf.get(value) ?? type.replace(/\?$/, "");
     if (isList(type)) {
       const list = items(value, type).map((v) => text(v, elemType(type), outer));
       return outer.length ? `[${list.join(", ")}]` : list.join(isGrid(type) ? "\n" : ",");
     }
     if (type === "float" || type === "half") return String(short(value, type));
     if (type === "string" && outer.length) return JSON.stringify(value);
-    if (!Object.hasOwn(types.essences, type)) return String(value);
+    if (!Object.hasOwn(types.archetypes, type)) return String(value);
     if (type === "artifact") return `${value.name} (${value.type || "unknown type"}, ${value.bytes.length} bytes)`;
     if (outer.includes(value)) return `${type} { ... }`; // it contains itself
     const inner = [...outer, value];
     if (type.startsWith("tome<")) {
-      const [keys, values] = types.essences[type];
+      const [keys, values] = types.archetypes[type];
       const entries = value.keys.map((k, i) => `${text(k, elemType(keys[1]), inner)}: ${text(value.values[i], elemType(values[1]), inner)}`);
       return entries.length ? `{ ${entries.join(", ")} }` : "{}";
     }
-    return `${type} { ${types.essences[type].map(([name, t]) => `${name}: ${text(value[name], t, inner)}`).join(", ")} }`;
+    return `${type} { ${types.archetypes[type].map(([name, t]) => `${name}: ${text(value[name], t, inner)}`).join(", ")} }`;
   }
 
   // fromJSON checks that a parsed value is a "type", and leaves out what does
@@ -369,15 +376,15 @@ export async function load(source, { host = {}, formats, log = console.log, minH
       if (types.runes[type].includes(value)) return value;
       throw new Error(`${where}expected one of the ${type} runes (${types.runes[type].join(", ")})`);
     }
-    if (isObject && Object.hasOwn(types.essences, type)) {
-      const essence = {};
-      for (const [name, t] of types.essences[type]) {
+    if (isObject && Object.hasOwn(types.archetypes, type)) {
+      const archetype = {};
+      for (const [name, t] of types.archetypes[type]) {
         if (!Object.hasOwn(value, name)) throw new Error(`${where}'${name}' is missing`);
-        essence[name] = fromJSON(value[name], t, path ? `${path}.${name}` : name, depth + 1);
+        archetype[name] = fromJSON(value[name], t, path ? `${path}.${name}` : name, depth + 1);
       }
-      return essence;
+      return archetype;
     }
-    const kind = value === null ? "null" : isObject ? "an essence" : Array.isArray(value) ? "an array"
+    const kind = value === null ? "null" : isObject ? "an archetype" : Array.isArray(value) ? "an array"
       : { number: "a number", string: "words", boolean: "a thuth" }[typeof value];
     const want = type.replace("string", "words").replace("boolean", "thuth");
     throw new Error(`${where}expected ${want}, got ${kind}`);
@@ -397,7 +404,7 @@ export async function load(source, { host = {}, formats, log = console.log, minH
     try {
       return JSON.stringify(plain(value, type, "JSON"));
     } catch (err) {
-      if (err instanceof TypeError) throw new TypeError("this essence contains itself, so it cannot become JSON");
+      if (err instanceof TypeError) throw new TypeError("this archetype contains itself, so it cannot become JSON");
       throw err;
     }
   }
@@ -449,10 +456,11 @@ export async function load(source, { host = {}, formats, log = console.log, minH
   // layout describes what a pointer of the given type refers to; it is null
   // for types that are not pointers.
   function layout(type) {
+    type = type.replace(/\?$/, "");
     if (layouts.has(type)) return layouts.get(type);
     const isArray = isList(type);
-    const fields = Object.hasOwn(types.essences, type) ? types.essences[type] : null;
-    const result = isArray || fields || type === "string" || type === "$frame" ? { type } : null;
+    const fields = Object.hasOwn(types.archetypes, type) ? types.archetypes[type] : null;
+    const result = types.spirits?.includes(type) ? { kinds: types.kinds.map((_, i) => () => layout(types.kinds[i])) } : isArray || fields || type === "string" || type === "$frame" ? { type } : null;
     layouts.set(type, result); // before looking at the parts, which may refer to it
     if (isArray) {
       result.elem = isPacked(type) ? null : layout(elemType(type));
@@ -462,6 +470,7 @@ export async function load(source, { host = {}, formats, log = console.log, minH
     }
     if (fields) {
       result.size = Math.max(fields.length, 1) * 2;
+      result.before = types.kinds?.includes(type) ? 2 : 0; // for its tag
       result.refs = fields.map(([, t], i) => [i * 2, layout(t)]).filter(([, l]) => l);
     }
     return result;
@@ -499,6 +508,7 @@ export async function load(source, { host = {}, formats, log = console.log, minH
       if (ptr < heapStart) return ptr; // null or a literal
       const at = (ptr - heapStart) / 4;
       if (moved[at >> 1]) return old[at];
+      if (l.kinds) l = l.kinds[old[at - 2] - 1]();
       let to;
       if (l.elem !== undefined) {
         const length = old[at];
@@ -513,7 +523,7 @@ export async function load(source, { host = {}, formats, log = console.log, minH
         to = copy(at, old[at + STATUS / 4] === 0 ? frames[old[at] | 0].size : 8);
         todo.push(to, l);
       } else if (l.refs) {
-        to = copy(at, l.size);
+        to = copy(at - l.before, l.size + l.before) + l.before;
         if (l.refs.length) todo.push(to, l);
       } else {
         to = copy(at, 1 + ((old[at] + 1) >> 1));
@@ -730,7 +740,7 @@ export async function load(source, { host = {}, formats, log = console.log, minH
       throw err;
     },
     fail: (index, length) => {
-      if (length === -2) throw new Error("this essence was used before it was made");
+      if (length === -2) throw new Error("this archetype was used before it was made");
       throw new RangeError(length < 0 ? "cannot pop: the array is empty" : `index ${index} is beyond the end (length ${length})`);
     },
   };

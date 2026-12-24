@@ -1,0 +1,105 @@
+// What the names of a program of several files stand for, like compiler/files.go.
+
+summon { Pos, Problem, Token } from "./lexer.rit";
+summon { Archetype, Link, Param, Program, Summons } from "./tree.rit";
+summon { artifact } from "./types.rit";
+
+reveal ritual bad(pos: Pos, text: words): Problem { give evoke Problem { pos, text }; }
+
+// A top-level name: the file that has it, and its name there.
+ritual find(prog: Program, name: words, pos: Pos): Link {
+  ask (pos.file < prog.files.length) {
+    immortal links = prog.files[pos.file].links;
+    ask (links.has(name)) give links[name];
+  }
+  give evoke Link { file: pos.file < prog.files.length ? pos.file : 0, name };
+}
+
+// Identifies a top-level name of a file among those of all files.
+reveal ritual key(prog: Program, name: words, pos: Pos): words {
+  immortal l = find(prog, name, pos);
+  give l.file === 0 ? l.name : `${l.name}\0${l.file}`;
+}
+
+// The archetype or runes that a name stands for, or "".
+reveal ritual typeNamed(prog: Program, name: words, pos: Pos): words {
+  immortal l = find(prog, name, pos);
+  ask (l.file >= prog.files.length) give "";
+  immortal t = prog.files[l.file].types.get(l.name, "");
+  ask (t !== "" || l.name !== artifact) give t;
+  give prog.archetypes.some(r => r.name === artifact) ? artifact : "";
+}
+
+// Files are an archetype that a program has if it uses it.
+reveal ritual useArtifact(prog: Program) {
+  immortal pos = evoke Pos { line: 0, col: 0, file: 0 };
+  ask (prog.files.length > 0 && typeNamed(prog, artifact, pos) === "") {
+    prog.archetypes.push(evoke Archetype { name: artifact, pos, fields: [
+      evoke Param { name: "name", t: "words", pos }, evoke Param { name: "type", t: "words", pos }, evoke Param { name: "bytes", t: "byte[]", pos },
+    ] });
+  }
+}
+
+// Notes a top-level name, so that other files can summon it.
+reveal ritual noteName(prog: Program, name: Token, revealed: thuth) falters Problem {
+  ask (name.pos.file >= prog.files.length) give; // a ready-made enchantment
+  immortal f = prog.files[name.pos.file];
+  ask (f.links.has(name.text)) falter bad(name.pos, `'${name.text}' is already summoned from another file`);
+  f.declared[name.text] = revealed;
+}
+
+reveal ritual link(prog: Program, file, s: Summons) falters Problem {
+  immortal f = prog.files[file];
+  immortal other = prog.files[s.file];
+  chant (immortal n of s.names) {
+    immortal name = n.name.text;
+    ask (!other.declared.has(name)) falter bad(n.name.pos, `${other.path} has no '${name}'`);
+    ask (!other.declared[name]) falter bad(n.name.pos, `${other.path} does not reveal '${name}'; write 'reveal' in front of it there`);
+    ask (f.links.has(n.here.text)) falter bad(n.here.pos, `'${n.here.text}' is already summoned`);
+    f.links[n.here.text] = evoke Link { file: s.file, name };
+  }
+}
+
+// ---- Paths ----
+
+// The folder of a file.
+ritual folder(path: words): words {
+  mortal i = path.length - 1;
+  chant (i >= 0 && path[i] !== "/") i--;
+  give i < 0 ? "." : i === 0 ? "/" : path.substring(0, i);
+}
+
+// Takes out . and .. where that is possible.
+ritual clean(path: words): words {
+  immortal out: words[] = [];
+  immortal rooted = path.startsWith("/");
+  chant (immortal part of path.split("/")) {
+    ask (part === "" || part === ".") continue;
+    ask (part === ".." && out.length > 0 && out[out.length - 1] !== "..") out.pop();
+    else ask (part !== ".." || !rooted) out.push(part);
+  }
+  give rooted ? "/" + out.join("/") : out.length === 0 ? "." : out.join("/");
+}
+
+// Resolves a path, which is relative to the file that has it.
+reveal ritual beside(prog: Program, file, from: Token): words falters Problem {
+  immortal name = from.value;
+  ask (prog.files[0].path === "") falter bad(from.pos, "only a program in a file can summon from others");
+  ask (name.endsWith(".js") || name.endsWith(".mjs")) falter bad(from.pos, `from JavaScript, summon one ritual at a time: summon ritual name() from "${name}"`);
+  ask (!name.endsWith(".rit") || !name.startsWith("./") && !name.startsWith("../")) falter bad(from.pos, 'the path has to look like "./file.rit" or "../folder/file.rit"');
+  give clean(folder(prog.files[file].path) + "/" + name);
+}
+
+// Makes the path of a JavaScript module relative to the main file, next to which the
+// generated module usually is.
+reveal ritual modulePath(prog: Program, from: words, pos: Pos): words {
+  ask (pos.file === 0 || !from.startsWith("./") && !from.startsWith("../")) give from;
+  immortal here = clean(folder(prog.files[0].path)).split("/").filter(p => p !== ".");
+  immortal there = clean(folder(prog.files[pos.file].path)).split("/").filter(p => p !== ".");
+  mortal same = 0;
+  chant (same < here.length && same < there.length && here[same] === there[same]) same++;
+  ask (here.slice(same, here.length).includes("..")) give from;
+  immortal way = range(here.length - same).map(_ => "../").join("") + there.slice(same, here.length).join("/");
+  immortal out = clean("./" + way + "/" + from);
+  give out.startsWith("../") ? out : "./" + out;
+}

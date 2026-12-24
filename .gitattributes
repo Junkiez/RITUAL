@@ -3,3 +3,6 @@
 *.safetensors binary
 *.wasm binary
 editors/tree-sitter-ritual/src/** linguist-generated
+
+# GitHub does not know Ritual yet: color it like TypeScript, but do not count it as that
+*.rit linguist-language=TypeScript -linguist-detectable

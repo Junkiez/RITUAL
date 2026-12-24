@@ -39,7 +39,7 @@ ritual phaseAt(hour): Phase {
   give hour < 18 ? Phase.Day : Phase.Dusk;
 }
 
-essence Ball { x, y, vx, vy, radius, hue }
+archetype Ball { x, y, vx, vy, radius, hue }
 
 // ---- Printed when the module starts ----
 

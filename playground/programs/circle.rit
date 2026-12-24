@@ -1,0 +1,28 @@
+// A small neural network learns which points are inside of a circle, and draws what it thinks.
+archetype Net { a: matrix, b: vector, c: matrix, d: vector }
+
+ritual guess(net: Net, x: matrix): matrix {
+  give sigmoid(tanh(x @ net.a + net.b) @ net.c + net.d);
+}
+ritual loss(net: Net, x: matrix, want: matrix): number { give mean((guess(net, x) - want) ** 2); }
+
+immortal points = uniform(1, 400, 2) * 2 - 1;
+immortal inside = matrix[400, 1].map((_, i) => points[i, 0] ** 2 + points[i, 1] ** 2 < 0.5 ? 1 : 0);
+
+ritual draw(net: Net) {
+  chant (immortal row := range(-9, 10)) {
+    immortal line = matrix[41, 2].map((_, i, j) => j === 0 ? (i - 20) / 20 : row / 10);
+    immortal out = guess(net, line);
+    tell(range(41).map(i => out[i, 0] > 0.5 ? "●" : "·").join(""));
+  }
+}
+
+immortal net = evoke Net { a: normal(2, 2, 16), b: vector[16], c: normal(3, 16, 1), d: vector[1] };
+immortal first = zeros(net);
+immortal second = zeros(net);
+chant (immortal step := range(1, 1001)) {
+  mortal error = 0;
+  immortal g = gradient(error = loss(net, points, inside));
+  adam(net, g, first, second, step, 0.02);
+  ask (step === 1 || step % 500 === 0) { tell(`step ${step}, error ${Math.round(error * 1000) / 1000}`); draw(net); }
+}

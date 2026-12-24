@@ -1,0 +1,193 @@
+// How results change with what they come from, for gradients; see compiler/gradients.go.
+
+summon { count, dim, product, whole } from "./notation.rit";
+
+// ---- Numbers ----
+
+// For Math functions and operators: kernels (x, y, result) that push the change with x, and
+// with y if there is one. "needs" has the Math functions that they call.
+reveal archetype Derivative { x: words, y: words, needs: words[] }
+ritual by(x: words, y: words, needs: words[]): Derivative { give evoke Derivative { x, y, needs }; }
+
+reveal immortal derivatives: tome<words, Derivative> = {
+  "abs": by("f64.const 1 x f64.copysign", "", []),
+  "sqrt": by("f64.const 0.5 r f64.div", "", []),
+  "cbrt": by("f64.const 1 f64.const 3 r f64.mul r f64.mul f64.div", "", []),
+  "exp": by("r", "", []),
+  "log": by("f64.const 1 x f64.div", "", []),
+  "log2": by("f64.const 1.4426950408889634 x f64.div", "", []),
+  "log10": by("f64.const 0.4342944819032518 x f64.div", "", []),
+  "sin": by("x $Math.cos", "", ["cos"]),
+  "cos": by("x $Math.sin f64.neg", "", ["sin"]),
+  "tan": by("f64.const 1 r r f64.mul f64.add", "", []),
+  "atan": by("f64.const 1 f64.const 1 x x f64.mul f64.add f64.div", "", []),
+  "hypot": by("x r f64.div", "y r f64.div", []),
+  "pow": by("y f64.const 0 f64.eq if:f64 f64.const 0 else y x y f64.const 1 f64.sub $Math.pow f64.mul end", "r x $Math.log f64.mul", ["log", "pow"]),
+
+  // Operators.
+  "neg": by("f64.const -1", "", []),
+  "+": by("f64.const 1", "f64.const 1", []),
+  "-": by("f64.const 1", "f64.const -1", []),
+  "*": by("y", "x", []),
+  "/": by("f64.const 1 y f64.div", "r y f64.div f64.neg", []),
+  "%": by("f64.const 1", "x y f64.div f64.trunc f64.neg", [])
+};
+
+// Math functions that do not change with their argument, except for jumps.
+reveal immortal flatMath: tome<words, thuth> = { "floor": yes, "ceil": yes, "trunc": yes, "round": yes, "sign": yes, "random": yes };
+
+// ---- Kernels ----
+
+// What a kernel records, and how its gradient goes back to its inputs.
+reveal archetype Rule {
+  // Pushes a, b, the cell of a number among the operands, x, y and k. It may use the
+  // parameters of the kernel and its result, "out".
+  record: words,
+  // Has the locals r (the record), o, a, b, c (the cell), x, y, k, and g: the gradient of
+  // the result. For a kernel that gives a number, that is an f64.
+  back: words,
+  number: thuth, // the kernel gives a number
+  before: words
+}
+ritual rule(record: words, back: words): Rule { give evoke Rule { record, back, number: no, before: "" }; }
+ritual ofNumber(record: words, back: words): Rule { give evoke Rule { record, back, number: yes, before: "" }; }
+ritual prepared(before: words, record: words, back: words): Rule { give evoke Rule { record, back, number: no, before }; }
+
+// Passes on a gradient, if somebody wants it. rank is that of the receiver and from that of
+// the gradient. A fresh one may be kept.
+ritual gives(to: words, rank, from, gradient: words, fresh: thuth): words {
+  give ` ${to} $ad_on if ${to} ${gradient} #${fresh ? 1 : 0} $ad_give:${rank}:${from} end `;
+}
+ritual toCell(gradient: words): words { give ` c if c c f64.load ${gradient} f64.add f64.store end `; }
+ritual two(name: words, x: words, a, y: words, b, reuse: words): words { give ` ${x} ${y} ${reuse} $bin:${name}:${a}:${b} `; }
+
+immortal cell = "#0 i32.load 56";
+immortal one = "a #0 #0 f64.const 0 f64.const 0 #0"; // records only a
+immortal both = "a b #0 f64.const 0 f64.const 0 #0"; // two arrays
+immortal withX = "a #0 #0 x f64.const 0 #0";         // an array and a setting
+immortal touch = "a $ad_touch ";                     // it changes a
+immortal sum = " g .data g .len $r_sum ";            // of the gradient
+immortal minus = " f64.const -1 f64.mul ";           // for numbers
+
+// The rule for a kernel. Those without one do not depend on their inputs in a way that a
+// gradient could tell, such as comparisons.
+reveal ritual ruleOf(name: words): Rule? {
+  immortal part = name.split(":");
+  immortal kind = part[0];
+  immortal second = part.length > 1 ? part[1] : "";
+  immortal r = part[part.length - 1];
+  immortal rank = whole(r);
+  divine (kind) {
+    "bin" => give binRule(second, whole(part[2]), whole(part[3]));
+    "un" => {
+      ask (second === "neg") give rule(one, gives("a", rank, rank, `g #0 $un:neg:${r}`, yes));
+      ask (!changes.has(second)) give void;
+      give rule(one, gives("a", rank, rank, `g a o x $der:${second}:${r}`, yes));
+    }
+    "leaky" => give rule(withX, gives("a", rank, rank, `g a o x $der:leaky:${r}`, yes));
+    "clamp" => give rule(one, gives("a", rank, rank, `g a o x $der:clamp:${r}`, yes));
+    "pow" => give rule(`a #0 ${cell} y f64.const 0 #0`,
+      gives("a", rank, rank, `a x f64.const 1 f64.sub #0 $pow:${r} x #1 $bin:mul:${r}:0 g #1 $bin:mul:${r}:${r}`, yes) +
+      ` c if a #0 $un:log:${r} o #1 $bin:mul:${r}:${r} =a c c f64.load g .data a .data g .len $r_dot f64.add f64.store end `);
+    "softmax", "log_softmax" => give rule(one, gives("a", rank, rank, `g o $back_${kind}:${r}`, yes));
+    "sum" => give ofNumber(one, gives("a", rank, rank, `a g $filled:${r}`, yes));
+    "mean" => give ofNumber(one, gives("a", rank, rank, `a g a .len f64.convert_i32_u f64.div $filled:${r}`, yes));
+    "max", "min" => give ofNumber("a #0 #0 out f64.const 0 #0", // several winners share it
+      ` a x #0 $bin:eq:${r}:0 =b ` + gives("a", rank, rank, `b g b .data b .len $r_sum f64.div #1 $bin:mul:${r}:0`, yes));
+    "reduce" => {
+      immortal less = rank - 1;
+      immortal grown = `g a x $unreduce:${r}`;
+      ask (second === "mean") give rule(withX, gives("a", rank, rank, `${grown} o .len f64.convert_i32_u a .len f64.convert_i32_u f64.div #1 $bin:mul:${r}:0`, yes));
+      ask (second === "sum") give rule(withX, gives("a", rank, rank, grown, yes));
+      give rule(withX, ` a o a x $unreduce:${r} #2 $bin:eq:${r}:${r} =b` +
+        gives("a", rank, rank, `g b x $reduce:sum:${r} #0 $bin:div:${less}:${less} a x $unreduce:${r} b #1 $bin:mul:${r}:${r}`, yes));
+    }
+    "join" => give rule("a b #0 x f64.const 0 #0", gives("a", rank, rank, `g a x #0 $cut:${r}`, yes) + gives("b", rank, rank, `g b x #1 $cut:${r}`, yes));
+    "take" => give rule("a #0 #0 f64.const 0 f64.const 0 k", ` a $ad_on if a $ad_into:${r} .data =b g .data =c ${product("a", 1, rank, rank)} =r` +
+      count("i", "k .len", "b k .data i #3 << + f64.load i32.trunc_sat_f64_u r * #2 << + c r $add_to c r #2 << + =c") + " end");
+    "transpose" => give rule(one, gives("a", rank, rank, `g $transpose:${r}`, yes));
+    "permute" => { // k has the way back
+      immortal way = range(rank).map(i => ` k x${i} #${r} $axis #3 << + f64.const ${i} f64.store`).join("");
+      immortal back = range(rank).map(i => ` k f64.load ${8 * i}`).join("");
+      give prepared(`#${8 * rank} $alloc =k${way}`, "a #0 #0 f64.const 0 f64.const 0 k", gives("a", rank, rank, `g${back} $permute:${r}`, yes));
+    }
+    "where" => {
+      immortal mask = whole(second);
+      immortal a = whole(part[2]);
+      immortal most = Math.max(mask, a, rank);
+      give rule("a b #0 f64.const 0 f64.const 0 m", gives("a", a, most, `k g f64.const 0 $one $where:${mask}:${most}:1`, yes) +
+        gives("b", rank, most, `k f64.const 0 $one g $where:${mask}:1:${most}`, yes));
+    }
+    "one" => give rule(`#0 #0 ${cell} f64.const 0 f64.const 0 #0`, toCell(sum));
+    "dot" => give ofNumber(both, gives("a", 1, 1, "b g #0 $bin:mul:1:0", yes) + gives("b", 1, 1, "a g #0 $bin:mul:1:0", yes));
+    "matvec" => give rule(both, gives("a", 2, 2, "g b $outer", yes) + gives("b", 1, 1, "g a $vecmat", yes));
+    "vecmat" => give rule(both, gives("a", 1, 1, "b g $matvec", yes) + gives("b", 2, 2, "a g $outer", yes));
+    "matmul" => {
+      immortal a = whole(second);
+      immortal first = gives("a", a, a, `g b $transpose:${r} $matmul:${a}:${r}`, yes);
+      ask (a === rank) give rule(both, first + gives("b", a, a, `a $transpose:${a} g $matmul:${a}:${a}`, yes));
+      give rule(both, first + gives("b", 2, 2, `a $flat:${a} $transpose:2 g $flat:${a} $matmul:2:2`, yes));
+    }
+    "cross_entropy" => give ofNumber(both, gives("a", 2, 2, "g a b $back_entropy", yes));
+    else => { }
+  }
+  ask (second !== "2") give void; // the rest is about floats
+  divine (kind) {
+    "row" => give rule(withX, ` a $ad_on if a $ad_into:${r} .data x i32.trunc_sat_f64_u g .len * #2 << + g .data g .len $add_to end`);
+    "slice" => give rule("a #0 #0 from f64.const 0 #0", ` a $ad_on if a $ad_into:${r} .data x f64.const 0 f64.max ${dim("a", 0, rank)}` +
+      ` f64.convert_i32_u f64.min i32.trunc_sat_f64_u ${product("a", 1, rank, rank)} * #2 << + g .data g .len $add_to end`);
+    "copy" => give rule(one, gives("a", rank, rank, "g", no));
+    "reshape" => give rule(one, gives("a", whole(part[2]), whole(part[2]), `g a $like_shape:${part[2]}`, yes));
+    "convert" => give prepared("a $ad_on if $ad_lost end", "", "");
+    "gather" => give prepared("a $ad_any if $ad_lost end", "", "");
+    "fill", "slot", "pop", "elem_w", "at_w" => give prepared(touch, "", "");
+    else => give void;
+  }
+}
+reveal ritual hasRule(name: words): thuth { give ruleOf(name) !== void; }
+
+ritual binRule(name: words, ra, rb): Rule? {
+  ask (name !== "add" && name !== "sub" && name !== "mul" && name !== "div") give void; // a comparison
+  immortal most = Math.max(ra, rb);
+  immortal same = gives("a", ra === 0 ? most : ra, most, "g", no);
+  immortal negated = `g #0 $un:neg:${most}`;
+  ask (ra > 0 && rb > 0) divine (name) {
+    "add" => give rule(both, same + gives("b", rb, most, "g", no));
+    "sub" => give rule(both, same + gives("b", rb, most, negated, yes));
+    "mul" => give rule(both, gives("a", ra, most, two("mul", "g", most, "b", rb, "#0"), yes) + gives("b", rb, most, two("mul", "g", most, "a", ra, "#0"), yes));
+    else => give rule(both, gives("a", ra, most, two("div", "g", most, "b", rb, "#0"), yes) +
+      gives("b", rb, most, two("div", two("mul", "g", most, "o", most, "#0"), most, "b", rb, "#1") + ` #1 $un:neg:${most}`, yes));
+  }
+  immortal record = `a #0 ${cell} x f64.const 0 #0`;
+  divine (name) {
+    "add" => give rule(record, same + toCell(sum));
+    "mul" => give rule(record, gives("a", most, most, two("mul", "g", most, "x", 0, "#0"), yes) + toCell(" g .data a .data g .len $r_dot "));
+    "sub" => give rule(record, ra === 0 ? gives("a", most, most, negated, yes) + toCell(sum) : same + toCell(sum + minus));
+    else => {
+      ask (ra > 0) give rule(record, gives("a", most, most, two("div", "g", most, "x", 0, "#0"), yes) + toCell(" g .data o .data g .len $r_dot x f64.div" + minus));
+      give rule(record, gives("a", most, most, two("div", two("mul", "g", most, "o", most, "#0"), most, "a", most, "#1") + ` #1 $un:neg:${most}`, yes) +
+        " c if " + two("div", "g", most, "a", most, "#0") + " =a c c f64.load a .data a .len $r_sum f64.add f64.store end ");
+    }
+  }
+}
+
+// How the functions in tensors.rit change, times G. A is the argument and O the result; s
+// is a setting.
+reveal immortal changes: tome<words, words> = {
+  "abs": "G A zero f32x4.lt #-2147483648 i32x4.splat v128.and v128.xor A zero f32x4.ne v128.and",
+  "sqrt": "G f32.const 0.5 f32x4.splat f* O f/",
+  "exp": "G O f*",
+  "log": "G A f/",
+  "tanh": "G one O O f* f- f*",
+  "sigmoid": "G O f* one O f- f*",
+  "relu": "G A zero f32x4.gt v128.and",
+  "sin": "G A #2 $v_sin f*",
+  "cos": "G A #0 $v_sin f* f32x4.neg",
+  "erf": "G f32.const 1.1283791670955126 f32x4.splat f* A A f* f32x4.neg $v_exp f*",
+  "gelu": "G one A f32.const 0.70710678118654752 f32x4.splat f* $v_erf f+ f32.const 0.5 f32x4.splat f* A f32.const 0.3989422804014327 f32x4.splat f* A A f* f32.const -0.5 f32x4.splat f* $v_exp f* f+ f*",
+  "silu": "one one A f32x4.neg $v_exp f+ f/ =t G t O one t f- f* f+ f*",
+  "softplus": "G one one A f32x4.neg $v_exp f+ f/ f*",
+  "elu": "G G O one f+ f* A zero f32x4.gt v128.bitselect",
+  "leaky": "G G s f* A zero f32x4.gt v128.bitselect",
+  "clamp": "G A O f32x4.eq v128.and"
+};

@@ -1,0 +1,357 @@
+// Turns the text of a program into tokens, like compiler/lexer.go.
+
+summon { isLetter, isDigit } from "./unicode.rit";
+
+reveal runes Kind { End, Name, Keyword, Number, Words, Template, Mark }
+
+reveal archetype Pos { line, col, file }
+reveal archetype Problem { pos: Pos, text: words }
+
+// The value of words is in "value"; a template has parts instead.
+reveal archetype Token { kind: Kind, text: words, num, value: words, parts: Part[], pos: Pos, newLine: thuth }
+// Text, or the tokens of a ${...} hole.
+reveal archetype Part { hole: thuth, text: words, tokens: Token[] }
+
+// Words of JavaScript that Ritual spells differently. They stay reserved, so that
+// using one gives a helpful error.
+reveal immortal renamed: tome<words, words> = {
+  "function": "ritual", "const": "immortal", "return": "give", "true": "yes", "false": "no",
+  "string": "words", "boolean": "thuth", "let": "mortal", "var": "mortal", "declare": "summon",
+  "export": "reveal", "break": "banish", "while": "chant", "for": "chant", "enum": "runes",
+  "if": "ask", "new": "evoke", "class": "archetype", "essence": "archetype", "call": "evoke", "relic": "archetype", "throw": "doom", "catch": "salvage", "finally": "bury",
+};
+
+immortal keywords: tome<words, thuth> = {};
+chant (immortal old of renamed.keys()) keywords[old] = yes;
+keywords.drop("string"); // type names are ordinary names elsewhere
+keywords.drop("boolean");
+chant (immortal line of [
+  "mortal immortal ritual give ask else chant do of banish continue",
+  "yes no reveal summon evoke runes archetype spirit divine sigil sign",
+  "enchantment ward curse unleash doom",
+  "falter falters salvage bury distant coven clash",
+  "this null undefined switch case default try catch throw finally typeof",
+  "in instanceof import async await yield delete void with",
+  "super implements interface package private protected public static eval arguments",
+]) chant (immortal k of line.split(" ")) keywords[k] = yes;
+
+// By their first character, and longest first, so that a prefix never wins over the full mark.
+immortal marks: tome<number, words[]> = {};
+chant (immortal m of (">>>= === !== **= <<= >>= >>> => |> := <> == != <= >= && || ?? ++ -- += -= *= /= %= &= |= ^= << >> ** "
+  + "{ } ( ) [ ] ; , . < > + - * / % & | ^ ! ~ ? : = @ #").split(" ")) {
+  immortal first = m.charCodeAt(0);
+  ask (!marks.has(first)) marks[first] = [];
+  marks[first].push(m);
+}
+
+immortal NEW_LINE = 10;
+immortal RETURN = 13;
+immortal QUOTE = 34;
+immortal DOLLAR = 36;
+immortal APOSTROPHE = 39;
+immortal STAR = 42;
+immortal DOT = 46;
+immortal SLASH = 47;
+immortal ZERO = 48;
+immortal BACKSLASH = 92;
+immortal UNDERSCORE = 95;
+immortal TICK = 96;
+immortal OPEN = 123;
+immortal CLOSE = 125;
+
+archetype Lexer { src: words, file, at, line, lineStart }
+
+ritual stop(pos: Pos, text: words) falters Problem { falter evoke Problem { pos, text }; }
+
+ritual here(lx: Lexer): Pos {
+  mortal col = 1;
+  chant (mortal i = lx.lineStart; i < lx.at; i++) {
+    immortal c = lx.src.charCodeAt(i);
+    ask (c < 0xDC00 || c > 0xDFFF) col++; // a pair counts once
+  }
+  give evoke Pos { line: lx.line, col, file: lx.file };
+}
+
+// The code of a character, or 0 after the end.
+ritual peek(lx: Lexer, n): number { give lx.at + n < lx.src.length ? lx.src.charCodeAt(lx.at + n) : 0; }
+
+// The same for characters that are pairs.
+ritual whole(lx: Lexer): number {
+  immortal c = peek(lx, 0);
+  ask (c < 0xD800 || c > 0xDFFF) give c;
+  immortal low = peek(lx, 1);
+  give c < 0xDC00 && low >= 0xDC00 && low < 0xE000 ? (c - 0xD800) * 1024 + low - 0xDC00 + 0x10000 : 0xFFFD;
+}
+ritual width(c): number { give c > 0xFFFF ? 2 : 1; }
+
+ritual startsName(c): thuth { give c === UNDERSCORE || c === DOLLAR || isLetter(c); }
+ritual isNumeral(c): thuth { give c >= ZERO && c <= 57; }
+
+ritual newLine(lx: Lexer) {
+  lx.at++;
+  lx.line++;
+  lx.lineStart = lx.at;
+}
+
+// Skips blanks and comments, and tells whether there was a line break.
+ritual skipSpace(lx: Lexer): thuth falters Problem {
+  mortal crossed = no;
+  chant (lx.at < lx.src.length) {
+    immortal c = peek(lx, 0);
+    ask (c === NEW_LINE) {
+      crossed = yes;
+      newLine(lx);
+    } else ask (c === 32 || c === 9 || c === RETURN) lx.at++;
+    else ask (c === SLASH && peek(lx, 1) === SLASH) {
+      chant (lx.at < lx.src.length && peek(lx, 0) !== NEW_LINE) lx.at++;
+    } else ask (c === SLASH && peek(lx, 1) === STAR) {
+      immortal start = here(lx);
+      lx.at += 2;
+      chant (!(peek(lx, 0) === STAR && peek(lx, 1) === SLASH)) {
+        ask (lx.at >= lx.src.length) stop(start, "this comment never ends: missing */");
+        ask (peek(lx, 0) === NEW_LINE) {
+          crossed = yes;
+          newLine(lx);
+        } else lx.at++;
+      }
+      lx.at += 2;
+    } else give crossed;
+  }
+  give crossed;
+}
+
+ritual next(lx: Lexer): Token falters Problem {
+  immortal after = skipSpace(lx);
+  immortal t = evoke Token { kind: Kind.End, text: "", num: 0, value: "", parts: [], pos: here(lx), newLine: after };
+  ask (lx.at >= lx.src.length) give t;
+  immortal c = whole(lx);
+  immortal start = lx.at;
+  ask (startsName(c)) {
+    mortal r = c;
+    chant (lx.at < lx.src.length && (startsName(r) || isDigit(r))) {
+      lx.at += width(r);
+      r = whole(lx);
+    }
+    t.text = lx.src.substring(start, lx.at);
+    t.kind = keywords.has(t.text) ? Kind.Keyword : Kind.Name;
+    // The parser rejects "call" and "relic", because there is @relic, and fields may have these names.
+    ask (t.kind === Kind.Keyword && renamed.has(t.text) && t.text !== "call" && t.text !== "relic") {
+      stop(t.pos, `'${t.text}' is spelled '${renamed[t.text]}' in ritual`);
+    }
+  } else ask (isNumeral(c) || c === DOT && isNumeral(peek(lx, 1))) {
+    t.kind = Kind.Number;
+    t.num = numeral(lx);
+  } else ask (c === QUOTE || c === APOSTROPHE) {
+    t.kind = Kind.Words;
+    lx.at++;
+    immortal out: number[] = [];
+    chant (peek(lx, 0) !== c) {
+      ask (lx.at >= lx.src.length || peek(lx, 0) === NEW_LINE) stop(t.pos, "these words never end: missing closing quote");
+      character(lx, out);
+    }
+    lx.at++;
+    t.value = String.fromCharCode(out);
+  } else ask (c === TICK) {
+    t.kind = Kind.Template;
+    template(lx, t);
+  } else {
+    immortal found = marks.get(c, []);
+    chant (immortal m of found) {
+      ask (starts(lx, m)) {
+        t.kind = Kind.Mark;
+        t.text = m;
+        lx.at += m.length;
+        give t;
+      }
+    }
+    ask (c < 32 || c >= 127 && c <= 160 || c >= 0x2000 && c < 0x2070 || c === 0xFEFF) stop(t.pos, "unexpected character U+" + hex4(c));
+    stop(t.pos, `unexpected character '${lx.src.substring(start, start + width(c))}'`);
+  }
+  give t;
+}
+
+ritual starts(lx: Lexer, m: words): thuth {
+  chant (mortal i = 1; i < m.length; i++) ask (peek(lx, i) !== m.charCodeAt(i)) give no;
+  give yes;
+}
+
+ritual hex4(c): words {
+  mortal out = "";
+  mortal rest = c;
+  chant (rest > 0 || out.length < 4) {
+    out = "0123456789ABCDEF"[rest % 16] + out;
+    rest = Math.floor(rest / 16);
+  }
+  give out;
+}
+
+ritual digits(lx: Lexer) { chant (isNumeral(peek(lx, 0)) || peek(lx, 0) === UNDERSCORE) lx.at++; }
+
+// What a digit is worth, or 99.
+ritual worth(c): number {
+  ask (isNumeral(c)) give c - ZERO;
+  immortal small = c | 32;
+  give small >= 97 && small <= 122 && c < 128 ? small - 87 : 99;
+}
+
+ritual numeral(lx: Lexer): number falters Problem {
+  immortal pos = here(lx);
+  immortal start = lx.at;
+  immortal letter = peek(lx, 1) | 32;
+  immortal base = peek(lx, 0) !== ZERO ? 0 : letter === 120 ? 16 : letter === 111 ? 8 : letter === 98 ? 2 : 0;
+  mortal value = 0;
+  mortal good = yes;
+  ask (base > 0) {
+    lx.at += 2;
+    mortal size = 0; // digits, without zeros in front
+    mortal any = no;
+    mortal first = 0;
+    chant (peek(lx, 0) === UNDERSCORE || worth(peek(lx, 0)) < 99) {
+      immortal c = peek(lx, 0);
+      lx.at++;
+      ask (c === UNDERSCORE) continue;
+      any = yes;
+      immortal d = worth(c);
+      ask (d >= base) good = no;
+      ask (size === 0) first = d;
+      ask (size > 0 || d > 0) size++;
+    }
+    // It has to fit into 64 bits.
+    ask (!any || base === 16 && size > 16 || base === 2 && size > 64 || base === 8 && (size > 22 || size === 22 && first > 1)) good = no;
+    ask (good) value = Number(plain(lx, start));
+  } else {
+    digits(lx);
+    ask (peek(lx, 0) === DOT) { lx.at++; digits(lx); }
+    ask ((peek(lx, 0) | 32) === 101) {
+      lx.at++;
+      ask (peek(lx, 0) === 43 || peek(lx, 0) === 45) lx.at++;
+      digits(lx);
+    }
+    value = Number(plain(lx, start));
+    good = !isNaN(value);
+  }
+  ask (!good || startsName(whole(lx))) stop(pos, "malformed number");
+  give value;
+}
+
+// The text from start on without underscores.
+ritual plain(lx: Lexer, start): words {
+  immortal text = lx.src.substring(start, lx.at);
+  give text.includes("_") ? text.split("_").join("") : text;
+}
+
+ritual add(out: number[], c) {
+  ask (c > 0xFFFF) {
+    out.push(0xD800 + (c - 0x10000 >> 10));
+    out.push(0xDC00 + (c - 0x10000 & 1023));
+  } else out.push(c >= 0xD800 && c <= 0xDFFF ? 0xFFFD : c);
+}
+
+ritual hexDigits(lx: Lexer, n, pos: Pos): number falters Problem {
+  mortal value = 0;
+  chant (immortal i := range(n)) {
+    immortal d = worth(peek(lx, i));
+    ask (d > 15) stop(pos, "bad escape sequence");
+    value = value * 16 + d;
+  }
+  lx.at += n;
+  give value;
+}
+
+// Takes one character of words or a template, which may be escaped.
+ritual character(lx: Lexer, out: number[]) falters Problem {
+  ask (peek(lx, 0) !== BACKSLASH) {
+    immortal c = whole(lx);
+    ask (c === NEW_LINE) newLine(lx);
+    else lx.at += width(c);
+    add(out, c);
+    give;
+  }
+  immortal pos = here(lx);
+  lx.at++;
+  immortal c = peek(lx, 0);
+  ask (lx.at >= lx.src.length) stop(pos, "bad escape sequence");
+  ask (c === 120) { // x
+    lx.at++;
+    out.push(hexDigits(lx, 2, pos));
+  } else ask (c === 117) { // u
+    lx.at++;
+    ask (peek(lx, 0) !== OPEN) {
+      out.push(hexDigits(lx, 4, pos));
+      give;
+    }
+    lx.at++;
+    mortal n = 0;
+    chant (lx.at + n < lx.src.length && peek(lx, n) !== CLOSE) n++;
+    ask (n === 0 || lx.at + n >= lx.src.length) stop(pos, "bad escape sequence");
+    immortal value = hexDigits(lx, n, pos);
+    ask (value > 0x10FFFF) stop(pos, "bad escape sequence");
+    lx.at++;
+    add(out, value);
+  } else ask (c === NEW_LINE) newLine(lx); // the line goes on
+  else ask (c === RETURN) {
+    lx.at++;
+    ask (peek(lx, 0) === NEW_LINE) newLine(lx);
+  } else {
+    immortal known = "ntr0bvf".indexOf(String.fromCharCode(c));
+    ask (known >= 0) {
+      lx.at++;
+      out.push("\n\t\r\0\b\v\f".charCodeAt(known));
+      give;
+    }
+    immortal r = whole(lx);
+    lx.at += width(r);
+    add(out, r);
+  }
+}
+
+ritual template(lx: Lexer, t: Token) falters Problem {
+  lx.at++;
+  mortal out: number[] = [];
+  chant {
+    immortal c = peek(lx, 0);
+    ask (lx.at >= lx.src.length) stop(t.pos, "these words never end: missing closing `");
+    ask (c === TICK) {
+      lx.at++;
+      t.parts.push(evoke Part { hole: no, text: String.fromCharCode(out), tokens: [] });
+      give;
+    }
+    ask (c === RETURN && peek(lx, 1) === NEW_LINE) lx.at++; // as JavaScript does it
+    else ask (c === DOLLAR && peek(lx, 1) === OPEN) {
+      t.parts.push(evoke Part { hole: no, text: String.fromCharCode(out), tokens: [] });
+      out = [];
+      lx.at += 2;
+      t.parts.push(evoke Part { hole: yes, text: "", tokens: hole(lx, t.pos) });
+    } else character(lx, out);
+  }
+}
+
+ritual hole(lx: Lexer, start: Pos): Token[] falters Problem {
+  immortal tokens: Token[] = [];
+  mortal depth = 0;
+  chant {
+    immortal t = next(lx);
+    ask (t.kind === Kind.End) stop(start, "these words never end: missing closing `");
+    ask (t.kind === Kind.Mark && t.text === "{") depth++;
+    ask (t.kind === Kind.Mark && t.text === "}") {
+      ask (depth === 0) {
+        t.kind = Kind.End;
+        tokens.push(t);
+        give tokens;
+      }
+      depth--;
+    }
+    tokens.push(t);
+  }
+}
+
+reveal ritual tokenize(src: words, file): Token[] falters Problem {
+  immortal text = src.length > 0 && src.charCodeAt(0) === 0xFEFF ? src.substring(1) : src;
+  immortal lx = evoke Lexer { src: text, file, at: 0, line: 1, lineStart: 0 };
+  immortal tokens: Token[] = [];
+  chant {
+    immortal t = next(lx);
+    tokens.push(t);
+    ask (t.kind === Kind.End) give tokens;
+  }
+}

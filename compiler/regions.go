@@ -80,7 +80,7 @@ func allocates(parts ...any) bool {
 			switch n := n.(type) {
 			case *Call:
 				found = found || n.Flow == nil && (n.Fn != nil || len(n.Builtin) < 5 || n.Builtin[:5] != "Math.")
-			case *Pass, *ArrayLit, *EssenceLit, *TemplateLit, *Coven:
+			case *Pass, *ArrayLit, *ArchetypeLit, *TemplateLit, *Coven:
 				found = true
 			case *Index:
 				found = found || n.Make != "" || n.X.typ() == String

@@ -21,7 +21,7 @@ import (
 //   - For a number there is a cell: the address of its gradient, an f64, or 0 if it
 //     does not depend on the first argument. A number has no address of its own, so
 //     each variable has a second local for that. Whoever computes a number leaves its
-//     cell at adCell. The table has the cells of numbers in essences.
+//     cell at adCell. The table has the cells of numbers in archetypes.
 //
 // What cannot be followed, such as changing a matrix in place that a record refers
 // to, is a doom. It must never lead to a wrong gradient.
@@ -72,8 +72,11 @@ func learns(t Type, fields map[Type][]Param) bool {
 
 func fieldsOf(p *Program) map[Type][]Param {
 	out := map[Type][]Param{}
-	for _, r := range p.Essences {
+	for _, r := range p.Archetypes {
 		out[Type(r.Name)] = r.Fields
+	}
+	for _, s := range p.Spirits {
+		out[Type(s.Name)] = []Param{{Type: nothing}} // so that it is not taken for something plain
 	}
 	return out
 }
@@ -178,7 +181,7 @@ func (c *checker) checkGradients() {
 				reject("it has too many parameters")
 			}
 			if f.Declared {
-				if f.Result.num() == Number || f.Result.isNumbers() || c.essences[string(f.Result)] != nil || f.Result.isArray() {
+				if f.Result.num() == Number || f.Result.isNumbers() || c.archetypes[string(f.Result)] != nil || f.Result.isArray() {
 					reject("it is not written in Ritual")
 				}
 				return
@@ -1010,7 +1013,7 @@ func (g *generator) gradientKernels(part []string, rank int) (kernel, bool) {
 			#8 $alloc =o #` + g.adKind("back_lin") + ` o cx cy #0 cx if:f64 ` + d.x + ` else f64.const 0 end cy if:f64 ` + d.y + ` else f64.const 0 end #0 $ad_push ` + node + ` o i32.store`}, true
 	case "ad_elem": // ad_elem:rank (array, address of an element)
 		return kernel{"a:i p:i", "", "o:i", `a $ad_on if #8 $alloc =o #` + g.adKind("back_elem:"+r) + ` o a #0 #0 f64.const 0 f64.const 0 p a .data - $ad_push end ` + node + ` o i32.store`}, true
-	case "ad_field": // (address of a number in an essence)
+	case "ad_field": // (address of a number in an archetype)
 		return kernel{"p:i", "", "", node + ` p $ad_val i32.store`}, true
 	case "ad_store": // the same, after storing one there
 		return kernel{"p:i", "", "c:i", node + ` i32.load =c c p $ad_val | if p c $ad_put end`}, true
@@ -1237,7 +1240,11 @@ func (g *generator) learningKernel(name string, t Type) kernel {
 		}
 	}
 	if makes {
-		return kernel{params, "i", "c:i", "#" + strconv.Itoa(8*len(g.fields[t])) + " $alloc =c" + body + " c"}
+		made := "#" + strconv.Itoa(8*len(g.fields[t])) + " $alloc =c"
+		if tag := g.tags[t]; tag != 0 { // see spirits.go
+			made = "#" + strconv.Itoa(8*len(g.fields[t])+8) + " $alloc =c c #" + strconv.Itoa(tag) + " i32.store c #8 + =c"
+		}
+		return kernel{params, "i", "c:i", made + body + " c"}
 	}
 	return kernel{params, "", "", body}
 }

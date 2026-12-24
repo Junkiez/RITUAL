@@ -4,8 +4,8 @@
 immortal size = 64; // numbers for each token
 immortal heads = 4;
 
-essence Block { query: matrix, key: matrix, value: matrix, out: matrix, gate: matrix, up: matrix, down: matrix }
-reveal essence Net { table: matrix, blocks: Block[] }
+archetype Block { query: matrix, key: matrix, value: matrix, out: matrix, gate: matrix, up: matrix, down: matrix }
+reveal archetype Net { table: matrix, blocks: Block[] }
 
 ritual weights(seed, from, to): matrix { give normal(seed, from, to) / Math.sqrt(from); }
 ritual block(seed): Block {

@@ -15,9 +15,9 @@ immortal shapes = [
 ];
 immortal side = 12;
 
-essence Layer { weight: matrix, bias: vector }
-essence Net { hidden: Layer, last: Layer }
-essence Batch { x: matrix, labels: number[] }
+archetype Layer { weight: matrix, bias: vector }
+archetype Net { hidden: Layer, last: Layer }
+archetype Batch { x: matrix, labels: number[] }
 
 ritual layer(seed, from, to): Layer {
   give evoke Layer { weight: normal(seed, from, to) / Math.sqrt(from), bias: float[to] };

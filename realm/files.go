@@ -386,7 +386,7 @@ func FileRituals(f Files) map[string]any {
 			if b, isBytes := data.([]byte); isBytes {
 				text, ok = string(b), true
 			}
-			if _, isEssence := data.(map[string]any); isEssence {
+			if _, isArchetype := data.(map[string]any); isArchetype {
 				var a host.Artifact
 				ok = host.Convert(data, &a) == nil
 				text = string(a.Bytes)

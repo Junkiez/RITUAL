@@ -29,8 +29,8 @@ func writeFiles(t *testing.T, files map[string]string) string {
 	return dir
 }
 
-const library = `essence Layer { w: vector }
-reveal essence Net { layers: Layer[], kind: Kind }
+const library = `archetype Layer { w: vector }
+reveal archetype Net { layers: Layer[], kind: Kind }
 reveal runes Kind { Small, Large }
 immortal secret = 5;
 reveal mortal count = 1;
@@ -42,16 +42,33 @@ summon ritual twice(s: words): words;
 reveal ritual far(s: words): words { give twice(s) + secret; }
 tell("library first");`
 
+// A file knows the archetypes of a spirit that it summons by their names.
+func TestImportedSpirit(t *testing.T) {
+	dir := writeFiles(t, map[string]string{
+		"tree.rit": `reveal archetype Leaf { v } reveal archetype Pair { l: Tree, r: Tree } reveal spirit Tree { Leaf, Pair } reveal ritual leaf(v): Tree { give evoke Leaf { v }; } reveal ritual pair(l: Tree, r: Tree): Tree { give evoke Pair { l, r }; }`,
+		"main.rit": `summon { Tree, leaf, pair } from "./tree.rit"; archetype Leaf { other: words }
+ritual sum(t: Tree): number { divine (t) { Leaf l => give l.v; Pair p => give sum(p.l) + sum(p.r); } }
+tell(sum(pair(leaf(1), pair(leaf(2), leaf(3)))), leaf(1) is Pair, evoke Leaf { other: "x" }.other);`,
+	})
+	wasm, _, err := CompileFile(filepath.Join(dir, "main.rit"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(runInGo(wasm)); got != "6 false x" {
+		t.Error(got)
+	}
+}
+
 func TestImports(t *testing.T) {
 	dir := writeFiles(t, map[string]string{
 		"lib/net.rit":  library,
 		"lib/more.rit": `summon { Net, net as make, Kind } from "./net.rit"; reveal ritual big(): Net { give make(Kind.Large); }`,
 		"main.rit": `summon { big } from "./lib/more.rit";
-essence Layer { other: words }
+archetype Layer { other: words }
 immortal secret = "mine";
 ritual helper(): words { give secret; }
 immortal n = big();
-tell(n.kind === Kind.Large, JSON.stringify(n), helper(), evoke Layer { other: "x" });
+tell(n.kind === Kind.Large, JSON.imprint(n), helper(), evoke Layer { other: "x" });
 @loud @positive ritual f(x): number { give x + count; }
 tell(f(3)); count = 10; tell(f(1), far("a"), twice("b"));
 curse (count > 10) { tell("cursed"); } count++;
@@ -130,17 +147,17 @@ func TestImportErrors(t *testing.T) {
 		{`summon { a } from "./a.rit";`, "b.rit:1:19: a.rit and this file need each other"},
 		{`summon { net } from "./lib/net.rit"; ritual net() {}`, "'net' is already summoned from another file"},
 		{`summon { count } from "./lib/net.rit"; mortal count = 1;`, "'count' is already summoned from another file"},
-		{`essence Net { a: number } summon { Net } from "./lib/net.rit";`, "'Net' is already summoned from another file"},
+		{`archetype Net { a: number } summon { Net } from "./lib/net.rit";`, "'Net' is already summoned from another file"},
 		{`summon { net, net } from "./lib/net.rit";`, "'net' is already summoned"},
 		{`summon { net } from "./lib/net.rit"; tell(count);`, "'count' is not defined"},
 		{`summon { net } from "./lib/net.rit"; helper(1);`, "helper"},
 		{`summon { net } from "./lib/net.rit"; ritual f(x: Net) {}`, "expected a type"},
-		{`summon { net } from "./lib/net.rit"; tell(evoke Layer { w: [1] });`, "no essence is named 'Layer'"},
+		{`summon { net } from "./lib/net.rit"; tell(evoke Layer { w: [1] });`, "no archetype is named 'Layer'"},
 		{`summon { net } from "./lib/net.rit"; tell(Kind.Small);`, "'Kind' is not defined"},
 		{`summon { net } from "./lib/net.rit"; @loud ritual f() {}`, "no enchantment or ward is named 'loud'"},
 		{`summon { far } from "./lib/net.rit"; summon ritual twice(s: words): number;`, "ritual 'twice' is summoned differently in lib/net.rit"},
 		{`reveal tell(1);`, "'reveal' goes in front of a declaration"},
-		{`@loud reveal essence R { a: number }`, "only a ritual can be enchanted"},
+		{`@loud reveal archetype R { a: number }`, "only a ritual can be enchanted"},
 		{`summon { x } from "./broken.rit";`, "broken.rit:2:10: operator '+' cannot be applied"},
 		{`summon { x } from "./text.rit";`, "text.rit:1:"},
 		{`{ summon { net } from "./lib/net.rit"; }`, "main.rit:1:3"},

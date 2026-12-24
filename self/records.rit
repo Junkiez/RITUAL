@@ -1,0 +1,228 @@
+// Kernels that record what a ritual does and go back through that, for gradients, and those
+// that learn from them. See compiler/gradients.go.
+
+summon { Kernel, count, dim, each, kernel, pieces, product, repeat, sizesAt } from "./notation.rit";
+summon { elem, isArray, rankOf } from "./types.rit";
+summon { isFloats, learns } from "./scope.rit";
+summon { Generator, reserve, said } from "./emit.rit";
+summon { changes, derivatives, ruleOf } from "./rules.rit";
+
+immortal node = "#56"; // the address with the cell of the last number
+
+// The number for records that the given kernel goes through.
+ritual adKind(g: Generator, back: words): number {
+  mortal i = g.adKinds.indexOf(back);
+  ask (i < 0) {
+    i = g.adKinds.length;
+    g.adKinds.push(back);
+  }
+  give i + 1;
+}
+
+// Where the tape, the table, its mask and the number of entries are.
+ritual at(g: Generator, i): words {
+  ask (g.tapeAt === 0) g.tapeAt = reserve(g, 16);
+  give `#${g.tapeAt + 4 * i}`;
+}
+
+// Wraps a kernel, so that it leaves a record. It never reuses an operand.
+reveal ritual recording(g: Generator, name: words, k: Kernel): Kernel {
+  immortal rl = ruleOf(name);
+  ask (rl === void) give k;
+  immortal kind = name.split(":")[0];
+  immortal names = pieces(k.params).map(p => p.split(":")[0]);
+  immortal run = names.map(n => n === "f" ? "#0" : n).join(" ") + " $" + name;
+  ask (kind === "convert" || kind === "gather") give kernel(k.params, k.result, "", rl.before + " " + run);
+  ask (rl.record === "") give kernel(k.params, k.result, "", `${kind === "pop" ? "#56 #0 i32.store " : ""}${names[0]} $ad_touch ${run}`); // with pop there is no number
+  immortal record = ` #${adKind(g, "back:" + name)}`;
+  ask (rl.number) give kernel(k.params, "f", "out:f o:i", `${rl.before} ${run} =out #8 $alloc =o${record} o ${rl.record} $ad_rec ! if #0 =o end #56 o i32.store out`);
+  give kernel(k.params, "i", "out:i" + (rl.before === "" ? "" : " k:i"), `${rl.before} ${run} =out${record} out ${rl.record} $ad_rec if out #1 $ad_put end out`);
+}
+
+reveal ritual gradientKernel(g: Generator, name: words, part: words[], rank): Kernel? {
+  immortal second = part.length > 1 ? part[1] : "";
+  divine (part[0]) {
+    "back" => { // the kernel after it: goes through one record
+      immortal rl = ruleOf(name.substring(5));
+      ask (rl === void) give void;
+      immortal locals = "o:i a:i b:i c:i x:f y:f k:i i:i ";
+      immortal fields = "r i32.load 8 =o r i32.load 12 =a r i32.load 16 =b r i32.load 20 =c r f64.load 24 =x r f64.load 32 =y r i32.load 40 =k ";
+      ask (rl.number) give kernel("r:i", "", locals + "g:f", `${fields}o f64.load =g g f64.const 0 f64.eq if return end ${rl.back}`);
+      give kernel("r:i", "", locals + "g:i", `${fields}o $ad_val =g g #3 < if return end ${rl.back}`);
+    }
+    "back_lin" => give kernel("r:i", "", "g:f a:i", `r i32.load 8 f64.load =g
+      r i32.load 12 =a a if a a f64.load g r f64.load 24 f64.mul f64.add f64.store end
+      r i32.load 16 =a a if a a f64.load g r f64.load 32 f64.mul f64.add f64.store end`);
+    "back_elem" => give kernel("r:i", "", "p:i",
+      `r i32.load 12 $ad_into:${second} .data r i32.load 40 + =p p p f32.load f64.promote_f32 r i32.load 8 f64.load f64.add f32.demote_f64 f32.store`);
+
+    // ---- The table ----
+
+    // Gives what ad_close needs; gradients can only run in others through timers.
+    "ad_open" => give kernel("", "i", "s:i", `#24 $alloc =s s ${at(g, 0)} #16 memory.copy s ${node} i32.load i32.store 16
+      ${at(g, 0)} #0 i32.store ${at(g, 1)} #1024 $alloc i32.store ${at(g, 2)} #127 i32.store ${at(g, 3)} #0 i32.store ${node} #0 i32.store s`);
+    "ad_close" => give kernel("s:i", "", "", `${at(g, 0)} s #16 memory.copy ${node} s i32.load 16 i32.store`);
+    // ad_slot(address) -> its entry, or an empty one
+    "ad_slot" => give kernel("k:i", "i", "i:i e:i", `k #3 >> #-1640531527 * #15 >> =i
+      loop:i32 ${at(g, 1)} i32.load i ${at(g, 2)} i32.load & #3 << + =e e i32.load k == e i32.load ! | if e return end i #1 + =i br 0 end`);
+    // ad_val(address) -> the address of its gradient, 1 (wanted), 2 (used) or 0
+    "ad_val" => give kernel("k:i", "i", "", "k $ad_slot i32.load 4");
+    "ad_on" => give kernel("k:i", "i", "v:i", "k $ad_val =v v #0 != v #2 != &"); // whether it depends on the first argument
+    "ad_put" => give kernel("k:i v:i", "", "e:i old:i n:i i:i", `k $ad_slot =e e i32.load if e v i32.store 4 return end
+      e k i32.store e v i32.store 4 ${at(g, 3)} ${at(g, 3)} i32.load #1 + i32.store ${at(g, 3)} i32.load #1 << ${at(g, 2)} i32.load > if
+        ${at(g, 1)} i32.load =old ${at(g, 2)} i32.load #1 + =n ${at(g, 1)} n #4 << $alloc i32.store ${at(g, 2)} n #1 << #1 - i32.store ` +
+      count("i", "n", "old i #3 << + =e e i32.load if e i32.load $ad_slot e #8 memory.copy end") + " end");
+
+    // ---- Records ----
+
+    // ad_push(kind, result, a, b, cell, x, y, k)
+    "ad_push" => give kernel("kind:i o:i a:i b:i c:i x:f y:f k:i", "", "r:i", `#48 $alloc =r r ${at(g, 0)} i32.load i32.store r kind i32.store 4
+      r o i32.store 8 r a i32.store 12 r b i32.store 16 r c i32.store 20 r x f64.store 24 r y f64.store 32 r k i32.store 40 ${at(g, 0)} r i32.store`);
+    // The same, if an input matters -> whether it does.
+    "ad_rec" => give kernel("kind:i o:i a:i b:i c:i x:f y:f k:i", "i", "", "a $ad_on b $ad_on | c | ! if #0 return end " +
+      ["a", "b", "k"].map(p => `${p} if ${p} $ad_val ! if ${p} #2 $ad_put end end `).join("") + "kind o a b c x y k $ad_push #1");
+    // ad_one:function (cell of x, x, y, result)
+    "ad_one" => give kernel("cx:i x:f y:f r:f", "", "o:i", `cx ! if ${node} #0 i32.store return end
+      #8 $alloc =o #${adKind(g, "back_lin")} o cx #0 #0 ${derivatives[second].x} f64.const 0 #0 $ad_push ${node} o i32.store`);
+    // ad_two:function (cell of x, x, y, result, cell of y)
+    "ad_two" => give kernel("cx:i x:f y:f r:f cy:i", "", "o:i", `cx cy | ! if ${node} #0 i32.store return end
+      #8 $alloc =o #${adKind(g, "back_lin")} o cx cy #0 cx if:f64 ${derivatives[second].x} else f64.const 0 end
+      cy if:f64 ${derivatives[second].y} else f64.const 0 end #0 $ad_push ${node} o i32.store`);
+    // ad_elem:rank (array, address of an element)
+    "ad_elem" => give kernel("a:i p:i", "", "o:i",
+      `a $ad_on if #8 $alloc =o #${adKind(g, "back_elem:" + second)} o a #0 #0 f64.const 0 f64.const 0 p a .data - $ad_push end ${node} o i32.store`);
+    "ad_field" => give kernel("p:i", "", "", node + " p $ad_val i32.store"); // (address of a number in an archetype)
+    "ad_store" => give kernel("p:i", "", "c:i", node + " i32.load =c c p $ad_val | if p c $ad_put end"); // the same, after storing one there
+
+    // ---- What cannot be followed ----
+
+    "ad_still" => give refuses(g, "", node + " i32.load", "a gradient cannot follow a number into an array, a top-level variable, a setting or a summoned ritual");
+    "ad_touch" => give refuses(g, "a:i", "$ad_still a $ad_val", // (array): it is about to change
+      "a gradient cannot follow a change of a vector or matrix that was used before; make a new one instead");
+    "ad_change" => give refuses(g, "a:i b:i", node + " i32.load b $ad_on | a $ad_val |", // (left, right or 0): += and the like
+      "a gradient cannot follow += and the like, which change a vector or matrix in place; write x = x + y");
+    "ad_lost" => give kernel("", "", "", said(g, "a gradient cannot go through a conversion") + " $doom unreachable");
+    "ad_any" => give kernel("a:i", "i", "i:i", count("i", "a .len", "a .data i #3 << + i32.load $ad_on if #1 return end") + "#0"); // (array of arrays)
+
+    // ---- Going back ----
+
+    "ad_run" => {
+      immortal all: words[] = [];
+      chant (immortal i, kind of g.adKinds) all.push(` kind #${i + 1} == if r $${kind} br 1 end`);
+      give kernel("", "", "r:i kind:i n:i", `${node} i32.load =r r ! if return end r f64.const 1 f64.store ${at(g, 0)} i32.load =r
+        block loop r ! br_if 1 n #1 + =n n #255 & ! if $now drop end r i32.load 4 =kind block ${all.join("")} end r i32.load =r br 0 end end`);
+    }
+    // ad_give:rank:rank (receiver, gradient, whether it can be kept)
+    "ad_give" => give kernel("a:i g:i own:i", "", "v:i h:i", `a $ad_val =v g a $sum_to:${part[2]}:${second} =h
+      v #1 == if h g == own ! & if h $copy:2:${second} =h end a h $ad_put else v h #5 $bin:add:${second}:${second} drop end`);
+    // ad_into:rank (array) -> its gradient, to add something to
+    "ad_into" => give kernel("a:i", "i", "v:i", `a $ad_val =v v #1 == if a $like:2:${second} =v a v $ad_put end v`);
+    "add_to" => give kernel("p:i q:i n:i", "", "", each("n", "p q", "p", "p LOAD q LOAD f+")); // (data, more data, count)
+    "filled" => give kernel("a:i x:f", "i", "", `a $like:2:${second} =a a x $fill:2 a`); // (array, x) -> as large, with x everywhere
+    "like_shape" => give kernel("g:i a:i", "i", "c:i", `a $like:2:${second} =c c .data g .data g .len #2 << memory.copy c`); // (g, a) -> g in the shape of a
+    // flat:rank (a) -> a matrix with all rows; it shares the numbers
+    "flat" => give kernel("a:i", "i", "c:i", `#24 $alloc =c c a .len i32.store c a .len i32.store 4 c a .data i32.store 8
+      c ${product("a", 0, rank - 1, rank)} i32.store 12 c ${dim("a", rank - 1, rank)} i32.store 16 c`);
+    "outer" => give kernel("a:i b:i", "i", "c:i i:i p:i q:i n:i s:v", "a .len b .len $grid:2:2 =c c .data =q" + // (a, b) -> a matrix with every product
+      count("i", "a .len", "a .data i #2 << + v128.load32_splat =s b .data =p b .len =n" + each("n", "p q", "q", "s p LOAD f*")) + "c");
+    "cut" => { // cut:rank (g, a, direction, 1 for the last part) -> the part of g for a
+      immortal rest = ` axis #2 << + #${rank} axis - $prod #2 <<`;
+      give kernel("g:i a:i x:f last:i", "i", "axis:i c:i n:i m:i p:i q:i i:i", `x #${rank} $axis =axis a $like:2:${rank} =c ${sizesAt("a", rank)}${rest} =n
+        ${sizesAt("g", rank)}${rest} =m g .data last if:i32 m n - else #0 end + =p c .data =q` +
+        repeat("i", sizesAt("a", rank) + " axis $prod", "q p n memory.copy p m + =p q n + =q") + "c");
+    }
+    // der:function:rank (g, a, result, setting)
+    "der" => give kernel("g:i a:i o:i x:f", "i", "c:i n:i p:i q:i u:i w:i G:v A:v O:v one:v zero:v s:v t:v", `f32.const 1 f32x4.splat =one x f32.demote_f64 f32x4.splat =s
+      a $like:2:${rank} =c g .data =p a .data =q o .data =u c .data =w a .len =n` + each("n", "p q u w", "w", `p LOAD =G q LOAD =A u LOAD =O ${changes[second]}`) + "c");
+    "back_softmax" => give backRows(rank, "p q w $r_dot", "q LOAD p LOAD s f- f*");
+    "back_log_softmax" => give backRows(rank, "p w $r_sum", "p LOAD q LOAD $v_exp s f* f-");
+    "back_entropy" => give kernel("g:f a:i b:i", "i", "c:i i:i p:i", "a #0 $softmax:2 =c" + // (g, scores, places)
+      count("i", "b .len", "c .data i a .d1 * b .data i #3 << + f64.load i32.trunc_sat_f64_u + #2 << + =p p p f32.load f32.const -1 f32.add f32.store") +
+      "c g a .d0 f64.convert_i32_u f64.div #1 $bin:mul:2:0");
+
+    // ---- Learning ----
+
+    // adam_setup(step, rate, forget, forget, tiny, decay) -> where they are
+    "adam_setup" => give kernel("t:f rate:f b1:f b2:f eps:f decay:f", "i", "p:i", `t t f64.floor f64.ne t f64.const 1 f64.lt | if ${said(g, "the first step of adam() is 1, not ")} t $num_to_str $concat $doom unreachable end
+      #56 $alloc =p p rate f64.store p b1 f64.store 8 p b2 f64.store 16 p eps f64.store 24 p decay f64.store 32
+      p f64.const 1 b1 t i32.trunc_sat_f64_u $powi f64.sub f64.store 40 p f64.const 1 b2 t i32.trunc_sat_f64_u $powi f64.sub f64.store 48 p`);
+    "powi" => give kernel("x:f n:i", "f", "r:f", "f64.const 1 =r block loop n ! br_if 1 n #1 & if r x f64.mul =r end x x f64.mul =x n #1 >> =n br 0 end end r");
+    "watch", "zeros", "descend", "adam" => give learningKernel(g, part[0], second);
+    else => give void;
+  }
+}
+
+ritual refuses(g: Generator, params: words, when: words, why: words): Kernel {
+  give kernel(params, "", "", `${when} if ${said(g, why)} $doom unreachable end`);
+}
+
+// Goes back through softmax: (g, result). "first" gives a number for a whole row.
+ritual backRows(rank, first: words, then: words): Kernel {
+  give kernel("g:i o:i", "i", "c:i w:i n:i p:i q:i u:i i:i s:v", `g $like:2:${rank} =c g .data =p o .data =q c .data =u ${dim("g", rank - 1, rank)} =w` +
+    repeat("i", product("g", 0, rank - 1, rank), first + " f32.demote_f64 f32x4.splat =s w =n" + each("n", "p q u", "u", then)) + "c");
+}
+
+ritual setting(name: words, value: words): words { give ` ${value} f32.demote_f64 f32x4.splat =${name}`; }
+
+// A call for a part of all objects; PART becomes each of them.
+ritual inner(name: words, objects: words[], rest: words, t: words, part: words): words {
+  give objects.map(o => " " + part.split("PART").join(o)).join("") + `${rest} $${name}:${t}`;
+}
+
+// Goes through all floats in a t. The objects that come with the first one, such as a
+// gradient, have the same form.
+//
+//   watch (net) -> its gradient, which is 0 so far
+//   zeros (net) -> the same without telling the table
+//   descend (net, gradient, rate)
+//   adam (net, gradient, first, second, settings)
+ritual learningKernel(g: Generator, name: words, t: words): Kernel {
+  immortal makes = name === "watch" || name === "zeros";
+  immortal objects = makes ? ["w"] : name === "descend" ? ["w", "g"] : ["w", "g", "m", "v"];
+  immortal params = makes ? "w:i" : name === "descend" ? "w:i g:i rate:f" : "w:i g:i m:i v:i s:i";
+  immortal rest = makes ? "" : name === "descend" ? " rate" : " s";
+  mortal same = ""; // the lengths have to be equal
+  ask (isArray(t) || isFloats(t)) chant (immortal i, o of objects) {
+    ask (i > 0) same += ` w .len ${o} .len != if w ${o} $misfit:compare:${rankOf(t)}:${rankOf(t)} unreachable end`;
+  }
+  ask (isFloats(t)) {
+    immortal like = `w $like:2:${rankOf(t)}`;
+    ask (name === "watch") give kernel(params, "i", "c:i", like + " =c w $ad_val if c return end w c $ad_put c"); // the same matrix may be in several places, but learns only once
+    ask (name === "zeros") give kernel(params, "i", "", like);
+    ask (name === "descend") give kernel(params, "", "n:i p:i q:i r:v", same + " rate f32.demote_f64 f32x4.splat =r w .data =p g .data =q w .len =n" +
+      each("n", "p q", "p", "p LOAD q LOAD r f* f-"));
+    give kernel(params, "", "n:i p:i q:i a:i b:i i:i G:v M:v V:v rate:v b1:v c1:v b2:v c2:v eps:v decay:v f1:v f2:v", same +
+      setting("rate", "s f64.load") + setting("b1", "s f64.load 8") + setting("c1", "f64.const 1 s f64.load 8 f64.sub") +
+      setting("b2", "s f64.load 16") + setting("c2", "f64.const 1 s f64.load 16 f64.sub") + setting("eps", "s f64.load 24") + setting("decay", "s f64.load 32") +
+      setting("f1", "s f64.load 40") + setting("f2", "s f64.load 48") + " w .data =p g .data =q m .data =a v .data =b w .len =n" +
+      each("n", "p q a b", "p", "q LOAD =G a LOAD b1 f* G c1 f* f+ =M a M STORE b LOAD b2 f* G G f* c2 f* f+ =V b V STORE " +
+        "p LOAD p LOAD decay f* M f1 f/ V f2 f/ f32x4.sqrt eps f+ f/ f+ rate f* f-"));
+  }
+  ask (isArray(t)) {
+    immortal of_ = inner(name, objects, rest, elem(t), "PART .data i #3 << + i32.load");
+    ask (makes) give kernel(params, "i", "c:i i:i", "w .len $new_array =c" + count("i", "w .len", `c .data i #3 << +${of_} i32.store`) + "c");
+    give kernel(params, "", "i:i", same + count("i", "w .len", of_));
+  }
+  immortal fields = g.c.archetypes[t].fields;
+  mortal body = "";
+  chant (immortal i, f of fields) {
+    immortal at = `${8 * i}`;
+    ask (f.t === "float") divine (name) {
+      "watch" => body += ` w #${at} + $ad_val ! if w #${at} + c #${at} + $ad_put end`;
+      "zeros" => { }
+      "descend" => body += ` w w f64.load ${at} g f64.load ${at} rate f64.mul f64.sub f32.demote_f64 f64.promote_f32 f64.store ${at}`;
+      else => body += ` m m f64.load ${at} s f64.load 8 f64.mul g f64.load ${at} f64.const 1 s f64.load 8 f64.sub f64.mul f64.add f32.demote_f64 f64.promote_f32 f64.store ${at}
+        v v f64.load ${at} s f64.load 16 f64.mul g f64.load ${at} g f64.load ${at} f64.mul f64.const 1 s f64.load 16 f64.sub f64.mul f64.add f32.demote_f64 f64.promote_f32 f64.store ${at}
+        w w f64.load ${at} w f64.load ${at} s f64.load 32 f64.mul m f64.load ${at} s f64.load 40 f64.div v f64.load ${at} s f64.load 48 f64.div f64.sqrt s f64.load 24 f64.add f64.div f64.add
+        s f64.load f64.mul f64.sub f32.demote_f64 f64.promote_f32 f64.store ${at}`;
+    } else ask (learns(g.c, f.t, {})) {
+      immortal of_ = inner(name, objects, rest, f.t, "PART i32.load " + at);
+      body += makes ? ` c${of_} i32.store ${at}` : of_;
+    } else ask (makes) body += ` c w f64.load ${at} f64.store ${at}`; // the rest stays the same
+  }
+  ask (!makes) give kernel(params, "", "", body);
+  immortal tag = g.prog.tags.get(t, 0); // for spirits
+  immortal made = tag === 0 ? `#${8 * fields.length} $alloc =c` : `#${8 * fields.length + 8} $alloc =c c #${tag} i32.store c #8 + =c`;
+  give kernel(params, "i", "c:i", made + body + " c");
+}
+

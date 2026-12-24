@@ -50,7 +50,7 @@ func TestFlowDetails(t *testing.T) {
 		{`runes K { A, B } tell([K.A, K.B, K.A].filter(k => k === K.A).length, [1, 2].map(n => n === 1 ? K.A : K.B));`, "2 A,B"},
 		{`@w ritual f(xs: number[]): number { give xs.length; } ward w(xs: number[]) { ask (xs.some(x => x < 0)) doom "negative"; } tell(f([1])); f([-1]);`, "1\nDoom: negative"},
 		{`tell(sum(matrix[2, 2].map((_, i, j) => i + j)), matrix[2, 2].map(_ => 1).length);`, "4 4"},
-		{`essence N { m: matrix } immortal n = evoke N { m: matrix[1, 2].map((_, i, j) => j) }; tell(n.m.map((x, i, j) => x + j).row(0));`, "0,2"},
+		{`archetype N { m: matrix } immortal n = evoke N { m: matrix[1, 2].map((_, i, j) => j) }; tell(n.m.map((x, i, j) => x + j).row(0));`, "0,2"},
 		{`immortal t = tiny[2, 2].map((_, i) => 200); tell(t, t.map(x => x / 2));`, "-56,-56\n-56,-56 -28,-28\n-28,-28"},
 		{`mortal s = ""; chant (mortal i := range(3)) { i = i * 2; s = s + i; } tell(s);`, "024"},
 		{`tell(range(3).map(x => y => y))`, "a function can only be given to"},

@@ -4,7 +4,7 @@
 
 summon { Net, side, create, scores, unpack } from "./net.rit";
 
-essence Reading { empty: thuth, digit, chances: vector, seen: vector }
+archetype Reading { empty: thuth, digit, chances: vector, seen: vector }
 
 mortal net = create();
 

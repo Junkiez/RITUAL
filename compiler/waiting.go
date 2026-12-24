@@ -589,7 +589,7 @@ func (g *generator) flat(e Expr) Expr {
 // flatValue does that without rounding the result.
 func (g *generator) flatValue(e Expr) Expr {
 	switch e.(type) {
-	case *NumLit, *StrLit, *BoolLit:
+	case *NumLit, *StrLit, *BoolLit, *VoidLit:
 		return e
 	}
 	if !mayWait(e) {
@@ -669,7 +669,11 @@ func (g *generator) flatValue(e Expr) Expr {
 		}
 		side(e.L)
 		g.getVar(out.Var)
-		g.truthy(e.T)
+		if e.Op == "??" {
+			g.truthy(e.L.typ())
+		} else {
+			g.truthy(e.T)
+		}
 		if e.Op == "&&" {
 			g.op("i32.eqz")
 		}
@@ -713,6 +717,10 @@ func (g *generator) flatValue(e Expr) Expr {
 		return g.keep(&x)
 	case *Unary:
 		return g.keep(&Unary{exprBase: e.exprBase, Op: e.Op, X: g.flat(e.X)})
+	case *Is:
+		x := *e
+		x.X = g.flat(e.X)
+		return g.keep(&x)
 	case *Binary:
 		l := g.flat(e.L)
 		return g.keep(&Binary{exprBase: e.exprBase, Op: e.Op, L: l, R: g.flat(e.R)})
@@ -725,7 +733,7 @@ func (g *generator) flatValue(e Expr) Expr {
 			return flow(m.Flow)
 		}
 		return g.keep(g.flatTarget(e))
-	case *EssenceLit:
+	case *ArchetypeLit:
 		x := *e
 		x.Fields = nil
 		for _, f := range e.Fields {

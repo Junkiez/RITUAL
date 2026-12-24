@@ -51,19 +51,19 @@ func build(file, src, wasmFile string, killable bool) (out Output, err error) {
 }
 
 type generator struct {
-	code     // body of the current function
-	mod      module
-	index    map[string]int // runtime functions and imports, by name
-	user     map[*Func]int
-	strings  map[string]int // literal -> address
-	runes    map[Type]*Runes
-	essences map[Type]bool
-	tables   map[Type]int // address of a table with pointers to the names of runes
-	texts    []string     // types converted to words or from and to JSON and the like; val_to_str takes an index into it
-	curses   []*Curse
-	fn       *Func
-	free     map[Type][]int // reusable temporaries of the current function
-	loops    []loop
+	code       // body of the current function
+	mod        module
+	index      map[string]int // runtime functions and imports, by name
+	user       map[*Func]int
+	strings    map[string]int // literal -> address
+	runes      map[Type]*Runes
+	archetypes map[Type]bool
+	tables     map[Type]int // address of a table with pointers to the names of runes
+	texts      []string     // types converted to words or from and to JSON and the like; val_to_str takes an index into it
+	curses     []*Curse
+	fn         *Func
+	free       map[Type][]int // reusable temporaries of the current function
+	loops      []loop
 
 	scopes   [][]Stmt  // what is buried in each open block
 	handlers []handler // open salvages
@@ -89,7 +89,10 @@ type generator struct {
 	declares        map[*Func]int
 	adKinds         []string // kernels that go through records
 	tapeAt, nodesAt int
-	fields          map[Type][]Param // of essences
+	fields          map[Type][]Param // of archetypes
+
+	prog *Program
+	tags map[Type]int // see spirits.go
 }
 
 // loop holds the block depths that break and continue jump to, or the labels
@@ -102,13 +105,16 @@ type loop struct {
 
 func generate(p *Program, c *checker, killable bool) []byte {
 	g := &generator{killable: killable, index: map[string]int{}, user: map[*Func]int{}, strings: map[string]int{},
-		runes: map[Type]*Runes{}, essences: map[Type]bool{}, tables: map[Type]int{}, texts: []string{}, ids: map[*Func]int{},
-		declares: map[*Func]int{}, fields: c.fields}
+		runes: map[Type]*Runes{}, archetypes: map[Type]bool{}, tables: map[Type]int{}, texts: []string{}, ids: map[*Func]int{},
+		declares: map[*Func]int{}, fields: c.fields, prog: p, tags: p.tags}
 	for _, r := range p.Runes {
 		g.runes[Type(r.Name)] = r
 	}
-	for _, r := range p.Essences {
-		g.essences[Type(r.Name)] = true
+	for _, r := range p.Archetypes {
+		g.archetypes[Type(r.Name)] = true
+	}
+	for _, s := range p.Spirits {
+		g.archetypes[Type(s.Name)] = true
 	}
 	g.mod.data = make([]byte, dataStart)
 	binary.LittleEndian.PutUint32(g.mod.data[stepsLeft:], steps)
@@ -125,7 +131,7 @@ func generate(p *Program, c *checker, killable bool) []byte {
 		g.index["cores"] = addImport("env", "cores", signature{valTypes("iiiiii"), valTypes("i")})
 		g.mod.cores = coresModule(!killable)
 	}
-	for _, format := range []string{"TOML", "CSV", "HEX", "FLOAT", "HALF", "SAFETENSORS"} {
+	for _, format := range formatOrder {
 		if c.formats[format] {
 			for _, r := range formatImports[format] {
 				g.index[r.name] = addImport("env", r.name, r.signature())
@@ -235,19 +241,24 @@ func generate(p *Program, c *checker, killable bool) []byte {
 		Waits   bool     `json:"waits,omitempty"`
 	}
 	meta := struct {
-		Killable bool                   `json:"killable,omitempty"`
-		Main     bool                   `json:"main"` // whether the top-level code waits
-		Exports  map[string]sigJSON     `json:"exports"`
-		Imports  map[string]sigJSON     `json:"imports"`
-		Runes    map[string][]string    `json:"runes"`
-		Essences map[string][][2]string `json:"essences"` // name and type of each field
-		Texts    []string               `json:"texts"`
-		Globals  [][2]any               `json:"globals"`
-		Frames   map[int]frameJSON      `json:"frames"`
-	}{g.killable, p.Main.waits, map[string]sigJSON{}, map[string]sigJSON{}, map[string][]string{}, map[string][][2]string{}, g.texts, globals, frames}
-	for _, r := range p.Essences {
+		Killable   bool                   `json:"killable,omitempty"`
+		Main       bool                   `json:"main"` // whether the top-level code waits
+		Exports    map[string]sigJSON     `json:"exports"`
+		Imports    map[string]sigJSON     `json:"imports"`
+		Runes      map[string][]string    `json:"runes"`
+		Archetypes map[string][][2]string `json:"archetypes"`      // name and type of each field
+		Kinds      []string               `json:"kinds,omitempty"` // archetypes by their tags; see spirits.go
+		Spirits    []string               `json:"spirits,omitempty"`
+		Texts      []string               `json:"texts"`
+		Globals    [][2]any               `json:"globals"`
+		Frames     map[int]frameJSON      `json:"frames"`
+	}{g.killable, p.Main.waits, map[string]sigJSON{}, map[string]sigJSON{}, map[string][]string{}, map[string][][2]string{}, p.kinds, nil, g.texts, globals, frames}
+	for _, s := range p.Spirits {
+		meta.Spirits = append(meta.Spirits, s.Name)
+	}
+	for _, r := range p.Archetypes {
 		for _, f := range r.Fields {
-			meta.Essences[r.Name] = append(meta.Essences[r.Name], [2]string{f.Name, f.Type.js()})
+			meta.Archetypes[r.Name] = append(meta.Archetypes[r.Name], [2]string{f.Name, f.Type.js()})
 		}
 	}
 	for _, r := range p.Runes {
@@ -271,7 +282,8 @@ func generate(p *Program, c *checker, killable bool) []byte {
 }
 
 func (g *generator) isPointer(t Type) bool {
-	return t == String || t.isArray() || t.isGrid() || t == frameType || g.essences[t]
+	t = t.base()
+	return t == String || t.isArray() || t.isGrid() || t == frameType || g.archetypes[t]
 }
 
 func (f *Func) signature() signature {
@@ -467,6 +479,9 @@ func (g *generator) typeIndex(t Type) {
 func (g *generator) truthy(t Type) {
 	switch {
 	case t == Boolean:
+	case t.isMaybe():
+		g.op("i32.const", 0)
+		g.op("i32.ne")
 	case t == Number: // false for 0, -0 and NaN
 		g.op("f64.abs")
 		g.f64(0)
@@ -475,7 +490,7 @@ func (g *generator) truthy(t Type) {
 		g.op("i32.load")
 		g.op("i32.const", 0)
 		g.op("i32.ne")
-	default: // arrays are always truthy; the checker rejects runes and essences
+	default: // arrays are always truthy; the checker rejects runes and archetypes
 		g.op("drop")
 		g.op("i32.const", 1)
 	}
@@ -499,6 +514,8 @@ func (g *generator) stmt(s Stmt) {
 				if g.taping {
 					g.noCell()
 				}
+			case d.Var.Type == String: // not a null pointer, which is void
+				g.ascii("")
 			default:
 				g.op("i32.const", 0)
 			}
@@ -766,6 +783,10 @@ func (g *generator) plain(e Expr) {
 		} else {
 			g.op("i32.const", 0)
 		}
+	case *VoidLit:
+		g.op("i32.const", 0)
+	case *Is:
+		g.is(e)
 	case *TemplateLit:
 		g.concat(e.Parts, false)
 	case *ArrayLit:
@@ -816,34 +837,33 @@ func (g *generator) plain(e Expr) {
 		g.salvage(e)
 	case *CharmArg:
 		g.expr(e.X)
-	case *EssenceLit:
-		essence := g.temp(Boolean)
-		g.op("i32.const", len(e.Fields)*8)
-		g.call("alloc")
-		g.op("local.set", essence)
+	case *ArchetypeLit:
+		archetype := g.temp(Boolean)
+		g.makeArchetype(e.T, len(e.Fields))
+		g.op("local.set", archetype)
 		for _, f := range e.Fields {
-			g.op("local.get", essence)
+			g.op("local.get", archetype)
 			g.expr(f.Value)
 			g.store(f.Value.typ(), f.Index*8)
 			if g.taping && f.Value.typ() == Number {
-				g.op("local.get", essence)
+				g.op("local.get", archetype)
 				g.op("i32.const", f.Index*8)
 				g.op("i32.add")
 				g.callKernel("ad_store")
 			}
 			g.filled(f.Value, func() {
-				g.op("local.get", essence)
+				g.op("local.get", archetype)
 				g.op("i32.const", f.Index*8)
 				g.op("i32.add")
 			})
 		}
-		g.op("local.get", essence)
-		g.release(Boolean, essence)
+		g.op("local.get", archetype)
+		g.release(Boolean, archetype)
 	case *Ident:
 		switch {
 		case e.Var != nil:
 			g.getVar(e.Var)
-			if e.Var.Global && g.essences[e.Var.Type] {
+			if e.Var.Global && g.archetypes[e.Var.Type] {
 				g.call("made") // a ritual may run before the variable has its value
 			}
 		case e.Name == "NaN":
@@ -976,8 +996,8 @@ func (g *generator) logical(e *Logical) {
 	left := g.temp(e.T)
 	g.expr(e.L)
 	g.op("local.tee", left)
-	g.truthy(e.T)
-	if e.Op == "||" {
+	g.truthy(e.L.typ())
+	if e.Op != "&&" {
 		g.op("i32.eqz")
 	}
 	g.op("if", int(valType(e.T)))
@@ -1036,7 +1056,7 @@ func (g *generator) binary(op string, l, r Type, left, right func()) {
 		g.call("strcmp")
 		g.op("i32.const", 0)
 		g.op(signOps[op])
-	default: // booleans and runes by value, arrays and essences by identity
+	default: // booleans and runes by value, arrays and archetypes by identity
 		g.op(signOps[op])
 	}
 }
@@ -1123,17 +1143,17 @@ func (g *generator) assign(e *Assign, want bool) {
 		return
 	}
 	if m, ok := e.Target.(*Member); ok {
-		essence, val := g.temp(Boolean), g.temp(m.T)
+		archetype, val := g.temp(Boolean), g.temp(m.T)
 		g.expr(m.X)
-		g.op("local.tee", essence)
+		g.op("local.tee", archetype)
 		if e.Op == "" {
 			g.expr(e.Value)
 		} else {
 			g.compound(e, func() {
-				g.op("local.get", essence)
+				g.op("local.get", archetype)
 				g.load(m.T, m.Field*8)
 				if g.taping && m.T == Number {
-					g.op("local.get", essence)
+					g.op("local.get", archetype)
 					g.op("i32.const", m.Field*8)
 					g.op("i32.add")
 					g.callKernel("ad_field")
@@ -1146,7 +1166,7 @@ func (g *generator) assign(e *Assign, want bool) {
 		}
 		g.store(m.T, m.Field*8)
 		if g.taping && m.T == Number {
-			g.op("local.get", essence)
+			g.op("local.get", archetype)
 			g.op("i32.const", m.Field*8)
 			g.op("i32.add")
 			g.callKernel("ad_store")
@@ -1155,12 +1175,12 @@ func (g *generator) assign(e *Assign, want bool) {
 			g.op("local.get", val)
 		}
 		g.escapes(m.T, func() {
-			g.op("local.get", essence)
+			g.op("local.get", archetype)
 			g.op("i32.const", m.Field*8)
 			g.op("i32.add")
 		})
-		g.notify(fieldSource(m.X.typ(), m.Name))
-		g.release(Boolean, essence)
+		g.notifyField(m)
+		g.release(Boolean, archetype)
 		g.release(m.T, val)
 		return
 	}
@@ -1373,7 +1393,7 @@ func (g *generator) callExpr(e *Call) {
 		g.concat(e.Args, true)
 		g.call("log")
 		return
-	case "tell": // like console.log, but essences are TOML, on lines of their own
+	case "tell": // like console.log, but archetypes are TOML, on lines of their own
 		isTOML := func(x Expr) bool { c, ok := x.(*Call); return ok && c.Builtin == "$toml" }
 		if len(e.Args) == 0 {
 			g.ascii("")
@@ -1409,7 +1429,7 @@ func (g *generator) callExpr(e *Call) {
 		g.op("f64.ne")
 		g.release(Number, x)
 		return
-	case "JSON.stringify", "TOML.stringify", "CSV.stringify", "SAFETENSORS.stringify", "$toml":
+	case "JSON.imprint", "TOML.imprint", "CSV.imprint", "SAFETENSORS.imprint", "$toml":
 		t := e.Args[0].typ()
 		val, slot := g.temp(t), g.temp(Boolean)
 		g.expr(e.Args[0])
@@ -1460,6 +1480,17 @@ func (g *generator) callExpr(e *Call) {
 			g.f64(math.Inf(1))
 		}
 		g.call("substring")
+	case "array.join":
+		g.expr(recv)
+		if len(e.Args) == 1 {
+			g.expr(e.Args[0])
+		} else {
+			g.ascii(",")
+		}
+		g.callKernel("words_join")
+	case "String.fromCharCode":
+		g.expr(e.Args[0])
+		g.callKernel("words_units")
 	case "string.split":
 		g.expr(recv)
 		g.expr(e.Args[0])

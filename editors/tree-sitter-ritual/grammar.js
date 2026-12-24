@@ -5,7 +5,7 @@
 const commaSep = (rule) => optional(seq(rule, repeat(seq(",", rule)), optional(",")));
 
 const BINARY = [
-  ["||", 1], ["&&", 2], ["|", 3], ["^", 4], ["&", 5],
+  ["??", 1], ["||", 1], ["&&", 2], ["|", 3], ["^", 4], ["&", 5],
   ["===", 6], ["!==", 6], ["==", 6], ["!=", 6], ["<>", 6],
   ["<", 7], [">", 7], ["<=", 7], [">=", 7],
   ["<<", 8], [">>", 8], [">>>", 8],
@@ -22,10 +22,10 @@ module.exports = grammar({
   supertypes: ($) => [$.expression, $.statement],
 
   rules: {
-    program: ($) => repeat(choice($.function_declaration, $.sigil_declaration, $.host_declaration, $.runes_declaration, $.essence_declaration,
+    program: ($) => repeat(choice($.function_declaration, $.sigil_declaration, $.host_declaration, $.runes_declaration, $.archetype_declaration, $.spirit_declaration,
       $.enchantment_declaration, $.ward_declaration, $.curse, $.import_declaration, $._revealed, $.statement)),
 
-    _revealed: ($) => seq("reveal", choice($.runes_declaration, $.essence_declaration, $.enchantment_declaration, $.ward_declaration,
+    _revealed: ($) => seq("reveal", choice($.runes_declaration, $.archetype_declaration, $.spirit_declaration, $.enchantment_declaration, $.ward_declaration,
       $.variable_declaration)),
     import_declaration: ($) => prec.right(seq(
       "summon", "{", commaSep($.imported), "}", "from", field("path", $.string), optional(";"))),
@@ -40,7 +40,7 @@ module.exports = grammar({
       optional($.type_annotation), optional($.falters), field("body", $.block)),
     // <T, U>
     type_parameters: ($) => seq("<", commaSep(alias($.identifier, $.type_identifier)), ">"),
-    // An operator for essences.
+    // An operator for archetypes.
     sigil_declaration: ($) => seq(
       repeat($.charm), "sigil", field("name", $.sigil), field("parameters", $.parameters),
       optional($.type_annotation), optional($.falters), field("body", $.block)),
@@ -61,20 +61,23 @@ module.exports = grammar({
     runes_declaration: ($) => seq("runes", field("name", $.identifier), "{", commaSep($.rune), "}"),
     rune: ($) => $.identifier,
 
-    essence_declaration: ($) => seq("essence", field("name", $.identifier), "{", commaSep($.field), "}"),
+    archetype_declaration: ($) => seq("archetype", field("name", $.identifier), "{", commaSep($.field), "}"),
     field: ($) => seq(field("name", $.identifier), optional($.type_annotation)),
+
+    // spirit Shape { Circle, Box }
+    spirit_declaration: ($) => seq("spirit", field("name", $.identifier), "{", commaSep(alias($.identifier, $.type_identifier)), "}"),
 
     parameters: ($) => seq("(", commaSep($.parameter), ")"),
     parameter: ($) => seq(field("name", $.identifier), optional($.type_annotation)),
     type_annotation: ($) => seq(":", $.type),
-    type: ($) => prec.right(seq(choice("number", "thuth", "words", "void", "falters", alias($.identifier, $.type_identifier), $._tome_type), repeat(seq("[", repeat(","), "]")))),
+    type: ($) => prec.right(seq(choice("number", "thuth", "words", "void", "falters", alias($.identifier, $.type_identifier), $._tome_type), repeat(choice("?", seq("[", repeat(","), "]"))))),
 
     _tome_type: ($) => seq(alias("tome", $.type_identifier), "<", $.type, ",", $.type, ">"),
 
     // ---- Statements ----
 
     statement: ($) => choice(
-      $.variable_declaration, $.block, $.if_statement, $.chant_statement, $.do_statement,
+      $.variable_declaration, $.block, $.if_statement, $.divine_statement, $.chant_statement, $.do_statement,
       $.return_statement, $.break_statement, $.doom_statement,
       $.falter_statement, $.bury_statement,
       $.continue_statement, $.expression_statement, $.empty_statement),
@@ -90,7 +93,16 @@ module.exports = grammar({
       optional(seq("=", field("value", $.expression))))),
 
     if_statement: ($) => prec.right(seq(
-      "ask", $._condition, $.statement, optional(seq("else", $.statement)))),
+      "ask", choice($._condition, seq("(", "immortal", field("name", $.identifier), ":=", $.expression, ")")), $.statement, optional(seq("else", $.statement)))),
+    // divine (shape) { Circle c => give c.r; "a", "b" => { } else => { } }
+    divine_statement: ($) => seq("divine", $._condition, "{", repeat($.case), "}"),
+    case: ($) => seq(choice("else", seq(
+      $._case_value, repeat(seq(",", $._case_value)), optional(field("name", $.identifier)))), "=>", $.statement),
+    _case_value: ($) => choice(alias($.identifier, $.type_identifier), $.void, $.string, $.number, $.true, $.false,
+      alias($._negative, $.unary_expression), alias($._rune_path, $.member_expression)),
+    _negative: ($) => seq("-", $.number),
+    _rune_path: ($) => seq(field("object", $.identifier), ".", field("property", alias($.identifier, $.property_identifier))),
+    void: () => "void",
     chant_statement: ($) => seq("chant", choice(
       $.block,
       seq($._condition, $.statement),
@@ -114,7 +126,7 @@ module.exports = grammar({
     // ---- Expressions ----
 
     expression: ($) => choice(
-      $.identifier, $.number, $.string, $.template_string, $.true, $.false, $.array, $.tome, $.essence, $.unleash,
+      $.identifier, $.number, $.string, $.template_string, $.true, $.false, $.void, $.is_expression, $.array, $.tome, $.archetype, $.unleash,
       $.parenthesized_expression, $.unary_expression, $.update_expression, $.binary_expression,
       $.ternary_expression, $.assignment_expression, $.call_expression, $.member_expression,
       $.index_expression, $.salvage_expression, $.pipeline_expression, $.coven_expression, $.lambda),
@@ -133,7 +145,7 @@ module.exports = grammar({
     entry: ($) => seq(choice($.string, $.number, seq("[", $.expression, "]")), ":", $.expression),
 
     unleash: () => seq("unleash", "(", ")"),
-    essence: ($) => seq("evoke", field("name", $.identifier), "{", commaSep($.field_value), "}"),
+    archetype: ($) => seq("evoke", field("name", $.identifier), "{", commaSep($.field_value), "}"),
     field_value: ($) => choice(
       field("shorthand", $.identifier),
       seq(field("name", alias($.identifier, $.property_identifier)), ":", $.expression)),
@@ -165,6 +177,7 @@ module.exports = grammar({
     _times: () => token.immediate(prec(2, /[ \t]*@/)),
     // At the start of a line, "#" belongs to what follows.
     _hash: () => token.immediate(prec(2, /[ \t]*#/)),
+    is_expression: ($) => prec.left(6, seq($.expression, "is", alias($.identifier, $.type_identifier))),
     unary_expression: ($) => prec(UNARY, seq(choice("-", "+", "!", "~", "#"), $.expression)),
     update_expression: ($) => choice(
       prec(UNARY, seq(choice("++", "--"), $.expression)),

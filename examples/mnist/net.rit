@@ -3,8 +3,8 @@
 reveal immortal side = 28;
 reveal immortal dots = side * side;
 
-essence Layer { weight: matrix, bias: vector }
-reveal essence Net { layers: Layer[] }
+archetype Layer { weight: matrix, bias: vector }
+reveal archetype Net { layers: Layer[] }
 
 ritual layer(seed, from, to): Layer {
   give evoke Layer { weight: normal(seed, from, to) / Math.sqrt(from), bias: float[to] };

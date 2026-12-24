@@ -1,0 +1,15 @@
+// Finds all primes below a limit with a sieve.
+ritual primesBelow(limit): number[] {
+  immortal crossed = byte[limit];
+  immortal primes: number[] = [];
+  chant (mortal n = 2; n < limit; n++) {
+    ask (crossed[n] === 1) continue;
+    primes.push(n);
+    chant (mortal m = n * n; m < limit; m += n) crossed[m] = 1;
+  }
+  give primes;
+}
+
+immortal primes = primesBelow(2e6);
+tell(primes.length, "primes, and the last one is", primes[primes.length - 1]);
+primes.filter(p => p < 50) |> tell;

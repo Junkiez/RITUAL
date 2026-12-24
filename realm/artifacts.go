@@ -67,7 +67,7 @@ func disposition(name string) string {
 	return mime.FormatMediaType("inline", map[string]string{"filename": name})
 }
 
-// parseForm makes an essence from a form that may have files in it.
+// parseForm makes an archetype from a form that may have files in it.
 func parseForm(t host.Type, body, boundary string) (any, error) {
 	values, files := url.Values{}, map[string][]host.Artifact{}
 	r := multipart.NewReader(strings.NewReader(body), boundary)

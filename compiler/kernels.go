@@ -365,6 +365,14 @@ func (g *generator) kernelCode(name string) kernel {
 				row .len n != if `+g.words("row ")+` i f64.convert_i32_u $num_to_str $concat `+g.words(" has ")+` $concat row .len f64.convert_i32_u $num_to_str $concat
 				`+g.words(" values, not ")+` $concat n f64.convert_i32_u $num_to_str $concat $doom unreachable end`+
 				count("j", "n", `q row .data j #`+width+` << + `+load[arg(1)]+` f32.demote_f64 f32.store q #4 + =q`)) + " c"}
+	case "words_join": // (words[], between)
+		return kernel{"a:i s:i", "i", "i:i n:i t:i r:i p:i w:i", `a .len =n n if n #1 - s .len * =t end ` +
+			count("i", "n", "t a .data i #3 << + i32.load .len + =t") + ` t #1 << #4 + $alloc =r r t i32.store r #4 + =p ` +
+			count("i", "n", `i if p s #4 + s .len #1 << memory.copy p s .len #1 << + =p end
+				a .data i #3 << + i32.load =w p w #4 + w .len #1 << memory.copy p w .len #1 << + =p`) + " r"}
+	case "words_units": // of UTF-16, as numbers -> words
+		return kernel{"a:i", "i", "i:i n:i r:i", "a .len =n n #1 << #4 + $alloc =r r n i32.store " +
+			count("i", "n", "r i #1 << + a .data i #3 << + f64.load i32.trunc_sat_f64_s i32.store16 4") + " r"}
 	case "to_hex":
 		digit := func(offset int, value string) string {
 			return fmt.Sprintf(" q %s :d #48 + d #9 > #39 * + i32.store16 %d", value, offset)

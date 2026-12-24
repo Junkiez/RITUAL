@@ -385,19 +385,19 @@ func (p *tomlParser) document() map[string]any {
 type tomlWriter struct {
 	*writer
 	p      *Program
-	around map[uintptr]bool // the essences around the current value
+	around map[uintptr]bool // the archetypes around the current value
 }
 
 func (p *Program) toTOML(w *writer, v any, t string) {
 	tw := &tomlWriter{w, p, map[uintptr]bool{}}
-	essence, _ := v.(map[string]any)
-	tw.within(essence, func() { tw.section(essence, t, "") })
+	archetype, _ := v.(map[string]any)
+	tw.within(archetype, func() { tw.section(archetype, t, "") })
 }
 
-func (w *tomlWriter) within(essence map[string]any, fn func()) {
-	self := reflect.ValueOf(essence).Pointer()
+func (w *tomlWriter) within(archetype map[string]any, fn func()) {
+	self := reflect.ValueOf(archetype).Pointer()
 	if w.around[self] {
-		w.err = cmp.Or[error](w.err, &Error{"TypeError", "this essence contains itself, so it cannot become TOML"})
+		w.err = cmp.Or[error](w.err, &Error{"TypeError", "this archetype contains itself, so it cannot become TOML"})
 		return
 	}
 	w.around[self] = true
@@ -448,7 +448,7 @@ func (w *tomlWriter) inline(v any, t string) {
 	case string:
 		w.add(tomlQuote(v))
 	case map[string]any:
-		fields := w.p.types.Essences[t]
+		fields := w.p.types.Archetypes[t]
 		if len(fields) == 0 {
 			w.add("{}")
 			return
@@ -467,20 +467,20 @@ func (w *tomlWriter) inline(v any, t string) {
 	}
 }
 
-func (w *tomlWriter) section(essence map[string]any, t, path string) {
-	isEssence := func(t string) bool { _, ok := w.p.types.Essences[t]; return ok }
-	fields := w.p.types.Essences[t]
+func (w *tomlWriter) section(archetype map[string]any, t, path string) {
+	isArchetype := func(t string) bool { _, ok := w.p.types.Archetypes[t]; return ok }
+	fields := w.p.types.Archetypes[t]
 	isSection := func(f [2]string) bool {
-		if isArray(f[1]) && isEssence(elem(f[1])) {
-			items, _ := essence[f[0]].([]any)
+		if isArray(f[1]) && isArchetype(elem(f[1])) {
+			items, _ := archetype[f[0]].([]any)
 			return len(items) > 0
 		}
-		return isEssence(f[1])
+		return isArchetype(f[1])
 	}
 	for _, f := range fields {
 		if !isSection(f) {
 			w.add(tomlKey(f[0]) + " = ")
-			w.inline(essence[f[0]], f[1])
+			w.inline(archetype[f[0]], f[1])
 			w.add("\n")
 		}
 	}
@@ -489,11 +489,11 @@ func (w *tomlWriter) section(essence map[string]any, t, path string) {
 			continue
 		}
 		name, open, end, inner := path+tomlKey(f[0]), "[", "]", f[1]
-		items, many := essence[f[0]].([]any)
+		items, many := archetype[f[0]].([]any)
 		if many {
 			open, end, inner = "[[", "]]", elem(f[1])
 		} else {
-			items = []any{essence[f[0]]}
+			items = []any{archetype[f[0]]}
 		}
 		for _, item := range items {
 			if w.err != nil {

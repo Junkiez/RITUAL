@@ -1,0 +1,214 @@
+// The generator's state, and what all of its parts use to write code: locals, variables,
+// memory, and functions that a program only gets if it uses them.
+
+summon { Func, Program, Stmt, Var } from "./tree.rit";
+summon { base, elem, isArray, isGrid, isMaybe, js, num, rankOf, shiftOf } from "./types.rit";
+summon { Checker, isNumbers } from "./scope.rit";
+summon { hasRule } from "./rules.rit";
+summon { Code, Module, f64Const, instruct, none, typeByte, u32 } from "./wasm.rit";
+
+// Block depths that banish and continue jump to, or labels in a ritual that waits.
+reveal archetype Loop { brk, next, scope, waits: thuth }
+// Where a falter goes: a block depth, or a label in a ritual that waits.
+reveal archetype Handler { target, scope, waits: thuth }
+reveal archetype Region { record, outer }  // for a loop that frees memory; see compiler/regions.go
+// For a ritual that waits: the local with the number of the current block, block depths, and
+// how many labels there are.
+reveal archetype Waiter { pc, top, suspend, labels }
+
+reveal archetype Generator {
+  c: Checker, prog: Program, killable: thuth, always: thuth,
+  code: Code,                    // of the current function
+  mod: Module,
+  index: tome<words, number>,    // runtime functions, imports and kernels
+  literals: tome<words, number>, // words -> address
+  tables: tome<words, number>,   // runes -> address of a table with pointers to their names
+  texts: words[],                // types that become words and the like; val_to_str takes an index into it
+  fn: Func, calm: Func,
+  freeNumbers: number[], freeOthers: number[], // reusable temporaries of the current function
+  loops: Loop[],
+  scopes: Stmt[][],              // what is buried in each open block
+  handlers: Handler[],           // open salvages
+  w: Waiter?,                    // for a ritual that waits
+  waits: thuth,                  // whether any ritual does
+  shift,                         // where the variables start among the locals
+  kernels: words[], nextFn,
+  regions: thuth, regs: Region[],
+  declared,                      // how many locals of the current function the program declares
+  logAt, sweepAt,                // addresses for loops that free memory
+
+  // For gradients:
+  taping: thuth,                 // compiling a version that records what it does
+  quiet: thuth,                  // but not now
+  cells: tome<number, number>,   // the local with the cell of each variable, by index
+  tapes: Func[],                 // that need such a version
+  declares: tome<number, number>, // how many locals a function had before it was compiled
+  adKinds: words[],              // kernels that go through records
+  tapeAt, nodesAt
+}
+
+reveal ritual valType(t: words): words { give num(t) === "number" ? "f" : "i"; }
+reveal ritual isPointer(g: Generator, given: words): thuth {
+  immortal t = base(given);
+  give t === "words" || isArray(t) || isGrid(t) || t === "$frame" || g.c.archetypes.has(t) || g.c.spirits.has(t);
+}
+
+// ---- Helpers ----
+
+reveal ritual op(g: Generator, name: words) { instruct(g.code, name, none); }
+reveal ritual opWith(g: Generator, name: words, n) { instruct(g.code, name, n); }
+reveal ritual constant(g: Generator, n) { instruct(g.code, "i32.const", n); }
+reveal ritual real(g: Generator, n) { f64Const(g.code, n); }
+reveal ritual callOf(g: Generator, name: words) { instruct(g.code, "call", g.index[name]); }
+reveal ritual blockType(t: words): number { give typeByte(valType(t)); }
+
+// The index of a kernel, which gets compiled later.
+reveal ritual kernel(g: Generator, name: words): number {
+  ask (!g.index.has(name)) {
+    g.index[name] = g.nextFn;
+    g.nextFn++;
+    g.kernels.push(name);
+  }
+  give g.index[name];
+}
+reveal ritual callKernel(g: Generator, name: words) {
+  instruct(g.code, "call", kernel(g, g.taping && !g.quiet && hasRule(name) ? "t:" + name : name));
+}
+
+// Reserves a scratch local; release makes it available again.
+reveal ritual temp(g: Generator, t: words): number {
+  immortal free = num(t) === "number" ? g.freeNumbers : g.freeOthers;
+  ask (free.length > 0) give free.pop();
+  g.fn.locals.push(num(t) === "number" ? "number" : "thuth");
+  give g.fn.locals.length - 1 + g.shift;
+}
+reveal ritual pointer(g: Generator): number { give temp(g, "thuth"); }
+reveal ritual release(g: Generator, t: words, i) { ask (num(t) === "number") g.freeNumbers.push(i); else g.freeOthers.push(i); }
+reveal ritual freed(g: Generator, i) { g.freeOthers.push(i); }
+
+ritual align(g: Generator, to) { chant (g.mod.data.length % to !== 0) g.mod.data.push(0); }
+reveal ritual reserve(g: Generator, size): number {
+  align(g, 8);
+  immortal at = g.mod.data.length;
+  chant (mortal i = 0; i < size; i++) g.mod.data.push(0);
+  give at;
+}
+
+// Places words in the data and gives their address.
+reveal ritual intern(g: Generator, s: words): number {
+  ask (g.literals.has(s)) give g.literals[s];
+  align(g, 4);
+  immortal data = g.mod.data;
+  immortal at = data.length;
+  g.literals[s] = at;
+  u32(data, s.length);
+  chant (mortal i = 0; i < s.length; i++) {
+    immortal c = s.charCodeAt(i);
+    data.push(c & 255);
+    data.push(c >> 8);
+  }
+  give at;
+}
+reveal ritual literal(g: Generator, s: words) { constant(g, intern(g, s)); }
+
+// The address of an array of pointers to the names of runes.
+reveal ritual runeTable(g: Generator, t: words): number {
+  ask (!g.tables.has(t)) {
+    immortal names = g.c.runes[t].names.map(n => intern(g, n));
+    align(g, 4);
+    g.tables[t] = g.mod.data.length;
+    chant (immortal n of names) u32(g.mod.data, n);
+  }
+  give g.tables[t];
+}
+
+reveal ritual getVar(g: Generator, v: Var) { ask (v.global) opWith(g, "global.get", v.index + 1); else opWith(g, "local.get", v.index + g.shift); }
+reveal ritual setVar(g: Generator, v: Var) { ask (v.global) opWith(g, "global.set", v.index + 1); else opWith(g, "local.set", v.index + g.shift); }
+
+reveal ritual load(g: Generator, t: words, offset) { opWith(g, num(t) === "number" ? "f64.load" : "i32.load", offset); }
+reveal ritual store(g: Generator, t: words, offset) { opWith(g, num(t) === "number" ? "f64.store" : "i32.store", offset); }
+
+// Calls a function for arrays of type t, such as "elem".
+reveal ritual onArray(g: Generator, name: words, t: words) {
+  immortal shift = shiftOf(elem(t));
+  ask (shift !== 3 || g.regions && (name === "slot" || name === "elem_w")) callKernel(g, `${name}:${shift}`);
+  else callOf(g, name);
+}
+
+// Reads an element of an array of type t; its address is on the stack.
+reveal ritual loadElem(g: Generator, t: words) {
+  divine (elem(t)) {
+    "float" => { op(g, "f32.load"); op(g, "f64.promote_f32"); }
+    "byte" => { op(g, "i32.load8_u"); op(g, "f64.convert_i32_u"); }
+    "tiny" => { op(g, "i32.load8_s"); op(g, "f64.convert_i32_s"); }
+    "half" => { op(g, "i32.load16_u"); callKernel(g, "half_num"); }
+    else => load(g, elem(t), 0);
+  }
+}
+reveal ritual storeElem(g: Generator, t: words, offset) {
+  divine (elem(t)) {
+    "float" => { op(g, "f32.demote_f64"); opWith(g, "f32.store", offset); }
+    "byte", "tiny" => { callOf(g, "to_int"); opWith(g, "i32.store8", offset); }
+    "half" => { callKernel(g, "num_half"); opWith(g, "i32.store16", offset); }
+    else => store(g, elem(t), offset);
+  }
+}
+
+// Rounds the number on the stack to what a t can hold.
+reveal ritual narrow(g: Generator, t: words) {
+  divine (t) {
+    "float" => { op(g, "f32.demote_f64"); op(g, "f64.promote_f32"); }
+    "byte" => { callOf(g, "to_int"); constant(g, 255); op(g, "i32.and"); op(g, "f64.convert_i32_u"); }
+    "tiny" => { callOf(g, "to_int"); op(g, "i32.extend8_s"); op(g, "f64.convert_i32_s"); }
+    "half" => { callKernel(g, "num_half"); callKernel(g, "half_num"); }
+    else => { }
+  }
+}
+
+// Converts the value of type t on top of the stack.
+reveal ritual toWords(g: Generator, t: words) {
+  ask (t === "words") give;
+  ask (t === "number") callOf(g, "num_to_str");
+  else ask (t === "thuth") {
+    opWith(g, "if", 0x7F);
+    literal(g, "true");
+    op(g, "else");
+    literal(g, "false");
+    op(g, "end");
+  } else ask (g.c.runes.has(t)) {
+    constant(g, 2);
+    op(g, "i32.shl");
+    opWith(g, "i32.load", runeTable(g, t));
+  } else {
+    typeIndex(g, t);
+    callOf(g, "val_to_str");
+  }
+}
+
+// Pushes the index of t in the metadata.
+reveal ritual typeIndex(g: Generator, t: words) {
+  immortal name = js(t);
+  ask (!g.texts.includes(name)) g.texts.push(name);
+  constant(g, g.texts.indexOf(name));
+}
+
+// Turns the value of type t on top of the stack into 1 or 0.
+reveal ritual truthy(g: Generator, t: words) {
+  ask (t === "thuth") give;
+  ask (isMaybe(t)) { constant(g, 0); op(g, "i32.ne"); }
+  else ask (t === "number") { op(g, "f64.abs"); real(g, 0); op(g, "f64.gt"); } // not for 0, -0 and NaN
+  else ask (t === "words") { op(g, "i32.load"); constant(g, 0); op(g, "i32.ne"); }
+  else { op(g, "drop"); constant(g, 1); } // arrays
+}
+
+
+// Which objects can move while a ritual runs, and how they are laid out: the size of the
+// header and the shift, or 0 for words.
+reveal ritual isMovable(t: words): thuth { give t === "words" || isNumbers(t); }
+reveal ritual moveLayout(t: words): number {
+  ask (t === "words") give 0;
+  give (isGrid(t) ? 12 + 4 * rankOf(t) + 7 & -8 : 16) << 4 | shiftOf(elem(t));
+}
+
+// The address of words, as an operand of a kernel.
+reveal ritual said(g: Generator, s: words): words { give `#${intern(g, s)}`; }

@@ -3,21 +3,25 @@ package host
 import (
 	"encoding/binary"
 	"math"
+	"slices"
+	"strings"
 
 	"github.com/tetratelabs/wazero/api"
 )
 
 // metadata is what the compiler stores in the "ritual" section of a program.
 type metadata struct {
-	Killable bool                   `json:"killable"`
-	Main     bool                   `json:"main"`
-	Exports  map[string]signature   `json:"exports"`
-	Imports  map[string]signature   `json:"imports"`
-	Runes    map[string][]string    `json:"runes"`
-	Essences map[string][][2]string `json:"essences"` // name and type of each field
-	Texts    []string               `json:"texts"`
-	Globals  []slot                 `json:"globals"`
-	Frames   map[int32]struct {
+	Killable   bool                   `json:"killable"`
+	Main       bool                   `json:"main"`
+	Exports    map[string]signature   `json:"exports"`
+	Imports    map[string]signature   `json:"imports"`
+	Runes      map[string][]string    `json:"runes"`
+	Archetypes map[string][][2]string `json:"archetypes"` // name and type of each field
+	Kinds      []string               `json:"kinds"`      // archetypes of spirits, by tag; see compiler/spirits.go
+	Spirits    []string               `json:"spirits"`
+	Texts      []string               `json:"texts"`
+	Globals    []slot                 `json:"globals"`
+	Frames     map[int32]struct {
 		Vars            uint32
 		Refs            []slot
 		Result, Falters string
@@ -93,6 +97,7 @@ type heap struct {
 	globals      []root32
 	leaves       map[*leaf]bool // that Go has yet to complete
 	layouts      map[string]*layout
+	kinds        []*layout // of the archetypes of spirits, by tag
 	frame        *layout
 }
 
@@ -108,17 +113,20 @@ type layoutKind int
 const (
 	kindString layoutKind = iota
 	kindArray
-	kindEssence
+	kindArchetype
 	kindFrame
+	kindSpirit
 )
 
 // layout describes what a pointer refers to.
 type layout struct {
 	kind layoutKind
 	elem *layout // of an array, or nil if the elements are not pointers
-	size uint32  // of an essence, or the header of an array
+	size uint32  // of an archetype, or the header of an array
 	each uint32  // size of an element
 	refs []ref
+
+	before uint32 // bytes in front of an archetype, for its tag
 }
 
 type ref struct {
@@ -139,6 +147,13 @@ func (h *heap) init(p *Program, min int) {
 	h.layouts = map[string]*layout{}
 	h.frame = &layout{kind: kindFrame}
 	h.layouts["$frame"] = h.frame
+	for _, s := range p.types.Spirits {
+		h.layouts[s] = &layout{kind: kindSpirit}
+	}
+	h.kinds = []*layout{nil}
+	for _, k := range p.types.Kinds {
+		h.kinds = append(h.kinds, h.layout(p, k))
+	}
 	for _, g := range p.types.Globals {
 		h.globals = append(h.globals, root32{global(formatNumber(float64(g.Index))), h.layout(p, g.Type)})
 	}
@@ -159,19 +174,23 @@ func (h *heap) release(l *leaf) bool {
 
 // layout returns nil for types that are not pointers.
 func (h *heap) layout(p *Program, t string) *layout {
+	t = strings.TrimSuffix(t, "?")
 	if l, ok := h.layouts[t]; ok {
 		return l
 	}
 	var l *layout
-	fields, isEssence := p.types.Essences[t]
+	fields, isArchetype := p.types.Archetypes[t]
 	switch {
 	case isArray(t):
 		l = &layout{kind: kindArray, size: 12, each: uint32(elemSize(t))}
 		if isGrid(t) {
 			l.size = uint32(12+4*rank(t)+7) &^ 7
 		}
-	case isEssence:
-		l = &layout{kind: kindEssence, size: uint32(max(len(fields), 1)) * 8}
+	case isArchetype:
+		l = &layout{kind: kindArchetype, size: uint32(max(len(fields), 1)) * 8}
+		if slices.Contains(p.types.Kinds, t) {
+			l.before = 8
+		}
 	case t == "string":
 		l = &layout{kind: kindString}
 	}
@@ -236,6 +255,9 @@ func (p *Program) collect() {
 		if moved[(ptr-start)/8] {
 			return get(old[ptr:])
 		}
+		if l.kind == kindSpirit {
+			l = h.kinds[get(old[ptr-8:])]
+		}
 		var to uint32
 		switch l.kind {
 		case kindString:
@@ -248,8 +270,8 @@ func (p *Program) collect() {
 			data := copy(get(old[ptr+8:]), length*l.each, room*l.each)
 			put(out[to+4:], room)
 			put(out[to+8:], start+data)
-		case kindEssence:
-			to = copy(ptr, l.size, l.size)
+		case kindArchetype:
+			to = copy(ptr-l.before, l.size+l.before, l.size+l.before) + l.before
 		case kindFrame:
 			size := uint32(frameVars) // nobody needs the variables of a ritual that has ended
 			if get(old[ptr+frameStatus:]) == statusPending {
@@ -289,7 +311,7 @@ func (p *Program) collect() {
 			for i := range get(out[at:]) {
 				fix(data+i*8, l.elem)
 			}
-		case kindEssence:
+		case kindArchetype:
 			for _, r := range l.refs {
 				fix(at+r.offset, r.layout)
 			}

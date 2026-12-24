@@ -145,7 +145,7 @@ func TestInterop(t *testing.T) {
 		{"unknown rune", `runes Phase { Dawn, Dusk } reveal ritual f(p: Phase) {}`, `x.f("Noon")`, `TypeError: "Noon" is not one of the Phase runes (Dawn, Dusk)`},
 		{"missing summon", `summon ritual nowhere(); nowhere()`, "", "Error: summoned ritual 'nowhere' was not found"},
 		{"type names inside names", `runes swords { a } reveal ritual f(s: swords): swords { give s }`, `x.f("a")`, `"a"`},
-		{"essences", `essence Candle { x: number, y, color: words, lit: thuth, phase: Phase, }
+		{"archetypes", `archetype Candle { x: number, y, color: words, lit: thuth, phase: Phase, }
 			runes Phase { Dawn, Dusk }
 			immortal y = 5
 			ritual light(c: Candle): Candle { c.lit = yes; give c }
@@ -156,9 +156,9 @@ func TestInterop(t *testing.T) {
 			console.log(c, [c.x], evoke Candle { x: 0, y: 0, color: "", lit: no, phase: Phase.Dawn } === c)
 			ask (c.lit && c.y > 6) console.log("lit")`, "",
 			"true 3 5 7 red! 4 true true\nCandle { x: 5, y: 7, color: \"red!\", lit: true, phase: Dusk } 5 false\nlit"},
-		{"essences inside essences", `essence Point { x, y }
-			essence Line { from: Point, to: Point, PI: words }
-			essence Tree { name: words, kids: Tree[] }
+		{"archetypes inside archetypes", `archetype Point { x, y }
+			archetype Line { from: Point, to: Point, PI: words }
+			archetype Tree { name: words, kids: Tree[] }
 			ritual point(x, y): Point { give evoke Point { x, y } }
 			immortal l = evoke Line { from: point(1, 2), to: point(3, 4), PI: "pi" }
 			l.to.x *= 10
@@ -177,19 +177,19 @@ func TestInterop(t *testing.T) {
 			console.log(ps)`, "",
 			"pi 1 3 39 -1\nTree { name: \"a\", kids: [Tree { name: \"b\", kids: [] }, Tree { ... }] } b\n" +
 				"Point { x: 1, y: 3 },Point { x: 30, y: 4 },Point { x: 8, y: -1 }"},
-		{"essences interop", `essence Item { name: words, tags: words[], on: thuth, n }
-			essence Bag { items: Item[] }
+		{"archetypes interop", `archetype Item { name: words, tags: words[], on: thuth, n }
+			archetype Bag { items: Item[] }
 			reveal ritual add(b: Bag, i: Item): Bag { b.items.push(i); i.n++; give b }
 			reveal ritual same(a: Item, b: Item): thuth { give a === b }`,
 			`(() => { const i = { name: "é", tags: ["t"], on: true, n: 1.5 }, b = x.add({ items: [i] }, i);
 				return [b, b.items[0] === b.items[1], i.n, x.same(i, i), x.same(i, { ...i })]; })()`,
 			`[{"items":[{"name":"é","tags":["t"],"on":true,"n":2.5},{"name":"é","tags":["t"],"on":true,"n":2.5}]},true,1.5,true,false]`},
-		{"cyclic essences interop", `essence Node { id, kids: Node[] } reveal ritual f(n: Node): Node { n.id++; give n.kids[0] }`,
+		{"cyclic archetypes interop", `archetype Node { id, kids: Node[] } reveal ritual f(n: Node): Node { n.id++; give n.kids[0] }`,
 			`(() => { const n = { id: 1, kids: [] }; n.kids.push(n); const r = x.f(n); return [r.id, r.kids[0] === r]; })()`, `[2,true]`},
-		{"essence missing field", `essence P { x, y } reveal ritual f(p: P) {}`, `x.f({ x: 1 })`, "TypeError: this P is missing 'y'"},
-		{"essence wrong value", `essence P { x, y } reveal ritual f(p: P) {}`, `x.f(5)`, "TypeError: expected a P essence, got 5"},
-		{"essence too early", `essence P { x } early(); immortal p = evoke P { x: 1 }; ritual early() { console.log(p.x) }`, "", "Error: this essence was used before it was made"},
-		{"awkward names", `essence constructor { do, of: toString } runes toString { a } reveal ritual f(c: constructor): constructor { c.do++; give c }`,
+		{"archetype missing field", `archetype P { x, y } reveal ritual f(p: P) {}`, `x.f({ x: 1 })`, "TypeError: this P is missing 'y'"},
+		{"archetype wrong value", `archetype P { x, y } reveal ritual f(p: P) {}`, `x.f(5)`, "TypeError: expected a P archetype, got 5"},
+		{"archetype too early", `archetype P { x } early(); immortal p = evoke P { x: 1 }; ritual early() { console.log(p.x) }`, "", "Error: this archetype was used before it was made"},
+		{"awkward names", `archetype constructor { do, of: toString } runes toString { a } reveal ritual f(c: constructor): constructor { c.do++; give c }`,
 			`x.f({ do: 1, of: "a" })`, `{"do":2,"of":"a"}`},
 		{"enchantments", `@logged("fib") @twice
 			ritual fib(n) { give n < 2 ? n : fib(n - 1) + fib(n - 2) }
@@ -207,7 +207,7 @@ func TestInterop(t *testing.T) {
 			@around("x", a, Phase.Dusk) @around("y", "z", Phase.Dawn) ritual hush() { console.log("hush") }
 			console.log(fib(2)); hush(); quiet("L")`, "",
 			"fib\nfib\nfib gave 2\nfib\nfib gave 0\nfib gave 4\n4\nx global a Dusk\ny z Dawn\nhush\nw\nquiet L\nw gave 1"},
-		{"enchantment on other types", `essence P { x } enchantment same { immortal r = unleash(); console.log(r); give r }
+		{"enchantment on other types", `archetype P { x } enchantment same { immortal r = unleash(); console.log(r); give r }
 			@same ritual a(p: P, k: words): P { p.x++; give p }  @same ritual b(): words[] { give ["b"] }  @same ritual c(t: thuth): thuth { give !t }
 			enchantment never { give 7 }  @never reveal ritual d() { console.log("not reached"); give 1 }
 			enchantment again { unleash(); give unleash() }  @again ritual e(): void { console.log("e") }
@@ -240,7 +240,7 @@ func TestInterop(t *testing.T) {
 			ritual health() { give hp + armor }  enchantment same { give unleash() }  @same ritual weak(): thuth { give health() < LOW }
 			curse (weak()) console.log("weak at", hp, armor)
 			hp = 4; armor = 0; hp = 9; hp--; hp -= 7`, "", "weak at 4 0\nweak at 1 0"},
-		{"curse on essences and arrays", `essence Mob { hp, tags: words[] } essence Room { mobs: Mob[], boss: Mob }
+		{"curse on archetypes and arrays", `archetype Mob { hp, tags: words[] } archetype Room { mobs: Mob[], boss: Mob }
 			ritual total(r: Room) { mortal t = r.boss.hp; chant (immortal m of r.mobs) t += m.hp; give t }
 			immortal boss = evoke Mob { hp: 5, tags: [] }
 			immortal room = evoke Room { mobs: [], boss }
@@ -390,41 +390,42 @@ func TestErrors(t *testing.T) {
 		{`enchantment e {} mortal x = 0; @e curse (x) {}`, "only a ritual can be enchanted or warded"},
 		{`sign x`, "'sign' is reserved, but has no power yet"},
 		{`mortal x = new Thing()`, "'new' is spelled 'evoke'"},
-		{`relic P { x }`, "'relic' is spelled 'essence'"},
-		{`essence P { x } mortal p = call P { x: 1 }`, "'call' is spelled 'evoke'"},
-		{`reveal relic P { x }`, "'relic' is spelled 'essence'"},
-		{`essence artifact { x }`, "the name 'artifact' is reserved for files"},
+		{`relic P { x }`, "'relic' is spelled 'archetype'"},
+		{`essence P { x }`, "'essence' is spelled 'archetype'"},
+		{`archetype P { x } mortal p = call P { x: 1 }`, "'call' is spelled 'evoke'"},
+		{`reveal relic P { x }`, "'relic' is spelled 'archetype'"},
+		{`archetype artifact { x }`, "the name 'artifact' is reserved for files"},
 		{`mortal a = evoke artifact { name: "x" }`, "this artifact is missing 'bytes'"},
-		{`mortal a = evoke artifact { name: "x", bytes: byte[1], size: 1 }`, "essence 'artifact' has no field 'size'"},
+		{`mortal a = evoke artifact { name: "x", bytes: byte[1], size: 1 }`, "archetype 'artifact' has no field 'size'"},
 		{`@relic(1) ritual f() {}`, "@relic is used like this"},
 		{`@relic @relic ritual f() {}`, "is a relic already"},
-		{`@relic essence P { x }`, "only a ritual can be enchanted"},
-		{`class A {}`, "'class' is spelled 'essence'"},
-		{`mortal x = evoke Thing {}`, "no essence is named 'Thing'"},
-		{`essence P { x } evoke P()`, "expected '{'"},
-		{`essence P {}`, "essence 'P' needs at least one field"},
-		{`essence P { x, x }`, "1:16: essence 'P' already has a field named 'x'"},
-		{`essence P { x: Nope }`, "expected a type"},
-		{`essence P { __proto__ }`, "a field cannot be named"},
-		{`essence P { x } essence P { x }`, "essence 'P' is already declared"},
-		{`essence P { x } runes P { X }`, "'P' is already declared as runes"},
-		{`essence P { x } ritual P() {}`, "'P' is already declared as an essence"},
-		{`essence P { x } mortal P = 1`, "'P' is already declared as an essence"},
-		{`essence any { x }`, "an essence cannot be named 'any'"},
-		{`{ essence P { x } }`, "essences can only be declared at the top level"},
-		{`essence A { b: B } essence B { a: A }`, "essence 'A' can never be made"},
-		{`essence P { x, y } evoke P { x: 1 }`, "1:20: this P is missing 'y'"},
-		{`essence P { x } evoke P { x: 1, x: 2 }`, "'x' is given twice"},
-		{`essence P { x } evoke P { x: 1, z: 2 }`, "essence 'P' has no field 'z'"},
-		{`essence P { x } evoke P { x: "1" }`, "expected number, got words"},
-		{`essence P { x } evoke P { x }`, "'x' is not defined"},
-		{`essence P { x } immortal p = evoke P { x: 1 }; p.z`, "essence 'P' has no field 'z'"},
-		{`essence P { x } immortal p = evoke P { x: 1 }; p.x = "a"`, "cannot assign words to number"},
-		{`essence P { x } immortal p = evoke P { x: 1 }; p = evoke P { x: 2 }`, "it is immortal"},
-		{`essence P { x } immortal p = evoke P { x: 1 }; ask (p) {}`, "P is neither yes nor no; ask about"},
-		{`essence P { x } mortal p: P`, "needs a value"},
-		{`essence P { x } P.x`, "'P' is a kind of essence; make one with"},
-		{`essence P { x } ritual f() { give evoke P { x: 1 } }`, "annotate the result: ritual f(...): P"},
+		{`@relic archetype P { x }`, "only a ritual can be enchanted"},
+		{`class A {}`, "'class' is spelled 'archetype'"},
+		{`mortal x = evoke Thing {}`, "no archetype is named 'Thing'"},
+		{`archetype P { x } evoke P()`, "expected '{'"},
+		{`archetype P {}`, "archetype 'P' needs at least one field"},
+		{`archetype P { x, x }`, "1:18: archetype 'P' already has a field named 'x'"},
+		{`archetype P { x: Nope }`, "expected a type"},
+		{`archetype P { __proto__ }`, "a field cannot be named"},
+		{`archetype P { x } archetype P { x }`, "archetype 'P' is already declared"},
+		{`archetype P { x } runes P { X }`, "'P' is already declared as runes"},
+		{`archetype P { x } ritual P() {}`, "'P' is already declared as an archetype"},
+		{`archetype P { x } mortal P = 1`, "'P' is already declared as an archetype"},
+		{`archetype any { x }`, "an archetype cannot be named 'any'"},
+		{`{ archetype P { x } }`, "archetypes can only be declared at the top level"},
+		{`archetype A { b: B } archetype B { a: A }`, "archetype 'A' can never be made"},
+		{`archetype P { x, y } evoke P { x: 1 }`, "1:22: this P is missing 'y'"},
+		{`archetype P { x } evoke P { x: 1, x: 2 }`, "'x' is given twice"},
+		{`archetype P { x } evoke P { x: 1, z: 2 }`, "archetype 'P' has no field 'z'"},
+		{`archetype P { x } evoke P { x: "1" }`, "expected number, got words"},
+		{`archetype P { x } evoke P { x }`, "'x' is not defined"},
+		{`archetype P { x } immortal p = evoke P { x: 1 }; p.z`, "archetype 'P' has no field 'z'"},
+		{`archetype P { x } immortal p = evoke P { x: 1 }; p.x = "a"`, "cannot assign words to number"},
+		{`archetype P { x } immortal p = evoke P { x: 1 }; p = evoke P { x: 2 }`, "it is immortal"},
+		{`archetype P { x } immortal p = evoke P { x: 1 }; ask (p) {}`, "P is neither yes nor no; ask about"},
+		{`archetype P { x } mortal p: P`, "needs a value"},
+		{`archetype P { x } P.x`, "'P' is a kind of archetype; make one with"},
+		{`archetype P { x } ritual f() { give evoke P { x: 1 } }`, "annotate the result: ritual f(...): P"},
 		{`mortal a = [1]; a.length = 0`, "'length' cannot be changed"},
 		{`Math.PI = 3`, "'PI' cannot be changed"},
 		{`mortal n = 0x`, "malformed number"},
@@ -448,11 +449,12 @@ func FuzzCompile(f *testing.F) {
 	f.Add(conformanceSource(f))
 	f.Add("reveal ritual f(a: words[]): words { give `x${a[0]}` }")
 	f.Add("immortal m = matrix[2, 2].map((_, i, j) => i * j).map(x => x / 2); chant (mortal i, x := range(1, 9, 2).filter((x, i) => x > i)) { ask (i) banish; console.log(`${x}`) } console.log(`${[\"a\"].map(s => s + s).reduce((a, s, i) => a + s + i, \"\")}${sum(range(3))}${m.some(x => x > 1)}`)")
-	f.Add("essence P { x, k: P[] } mortal p = evoke P { x: 1, k: [] }; p.x += p.k.length; console.log(`${evoke P { x: 2, k: [p] }.k}`)")
+	f.Add("archetype P { x, k: P[] } mortal p = evoke P { x: 1, k: [] }; p.x += p.k.length; console.log(`${evoke P { x: 2, k: [p] }.k}`)")
 	f.Add("enchantment e(a: words) { console.log(`${a}`); give unleash() } ward c(n) { ask (n) doom \"x\" } @e(\"q\") @c reveal ritual f(n) { give n }")
-	f.Add("essence P { x } mortal n = 0, p = evoke P { x: 1 }; ritual f() { give n + p.x } curse (f() > 3) { n = 0; banish } ward w(a) { doom a } @w ritual g(a) { n++; p.x += a }")
+	f.Add("archetype P { x } mortal n = 0, p = evoke P { x: 1 }; ritual f() { give n + p.x } curse (f() > 3) { n = 0; banish } ward w(a) { doom a } @w ritual g(a) { n++; p.x += a }")
 	f.Add(vecSrc + "mortal p = v(1, 2); p += p * 2; console.log(`${p > -p} ${p @ p}`)")
 	f.Add("ritual f<T>(x: T[], g: T): T { give x[0]; } mortal d: tome<words, tome<number, words>> = { \"a\": { 1: \"b\" } }; d[\"b\"] = {}; d[\"a\"][1] += f([\"c\"], \"d\"); chant (immortal k, v := d) tell(k, v.keys().sort(x => -x)); mortal v = transmute([1, 2] + 0, [3, 4] + 0, (a, b) => a * b); v = attention([[1, 2]], [[1, 2]], [[1, 2]], past(1)).row(0); tell(condense(v, (s, x) => s + x, 0), rotate([[1, 2]], 1))")
+	f.Add(spiritSrc + "mortal e: Expr = num(1); ask (e is Num && e.at > 0) tell(e); divine (e) { Num n, Add => tell(n.at); else => {} } ask (immortal x := find([\"a\"], \"a\")) tell(x ?? \"\"); mortal l: Expr?[] = [void, e]; divine (l[0]) { void => {} Num, Add, Neg y => tell(y.at); } tell([\"a\"].join(), String.fromCharCode(65), fromUtf8(toUtf8(\"b\")))")
 	f.Add(pipeSrc + "5 |> double |> (x => later(x) * 2) |> tell; [1] |> map(double) |> sum |> risky salvage 1 |> tell")
 	f.Fuzz(func(t *testing.T, src string) {
 		Compile(src) // must return an error rather than panic
@@ -466,7 +468,7 @@ func TestJSModule(t *testing.T) {
 		summon ritual parseFloat(s: words): number;
 		summon ritual later();
 		runes Mood { Calm, Wild }
-		essence Point { x, y: number, tags: words[] }
+		archetype Point { x, y: number, tags: words[] }
 		reveal ritual point(): Point { give evoke Point { x: 1, y: 2, tags: [] } }
 		ward c(from) { ask (from > 9) doom "no" }
 		reveal ritual mood(): Mood { give Mood.Wild }

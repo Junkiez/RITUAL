@@ -1,0 +1,104 @@
+// What the conditions of curses depend on, like compiler/signals.go.
+//
+// A source is "var N" for a global, "Archetype.field", or the type of an array.
+
+summon { Pos, Problem } from "./lexer.rit";
+summon { Curse, Expr, Func, Node, Program, Var } from "./tree.rit";
+summon { base, elem, isArray, isGrid } from "./types.rit";
+summon { bad } from "./program.rit";
+summon { Checker, isTensor } from "./scope.rit";
+summon { nodesIn, nodesOf } from "./walk.rit";
+
+reveal ritual varSource(v: Var): words { give "var " + v.name; }
+
+// The sources for a field of an archetype, or of any of a spirit.
+reveal ritual fieldSources(p: Program, t: words, name: words): words[] {
+  immortal i = p.spirits.findIndex(s => s.name === t);
+  give i < 0 ? [t + "." + name] : p.spirits[i].of.map(o => o.t + "." + name);
+}
+
+archetype Search { c: Checker, pos: Pos, out: tome<words, thuth>, seen: tome<words, thuth> }
+
+// All that turning a t into words reads.
+ritual deep(s: Search, given: words) {
+  immortal t = base(given);
+  ask (s.c.spirits.has(t)) { chant (immortal o of s.c.spirits[t].of) deep(s, o.t); give; }
+  ask (isGrid(t)) { s.out[t] = yes; give; }
+  ask (isArray(t)) {
+    ask (s.out.has(t)) give;
+    s.out[t] = yes;
+    deep(s, elem(t));
+    give;
+  }
+  ask (s.c.archetypes.has(t)) chant (immortal f of s.c.archetypes[t].fields) {
+    immortal one = t + "." + f.name;
+    ask (s.out.has(one)) continue;
+    s.out[one] = yes;
+    deep(s, f.t);
+  }
+}
+
+ritual changes(s: Search): Problem { give bad(s.pos, "the condition of a curse must not change anything, nor call a ritual that does"); }
+ritual isLocal(e: Expr): thuth {
+  ask (!(e is Ident)) give no;
+  immortal v = e.v;
+  give v !== void && !v.global;
+}
+ritual isHidden(e: Expr): thuth { give e is Ident && e.name.startsWith(" "); }
+ritual isList(t: words): thuth { give isArray(t) || isGrid(t); }
+
+ritual into(s: Search, f: Func) falters Problem {
+  ask (f.declared) falter bad(s.pos, `a curse cannot watch '${f.name}': only JavaScript knows when its answer changes`);
+  immortal k = `${f.user}`;
+  ask (s.seen.has(k)) give;
+  s.seen[k] = yes;
+  chant (immortal n of nodesOf(f.body)) visit(s, n);
+}
+
+ritual visit(s: Search, n: Node) falters Problem {
+  divine (n) {
+    Ident x => { ask (immortal v := x.v) { ask (v.global && !v.fixed) s.out[varSource(v)] = yes; } }
+    Member x => {
+      ask (x.flow !== void) give;
+      ask (x.field >= 0) chant (immortal one of fieldSources(s.c.prog, x.x.t, x.name)) s.out[one] = yes;
+      else ask (isList(x.x.t)) s.out[x.x.t] = yes;
+    }
+    Index x => { ask (x.swap === void && isList(x.x.t)) s.out[x.x.t] = yes; }
+    ForOf x => { ask (x.to === void) s.out[x.x.t] = yes; }
+    Assign x => { ask (x.swap === void && (!isLocal(x.target) || x.op !== "" && x.call === void && isTensor(x.t))) falter changes(s); }
+    Update x => { ask (x.swap === void && !isLocal(x.target)) falter changes(s); }
+    TemplateLit x => chant (immortal part of x.parts) deep(s, part.t);
+    Binary x => {
+      ask (x.call !== void) give;
+      immortal all = x.op !== "===" && x.op !== "!==";
+      immortal joins = x.op === "+" && x.t === "words";
+      ask (joins || all && isTensor(x.l.t)) deep(s, x.l.t);
+      ask (joins || all && isTensor(x.r.t)) deep(s, x.r.t);
+    }
+    Unary x => { ask (x.call === void) deep(s, x.x.t); }
+    Doom x => deep(s, x.x.t);
+    Falter x => deep(s, x.x.t);
+    Pass x => into(s, x.fn);
+    Call x => {
+      ask (x.flow !== void) give;
+      immortal callee = x.callee;
+      ask (x.builtin === "array.push" && callee is Member && isHidden(callee.x)) give; // the result of a flow
+      ask (immortal f := x.fn) { into(s, f); give; }
+      ask (["array.push", "array.pop", "grid.fill", "descend", "adam"].includes(x.builtin)) falter changes(s);
+      ask (x.builtin === "Math.random") falter bad(s.pos, "a curse cannot watch Math.random()");
+      ask (!x.builtin.includes(".") || x.builtin === "console.log" || x.builtin.endsWith(".imprint") || x.builtin.startsWith("grid.")) {
+        ask (callee is Member) deep(s, callee.x.t);
+        chant (immortal a of x.args) deep(s, a.t);
+      }
+    }
+    else => { }
+  }
+}
+
+// Finds what the condition reads, also through the rituals it calls.
+reveal ritual findSources(c: Checker, cu: Curse) falters Problem {
+  immortal s = evoke Search { c, pos: cu.cond.pos, out: {}, seen: {} };
+  chant (immortal n of nodesIn(cu.cond)) visit(s, n);
+  ask (s.out.length === 0) falter bad(s.pos, "this curse can never change its mind: the condition must read a top-level mortal, a field or an array");
+  cu.sources = s.out;
+}

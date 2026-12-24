@@ -460,8 +460,8 @@ reveal ritual differ(v: vector, h: half[]): number { mortal n = 0; immortal own 
 func TestNewTypes(t *testing.T) {
 	src := `mortal h: half = 0.1; tell(h, h === 0.1, h * 1); h += 1/3; tell(h); immortal hs: half[] = [0.1, 1/3, 65504, 65520, 6e-8, 2049]; tell(hs, hs[1]);
 mortal t: tiny = 127; t++; tell(t); t = -129.9; tell(t); immortal ts: tiny[] = [128, -1, 3.9]; ts[1]--; ts.push(300); tell(ts, ts.length, ts.pop());
-essence Q { h: half, t: tiny, m: half[,], q: tiny[,], s: tiny[] }
-immortal q = evoke Q { h: 0.1, t: -5, m: [[0.1, 0.2]], q: [[-1], [5]], s: [7] }; tell(q); immortal text = JSON.stringify(q); tell(text);
+archetype Q { h: half, t: tiny, m: half[,], q: tiny[,], s: tiny[] }
+immortal q = evoke Q { h: 0.1, t: -5, m: [[0.1, 0.2]], q: [[-1], [5]], s: [7] }; tell(q); immortal text = JSON.imprint(q); tell(text);
 immortal back: Q = JSON.parse(text) salvage (why) { doom why; }; tell(back.m, back.q.shape, back.s, back.h);
 ritual bad(text: words): tiny[] falters words { give JSON.parse(text); } bad("[1, 128]") salvage (why) { tell(why); };
 tell(hs * 2, ts @ ts, floats(q.q) @ q.m, tinies(q.m * 10), halves([1, 2]), q.q.row(1));
@@ -572,13 +572,13 @@ near("%s " + i, g[i], (f_%s(a.reshape(%s)) - f_%s(b.reshape(%s))) / (a[i] - b[i]
 }
 
 func TestGradientPrograms(t *testing.T) {
-	const net = `essence N { a: float, m: matrix[], size, name: words, sub: Sub } essence Sub { h: half, v: vector, k: byte[] } `
+	const net = `archetype N { a: float, m: matrix[], size, name: words, sub: Sub } archetype Sub { h: half, v: vector, k: byte[] } `
 	for _, tt := range []struct{ src, want string }{
 		{net + `ritual f(n: N): number { immortal k = evoke N { a: n.a * 2, m: [n.m[0] * 2, n.m[1]], size: 1, name: "", sub: n.sub }; k.a += 1; k.a *= n.a; give k.a * sum(k.m[0]) + sum(k.m[1]) * k.a + sum(k.sub.v) * n.size; }
 immortal n = evoke N { a: 3, m: [[[1, 2]], [[3]]], size: 5, name: "x", sub: evoke Sub { h: 0.5, v: [1, 2], k: [9] } }; mortal v = 0; tell(gradient(v = f(n))); tell(v, f(n)); tell(zeros(n));`,
 			"a = 117\nm = [[[42, 42]], [[21]]]\nsize = 5\nname = \"x\"\n\n[sub]\nh = 0.5\nv = [5, 5]\nk = [9]\n204 204\na = 0\nm = [[[0, 0]], [[0]]]\nsize = 5\nname = \"x\"\n\n[sub]\nh = 0.5\nv = [0, 0]\nk = [9]"},
 		// The same matrix twice learns once.
-		{`essence T { a: matrix, b: matrix } ritual f(t: T): number { give sum(t.a * t.b * t.b); } immortal m: matrix = [[2]]; tell(gradient(f(evoke T { a: m, b: m })));`, "a = [[12]]\nb = [[0]]"},
+		{`archetype T { a: matrix, b: matrix } ritual f(t: T): number { give sum(t.a * t.b * t.b); } immortal m: matrix = [[2]]; tell(gradient(f(evoke T { a: m, b: m })));`, "a = [[12]]\nb = [[0]]"},
 		{`ritual f(p: vector): number { mortal s = 0; chant (mortal i = 0; i < 30000; i++) { s += p[i % 3] * 0.5; } give s; } tell(gradient(f([1, 2, 3])));`, "5000,5000,5000"},
 		{`ritual f(p): number { mortal k = 0; immortal r = k++ + p; ask (r > 5) give 0; give r * r + k; } tell(gradient(f(2)), gradient(f(9)));`, "4 0"},
 		{`ritual f(p: vector): number { immortal v = float[3]; v[0] = 5; v.push(4); v.pop(); v.fill(2); v[1]++; mortal w = v + 1; w *= 2; give sum(p * w); } tell(gradient(f([1, 2, 3])));`, "6,8,6"},
@@ -616,7 +616,7 @@ immortal n = evoke N { a: 3, m: [[[1, 2]], [[3]]], size: 5, name: "x", sub: evok
 		{`tell(gradient(3));`, "gradient(loss(net, x))"},
 		{`tell(gradient(sum([1, 2])));`, "one of your rituals"},
 		{`ritual h(p: vector): number { give sum(p); } ritual f(p: vector): number { give sum(gradient(h(p))); } tell(gradient(f([1])));`, "it uses gradient() itself"},
-		{`essence S { n: number } descend(evoke S { n: 1 }, evoke S { n: 1 }, 1);`, "nothing to learn in S"},
+		{`archetype S { n: number } descend(evoke S { n: 1 }, evoke S { n: 1 }, 1);`, "nothing to learn in S"},
 		{`descend([1, 2], 3);`, "descend(net, gradient, rate)"},
 	} {
 		if _, err := Compile(tt.src); err == nil || !strings.Contains(err.Error(), tt.want) {
@@ -626,7 +626,7 @@ immortal n = evoke N { a: 3, m: [[[1, 2]], [[3]]], size: 5, name: "x", sub: evok
 }
 
 func TestAdam(t *testing.T) {
-	p := load(t, `essence N { w: matrix, s: float, n: number }
+	p := load(t, `archetype N { w: matrix, s: float, n: number }
 immortal net = evoke N { w: [[1, -2, 3, 0.5, -0.25], [4, 5, 6, 7, 8]], s: 2, n: 1 }; immortal a = zeros(net); immortal b = zeros(net);
 reveal ritual step(g: matrix, s, k, decay): matrix { adam(net, evoke N { w: g, s: s, n: 0 }, a, b, k, 0.1, 0.8, 0.95, 0.00001, decay); give net.w; }
 reveal ritual scale() { give net.s; }`, host.Options{})
@@ -661,9 +661,9 @@ reveal ritual scale() { give net.s; }`, host.Options{})
 
 func TestSafetensors(t *testing.T) {
 	const types = `runes Kind { Small, Large }
-essence Layer { weight: matrix, bias: half[], on: thuth }
-essence Net { name: words, kind: Kind, layers: Layer[], extra: matrix[], q: tiny[,], b: byte[], heads, scale: float, sizes: number[], none: Layer[] }
-essence Slim { layers: Layer[], heads: float, q: half[,], extra: matrix[] } essence A { heads: thuth } essence B { layers: Net[] } essence C { sizes: matrix } essence D { name: Kind }
+archetype Layer { weight: matrix, bias: half[], on: thuth }
+archetype Net { name: words, kind: Kind, layers: Layer[], extra: matrix[], q: tiny[,], b: byte[], heads, scale: float, sizes: number[], none: Layer[] }
+archetype Slim { layers: Layer[], heads: float, q: half[,], extra: matrix[] } archetype A { heads: thuth } archetype B { layers: Net[] } archetype C { sizes: matrix } archetype D { name: Kind }
 immortal net = evoke Net { name: "né\"t", kind: Kind.Large, layers: [evoke Layer { weight: [[1, 2.5]], bias: [0.1], on: yes }, evoke Layer { weight: float[0, 3], bias: [], on: no }],
   extra: [[[1, 2], [3, 4]]], q: [[-1, 5]], b: [1, 255], heads: 4, scale: 0.3, sizes: [1, 1e300], none: [] };
 immortal file = Safetensors.pack(net);
@@ -672,8 +672,8 @@ immortal file = Safetensors.pack(net);
 	for _, r := range []string{"Net", "Slim", "A", "B", "C", "D"} {
 		src += fmt.Sprintf("ritual to%s(f: byte[]): %s falters words { give Safetensors.unpack(f); }\n", r, r)
 	}
-	src += `immortal back = toNet(file) salvage (why) { doom why; }; tell(JSON.stringify(back) === JSON.stringify(net), file.length % 4);
-tell(JSON.stringify(toSlim(file) salvage (why) { doom why; }));
+	src += `immortal back = toNet(file) salvage (why) { doom why; }; tell(JSON.imprint(back) === JSON.imprint(net), file.length % 4);
+tell(JSON.imprint(toSlim(file) salvage (why) { doom why; }));
 toA(file) salvage (why) { tell(why); }; toB(file) salvage (why) { tell(why); }; toC(file) salvage (why) { tell(why); }; toD(file) salvage (why) { tell(why); };
 toA([]) salvage (why) { tell(why); }; toA(file.slice(0, 100)) salvage (why) { tell(why); }; toNet(file.slice(0, file.length - 1)) salvage (why) { tell(why); };`
 	want := `true 0
@@ -694,10 +694,10 @@ this is not safetensors`
 	data := []byte{0x80, 0x3f, 0x20, 0xc0, 0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 7, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 1, 2, 3}
 	file := append(append(binary.LittleEndian.AppendUint64(nil, uint64(len(header))), header...), data...)
 	hexed := fmt.Sprintf("%x", file)
-	src = `essence R { b: vector, i: number, u: matrix, format: words } essence Bad { odd: vector } essence Bad2 { u: byte[,] }
+	src = `archetype R { b: vector, i: number, u: matrix, format: words } archetype Bad { odd: vector } archetype Bad2 { u: byte[,] }
 ritual a(f: byte[]): R falters words { give Safetensors.unpack(f); } ritual b(f: byte[]): Bad falters words { give Safetensors.unpack(f); } ritual c(f: byte[]): Bad2 falters words { give Safetensors.unpack(f); }
 immortal f: byte[] = fromHex("` + hexed + `") salvage (why) { doom why; };
-tell(JSON.stringify(a(f) salvage (why) { doom why; })); b(f) salvage (why) { tell(why); }; c(f) salvage (why) { tell(why); };`
+tell(JSON.imprint(a(f) salvage (why) { doom why; })); b(f) salvage (why) { tell(why); }; c(f) salvage (why) { tell(why); };`
 	want = `{"b":[1,-2.5],"i":-2,"u":[[7,-1]],"format":"pt"}
 'odd' holds F8_E4M3, which does not fit float
 'u' holds I32, which does not fit byte`
@@ -706,8 +706,8 @@ tell(JSON.stringify(a(f) salvage (why) { doom why; })); b(f) salvage (why) { tel
 	}
 
 	// Broken headers: both hosts must say the same, and never crash.
-	src = `essence R { a: vector, s: words } ritual read(f: byte[]): R falters words { give Safetensors.unpack(f); }
-ritual attempt(text: words) { immortal f: byte[] = fromHex(text) salvage (why) { doom why; }; immortal r = read(f) salvage (why) { tell(why); give; }; tell(JSON.stringify(r)); }
+	src = `archetype R { a: vector, s: words } ritual read(f: byte[]): R falters words { give Safetensors.unpack(f); }
+ritual attempt(text: words) { immortal f: byte[] = fromHex(text) salvage (why) { doom why; }; immortal r = read(f) salvage (why) { tell(why); give; }; tell(JSON.imprint(r)); }
 `
 	for _, h := range []string{``, `{}`, `[]`, `null`, `1`, `{"a":1}`, `{"a":null}`, `{"__metadata__":[]}`, `{"__metadata__":{"s":1}}`, `{"a":{"dtype":"F32","shape":[2],"data_offsets":[0,8]}}`,
 		`{"a":{"dtype":"F32","shape":[2],"data_offsets":[0,8]},"__metadata__":{"s":"hi"}}`, `{"a":{"dtype":"F32","shape":[2],"data_offsets":[0,7]}}`, `{"a":{"dtype":"F32","shape":[2],"data_offsets":[4,12]}}`,
@@ -723,7 +723,7 @@ ritual attempt(text: words) { immortal f: byte[] = fromHex(text) salvage (why) {
 		t.Errorf("got:\n%s", got)
 	}
 
-	if _, err := Compile(`immortal f = Safetensors.pack([1, 2]);`); err == nil || !strings.Contains(err.Error(), "an essence with names") {
+	if _, err := Compile(`immortal f = Safetensors.pack([1, 2]);`); err == nil || !strings.Contains(err.Error(), "an archetype with names") {
 		t.Error(err)
 	}
 }

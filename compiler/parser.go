@@ -41,20 +41,22 @@ func (p *parser) file() {
 				fail(charms[0].pos, "only a ritual can be enchanted or warded")
 			}
 			if p.at("relic") {
-				fail(p.cur().pos, "'relic' is spelled 'essence' in ritual")
+				fail(p.cur().pos, "'relic' is spelled 'archetype' in ritual")
 			}
 			if p.at("sigil") {
-				fail(reveal.pos, "a sigil needs no 'reveal': it comes along with its essence")
+				fail(reveal.pos, "a sigil needs no 'reveal': it comes along with its archetype")
 			}
-			if !slices.ContainsFunc([]string{"ritual", "essence", "runes", "enchantment", "ward", "mortal", "immortal"}, p.at) {
+			if !slices.ContainsFunc([]string{"ritual", "archetype", "spirit", "runes", "enchantment", "ward", "mortal", "immortal"}, p.at) {
 				fail(reveal.pos, "'reveal' goes in front of a declaration, such as: reveal ritual f() { }")
 			}
 		}
 		switch {
 		case p.at("runes"):
 			p.runesDecl()
-		case p.at("essence"):
-			p.essenceDecl()
+		case p.at("archetype"):
+			p.archetypeDecl()
+		case p.at("spirit"):
+			p.spiritDecl()
 		case p.at("enchantment"):
 			p.enchantmentDecl()
 		case p.at("ward"):
@@ -166,14 +168,22 @@ func (p *parser) typeName() Type {
 		if now := renamed[t.text]; now != "" {
 			fail(t.pos, "'%s' is spelled '%s' in ritual", t.text, now)
 		}
-		fail(t.pos, "expected a type (number, thuth, words, float, half, byte, tiny, vector, matrix, artifact, the name of an essence or some runes, or an array of those), found %s", t.describe())
+		fail(t.pos, "expected a type (number, thuth, words, float, half, byte, tiny, vector, matrix, artifact, the name of an archetype or some runes, or an array of those), found %s", t.describe())
 	}
 	if named != "" {
 		typ = named
 	} else if alias != "" {
 		typ = alias
 	}
-	for p.at("[") {
+	for p.at("[") || p.at("?") {
+		if p.at("?") {
+			if typ.num() == Number || typ == Boolean || p.prog.runeNames[typ] || typ.isMaybe() {
+				fail(p.cur().pos, "%s? does not work: only words, arrays, archetypes, spirits and tomes can be void", typ)
+			}
+			p.advance()
+			typ += "?"
+			continue
+		}
 		pos, commas := p.advance().pos, 0
 		for p.accept(",") {
 			commas++
@@ -393,7 +403,7 @@ func checkTypeName(name token, what string) {
 	}
 }
 
-// property parses a name after a dot or in an essence, where keywords are fine: Math.sign
+// property parses a name after a dot or in an archetype, where keywords are fine: Math.sign
 func (p *parser) property() token {
 	name := p.advance()
 	if name.kind != tIdent && name.kind != tKeyword {
@@ -402,18 +412,18 @@ func (p *parser) property() token {
 	return name
 }
 
-// essenceDecl parses: essence Name { field: type, other: type }
-func (p *parser) essenceDecl() {
+// archetypeDecl parses: archetype Name { field: type, other: type }
+func (p *parser) archetypeDecl() {
 	p.advance()
 	name := p.ident()
-	checkTypeName(name, "an essence")
+	checkTypeName(name, "an archetype")
 	p.declare(name)
-	r := &Essence{Name: p.prog.typeName(name.text, name.pos), Pos: name.pos}
+	r := &Archetype{Name: p.prog.typeName(name.text, name.pos), Pos: name.pos}
 	p.expect("{")
 	for !p.at("}") {
 		n := p.property()
 		if r.field(n.text) >= 0 {
-			fail(n.pos, "essence '%s' already has a field named '%s'", r.Name, n.text)
+			fail(n.pos, "archetype '%s' already has a field named '%s'", r.Name, n.text)
 		}
 		if n.text == "__proto__" { // means something else in the JS object
 			fail(n.pos, "a field cannot be named '%s'", n.text)
@@ -429,14 +439,14 @@ func (p *parser) essenceDecl() {
 	}
 	p.expect("}")
 	if len(r.Fields) == 0 {
-		fail(name.pos, "essence '%s' needs at least one field", r.Name)
+		fail(name.pos, "archetype '%s' needs at least one field", r.Name)
 	}
-	p.prog.Essences = append(p.prog.Essences, r)
+	p.prog.Archetypes = append(p.prog.Archetypes, r)
 }
 
-// essenceLit parses what follows "evoke": Name { field: value, sameName }
-func (p *parser) essenceLit(base exprBase) Expr {
-	r := &EssenceLit{exprBase: base, Name: p.ident().text}
+// archetypeLit parses what follows "evoke": Name { field: value, sameName }
+func (p *parser) archetypeLit(base exprBase) Expr {
+	r := &ArchetypeLit{exprBase: base, Name: p.ident().text}
 	if r.Name == artifact {
 		p.prog.useArtifact()
 	}
@@ -567,7 +577,7 @@ func (p *parser) statement() Stmt {
 			d := p.varDecl()
 			p.semicolon()
 			return d
-		case "runes", "essence", "enchantment", "ward", "curse":
+		case "runes", "archetype", "spirit", "enchantment", "ward", "curse":
 			fail(t.pos, "%s can only be declared at the top level", plural(t.text))
 		case "doom":
 			p.advance()
@@ -591,12 +601,9 @@ func (p *parser) statement() Stmt {
 		case "ritual", "reveal", "summon":
 			fail(t.pos, "rituals can only be declared at the top level")
 		case "ask":
-			p.advance()
-			s := &If{Cond: p.parenExpr(), Then: p.statement()}
-			if p.accept("else") {
-				s.Else = p.statement()
-			}
-			return s
+			return p.askStmt()
+		case "divine":
+			return p.divineStmt()
 		case "chant":
 			return p.chantStmt()
 		case "do":
@@ -726,7 +733,7 @@ var assignOps = map[string]string{
 }
 
 var precedence = map[string]int{
-	"||": 1, "&&": 2, "|": 3, "^": 4, "&": 5,
+	"??": 1, "||": 1, "&&": 2, "|": 3, "^": 4, "&": 5,
 	"===": 6, "!==": 6, "==": 6, "!=": 6, "<>": 6,
 	"<": 7, ">": 7, "<=": 7, ">=": 7,
 	"<<": 8, ">>": 8, ">>>": 8,
@@ -791,6 +798,11 @@ func (p *parser) binary(min int) Expr {
 	left := p.unary()
 	for {
 		t := p.cur()
+		if t.kind == tIdent && t.text == "is" && !t.nl && min <= 6 { // x is Circle
+			p.advance()
+			left = &Is{exprBase: exprBase{Pos: t.pos}, X: left, Name: p.ident().text}
+			continue
+		}
 		prec := precedence[t.text]
 		if t.kind != tPunct || prec < min || (t.text == "@" || t.text == "#") && t.nl { // prec is 0 for non-operators; on a new line, @ is an enchantment and # belongs to what follows
 			return left
@@ -799,7 +811,7 @@ func (p *parser) binary(min int) Expr {
 		right := p.binary(prec + 1)
 		base := exprBase{Pos: t.pos}
 		switch t.text {
-		case "&&", "||":
+		case "&&", "||", "??":
 			left = &Logical{exprBase: base, Op: t.text, L: left, R: right}
 		case "==":
 			left = &Binary{exprBase: base, Op: "===", L: left, R: right}
@@ -914,11 +926,13 @@ func (p *parser) primary() Expr {
 			return &BoolLit{base, t.text == "yes"}
 		}
 		switch t.text {
+		case "void":
+			return &VoidLit{base}
 		case "evoke":
-			return p.essenceLit(base)
+			return p.archetypeLit(base)
 		case "sign":
 			fail(t.pos, "'%s' is reserved, but has no power yet", t.text)
-		case "runes", "essence", "enchantment", "ward", "curse":
+		case "runes", "archetype", "spirit", "enchantment", "ward", "curse":
 			fail(t.pos, "%s can only be declared at the top level", plural(t.text))
 		case "unleash":
 			f := p.fn

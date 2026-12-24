@@ -1,0 +1,2592 @@
+// Turns a checked program into a WebAssembly module, like compiler/codegen.go,
+// waiting.go, regions.go, sigils.go and the end of signals.go. The memory layout and the
+// functions that every module contains are in compiler/runtime.go; texts.rit has them.
+
+summon { Pos } from "./lexer.rit";
+summon {
+  Assign, Binary, Block, Bury, Call, Coven, Curse, Declarator, Expr, ExprStmt, Flow, ForOf, Func, Held, Ident, InArray, InField, InLocal, InVar, Index, Is,
+  Logical, Member, Place, Return, Salvage, Stmt, Update, Var, binary as binaryOf, ident, makeFunc
+} from "./tree.rit";
+summon { elem, isArray, isGrid, isMaybe, js, num, rankOf, shiftOf } from "./types.rit";
+summon { Checker, isFloats, isTensor, learns, readFrom } from "./scope.rit";
+summon { derivatives, flatMath } from "./rules.rit";
+summon { whole } from "./notation.rit";
+summon { gridOps, mathConst, mathHost, mathNative } from "./checker.rit";
+summon { fieldSources, varSource } from "./sources.rit";
+summon { allDivert } from "./walk.rit";
+summon { mayWait } from "./effects.rit";
+summon { importLines, runtimeLines } from "./texts.rit";
+summon {
+  Module, WasmExport, WasmFunc, WasmImport, asFloat, assemble, encode, newCode, none
+} from "./wasm.rit";
+summon {
+  Generator, Handler, Loop, Region, Waiter, blockType, callKernel, callOf, constant, freed, getVar, isPointer, literal, load, loadElem, narrow, onArray, op,
+  opWith, pointer, real, release, reserve, setVar, store, storeElem, temp, toWords, truthy, typeIndex, valType
+} from "./emit.rit";
+summon { Slot, closeRegion, escapes, filled, openRegion, putVar, sweep } from "./regions.rit";
+summon { coresModule, kernelFunc } from "./kernels.rit";
+
+// Addresses that every module uses, as in compiler/waiting.go.
+immortal faultFlag = 16;
+immortal faultWhy = 24;
+immortal deadline = 32;
+immortal stepsLeft = 40;
+immortal current = 44;
+immortal turnSteps = 1024;
+
+// Layout of the frame of a ritual that waits.
+immortal frameID = 0;
+immortal frameLimit = 4;
+immortal frameParent = 8;
+immortal frameStatus = 12;
+immortal frameResult = 16;
+immortal frameWhy = 24;
+immortal frameVars = 32; // 8 bytes each
+
+immortal pending = 0;
+immortal finished = 1;
+immortal faltered = 2;
+immortal cancelled = 3;
+immortal stopped = 4;
+
+// States of a curse, kept in a global.
+immortal curseOff = 0;     // not reached yet, or lifted
+immortal curseWaiting = 1; // the condition was "no"
+immortal curseMet = 2;     // the condition was "yes", so it has fired already
+immortal curseRunning = 3;
+
+// ---- The program ----
+
+reveal ritual generate(c: Checker, killable: thuth, always: thuth): byte[] {
+  immortal p = c.prog;
+  immortal calm = makeFunc("$calm", evoke Pos { line: 0, col: 0, file: 0 });
+  immortal mod = evoke Module { imports: [], funcs: [], globals: "i", exports: [], shared: [0], data: [], heap: 0, meta: "", cores: [] };
+  immortal g = evoke Generator {
+    c, prog: p, killable, always, code: newCode(), mod, index: {}, literals: {}, tables: {}, texts: [], fn: p.main, calm, freeNumbers: [], freeOthers: [],
+    loops: [], scopes: [], handlers: [], w: void, waits: no, shift: 0, kernels: [], nextFn: 0, regions: c.tensors || always, regs: [], declared: 0,
+    logAt: 0, sweepAt: 0, taping: no, quiet: no, cells: {}, tapes: [], declares: {}, adKinds: [], tapeAt: 0, nodesAt: 0,
+  };
+  chant (immortal i := range(64)) mod.data.push(i === stepsLeft + 1 ? turnSteps / 256 : 0);
+
+  // Functions: imports first, then the runtime, then the program's own.
+  mortal common = yes;
+  chant (immortal line of importLines) {
+    immortal part = line.split("|");
+    ask (common && part[0] !== "") {
+      common = no;
+      ask (c.matmul) {
+        addImport(g, "cores", "env", "cores", "iiiiii", "i");
+        mod.cores = coresModule(!killable);
+      }
+    }
+    ask (part[0] !== "" && !c.formats.has(part[0])) continue;
+    addImport(g, part[1], "env", part[1], part[2], part[3]);
+  }
+  chant (immortal name of c.mathUsed.keys().sort()) addImport(g, "Math." + name, "Math", name, range(mathHost[name]).map(_ => "f").join(""), "f");
+  immortal defined: Func[] = [];
+  chant (immortal f of p.funcs) {
+    ask (!f.declared) { defined.push(f); continue; }
+    f.user = mod.imports.length;
+    f.id = -1 - f.user;
+    // The result of a distant one arrives later, in a leaf.
+    mod.imports.push(evoke WasmImport { module: "host", name: f.name, params: paramsOf(f) + (f.distant ? "i" : ""), results: f.distant ? "" : resultOf(f.result) });
+  }
+  chant (immortal f of c.arms) defined.push(f);
+  defined.push(p.main);
+  g.waits = defined.some(f => f.waits);
+  chant (immortal i, cu of p.curses) {
+    immortal test = makeFunc("$check", cu.fn.pos);
+    test.watched = cu;
+    test.locals = cu.locals;
+    cu.state = 1 + c.globals.length + i;
+    cu.check = test;
+    defined.push(test);
+  }
+  defined.push(calm);
+  mortal next = mod.imports.length;
+  chant (immortal line of runtimeLines) { g.index[line.split("|")[1]] = next; next++; }
+  chant (immortal f of defined) {
+    f.user = next;
+    next++;
+    ask (f.waits) { f.id = next; next++; }
+  }
+  g.index["resume"] = next;
+  g.nextFn = next + 1;
+
+  chant (immortal v of c.globals) mod.globals += valType(v.t);
+  mod.globals += p.curses.map(_ => "i").join("");
+  chant (immortal line of runtimeLines) {
+    immortal part = line.split("|");
+    g.code = newCode();
+    assemble(g.code, part[5].split(" ").map(w => w.startsWith("$") ? `${g.index[w.substring(1)]}` : w));
+    mod.funcs.push(evoke WasmFunc { name: "$" + part[1], params: part[2], results: part[3], locals: part[4], body: g.code.bytes });
+  }
+  chant (immortal f of defined) {
+    ask (f.waits) waitingFunction(g, f);
+    else mod.funcs.push(compiled(g, f));
+  }
+  resumeAny(g, defined);
+  compileKernels(g);
+
+  immortal given = (evoke WasmExport { name: "$alloc", fn: g.index["alloc"] });
+  mod.exports = [given, evoke WasmExport { name: "$main", fn: p.main.user }, evoke WasmExport { name: "$calm", fn: calm.user },
+    evoke WasmExport { name: "$run", fn: g.index["run"] }, evoke WasmExport { name: "$cancel", fn: g.index["cancel"] }, evoke WasmExport { name: "$deadline", fn: g.index["set_deadline"] }];
+  chant (immortal v of c.globals) ask (isPointer(g, v.t)) mod.shared.push(v.index + 1);
+  chant (immortal f of p.funcs) ask (f.exported) mod.exports.push(evoke WasmExport { name: f.name, fn: f.user });
+  mod.meta = metadata(g, defined);
+  mod.heap = Math.ceil(mod.data.length / 8) * 8;
+  give encode(mod);
+}
+
+ritual compileKernels(g: Generator) {
+  mortal last = -1;
+  chant (mortal i = 0; i < g.kernels.length || last >= 0; i++) { // they may need more of them
+    ask (i === g.kernels.length) { // now all kinds of records are known
+      g.mod.funcs[last] = kernelFunc(g, "ad_run");
+      last = -1;
+      i--;
+      continue;
+    }
+    immortal name = g.kernels[i];
+    ask (name === "ad_run") last = g.mod.funcs.length;
+    g.mod.funcs.push(name === "ad_run" ? noFunc() : name.startsWith("tape:") ? tapeFunction(g, g.tapes[whole(name.substring(5))]) : kernelFunc(g, name));
+  }
+}
+ritual noFunc(): WasmFunc { give evoke WasmFunc { name: "", params: "", results: "", locals: "", body: [] }; }
+
+ritual addImport(g: Generator, name: words, module: words, of_: words, params: words, results: words) {
+  g.index[name] = g.mod.imports.length;
+  g.mod.imports.push(evoke WasmImport { module, name: of_, params, results });
+}
+
+ritual paramsOf(f: Func): words { give f.params.map(prm => valType(prm.t)).join(""); }
+ritual resultOf(t: words): words { give t === "void" ? "" : valType(t); }
+
+ritual compiled(g: Generator, f: Func): WasmFunc {
+  g.code = newCode();
+  g.fn = f;
+  g.freeNumbers = [];
+  g.freeOthers = [];
+  g.regs = [];
+  g.declared = f.locals.length;
+  ask (g.taping) tapeStart(g);
+  else g.declares[f.user] = g.declared;
+  ask (f.recurs) checkTime(g);
+  immortal cu = f.watched;
+  ask (cu !== void) { curseCheck(g, cu); }
+  else ask (f === g.calm) calmCurses(g);
+  else block(g, f.body);
+  ask (f.result !== "void") op(g, "unreachable"); // the checker proved that every path gives something
+  immortal locals = f.locals.slice(f.params.length, f.locals.length).map(t => valType(t)).join("");
+  give evoke WasmFunc { name: f.name, params: paramsOf(f), results: resultOf(f.result), locals, body: g.code.bytes };
+}
+
+// ---- Metadata for the loader ----
+
+immortal digits = "0123456789abcdef";
+
+immortal short: tome<number, words> = { 8: "\\b", 9: "\\t", 10: "\\n", 12: "\\f", 13: "\\r" };
+
+reveal ritual quoted(s: words): words {
+  mortal out = '"';
+  chant (mortal i = 0; i < s.length; i++) {
+    immortal c = s.charCodeAt(i);
+    ask (c === 34 || c === 92) out += "\\" + s[i];
+    else ask (short.has(c)) out += short[c];
+    else ask (c < 32 || c === 38 || c === 60 || c === 62 || c === 0x2028 || c === 0x2029) {
+      out += `\\u${digits[c >> 12]}${digits[c >> 8 & 15]}${digits[c >> 4 & 15]}${digits[c & 15]}`;
+    } else out += s[i];
+  }
+  give out + '"';
+}
+ritual listOf(all: words[]): words { give `[${all.join(",")}]`; }
+ritual objectOf(all: tome<words, words>): words { give `{${all.keys().sort().map(k => quoted(k) + ":" + all[k]).join(",")}}`; }
+
+ritual signature(f: Func): words {
+  give `{"params":${listOf(f.params.map(prm => quoted(js(prm.t))))},"result":${quoted(js(f.result))}${f.falters === "" ? "" : ',"falters":' + quoted(js(f.falters))}${f.waits ? ',"waits":true' : ""}}`;
+}
+
+// What the loader has to know about the frames of a ritual.
+ritual frameOf(g: Generator, f: Func): words {
+  immortal refs: words[] = [];
+  ask (f.id > 0) chant (immortal i, t of f.locals) ask (isPointer(g, t)) refs.push(`[${i},${quoted(js(t))}]`);
+  give `{"vars":${f.id > 0 ? f.locals.length : 0},"refs":${refs.length === 0 ? "null" : listOf(refs)},"result":${quoted(js(f.result))},"falters":${quoted(js(f.falters))}}`;
+}
+
+ritual metadata(g: Generator, defined: Func[]): words {
+  immortal p = g.prog;
+  immortal exports: tome<words, words> = {};
+  immortal imports: tome<words, words> = {};
+  immortal runes_: tome<words, words> = {};
+  immortal archetypes: tome<words, words> = {};
+  chant (immortal f of p.funcs) {
+    ask (f.exported) exports[f.name] = signature(f);
+    else ask (f.declared) imports[f.name] = signature(f);
+  }
+  chant (immortal r of p.runes) runes_[r.name] = listOf(r.names.map(n => quoted(n)));
+  chant (immortal r of p.archetypes) ask (r.fields.length > 0) archetypes[r.name] = listOf(r.fields.map(f => `[${quoted(f.name)},${quoted(js(f.t))}]`));
+  immortal frames: tome<words, words> = { "0": '{"vars":0,"refs":null,"result":"void","falters":""}' };
+  chant (immortal f of defined) ask (f.waits) frames[`${f.id}`] = frameOf(g, f);
+  chant (immortal f of p.funcs) ask (f.declared && f.waits) frames[`${f.id}`] = frameOf(g, f);
+  immortal globals = g.c.globals.filter(v => isPointer(g, v.t)).map(v => `[${v.index + 1},${quoted(js(v.t))}]`);
+  give `{${g.killable ? '"killable":true,' : ""}"main":${p.main.waits ? "true" : "false"},"exports":${objectOf(exports)},"imports":${objectOf(imports)},"runes":${objectOf(runes_)},"archetypes":${objectOf(archetypes)}` +
+    (p.kinds.length === 0 ? "" : `,"kinds":${listOf(p.kinds.map(k => quoted(k)))}`) + (p.spirits.length === 0 ? "" : `,"spirits":${listOf(p.spirits.map(s => quoted(s.name)))}`) +
+    `,"texts":${listOf(g.texts.map(t => quoted(t)))},"globals":${listOf(globals)},"frames":${objectOf(frames)}}`;
+}
+
+// ---- Falters and cleanup; see compiler/waiting.go ----
+
+ritual setFault(g: Generator, on) {
+  constant(g, 0);
+  constant(g, on);
+  opWith(g, "i32.store", faultFlag);
+}
+
+// Gives others a turn now and then, in loops and in rituals that call themselves.
+// One that runs under a deadline looks whether that has passed.
+ritual checkTime(g: Generator) {
+  ask (g.fn.stops) {
+    callOf(g, "late");
+    op(g, "if");
+    stop(g, void);
+    op(g, "end");
+    give;
+  }
+  ask (!g.killable && !g.waits) give;
+  constant(g, 0);
+  constant(g, 0);
+  opWith(g, "i32.load", stepsLeft);
+  constant(g, 1);
+  op(g, "i32.sub");
+  opWith(g, "i32.store", stepsLeft);
+  constant(g, 0);
+  opWith(g, "i32.load", stepsLeft);
+  op(g, "i32.eqz");
+  op(g, "if");
+  constant(g, 0);
+  constant(g, turnSteps);
+  opWith(g, "i32.store", stepsLeft);
+  callOf(g, "turn");
+  op(g, "drop");
+  op(g, "end");
+}
+
+// The arms of a coven that have started: a variable with their frames, and one that counts them.
+archetype Kids { list: Ident, count: Ident }
+
+// Leaves the function because of a deadline, after giving up the children, if there are any.
+ritual stop(g: Generator, kids: Kids?) {
+  noDeadline(g); // for the cleanup
+  setFault(g, 0);
+  ask (kids !== void) ofKids(g, kids, "kids_cancel");
+  buries(g, 0);
+  ask (g.w !== void) { finish(g, stopped); give; }
+  setFault(g, 2);
+  leave(g);
+}
+ritual noDeadline(g: Generator) {
+  constant(g, 0);
+  real(g, Infinity);
+  opWith(g, "f64.store", deadline);
+}
+
+// Leaves the function without a meaningful result.
+ritual leave(g: Generator) {
+  ask (g.fn.result === "number") real(g, 0);
+  else ask (g.fn.result !== "void") constant(g, 0);
+  op(g, "return");
+}
+
+// Follows a call of f, which may falter or have been stopped.
+ritual checkCall(g: Generator, f: Func) {
+  ask (f.stops) {
+    constant(g, 0);
+    opWith(g, "i32.load", faultFlag);
+    constant(g, 2);
+    op(g, "i32.eq");
+    op(g, "if");
+    stop(g, void);
+    op(g, "end");
+  }
+  checkFault(g, f.falters);
+}
+
+// Follows a call that may falter with t, or not if that is "".
+ritual checkFault(g: Generator, t: words) {
+  ask (t === "") give;
+  constant(g, 0);
+  opWith(g, "i32.load", faultFlag);
+  op(g, "if");
+  raise(g, t);
+  op(g, "end");
+}
+
+// Goes on at the closest handler, or leaves the function. The flag and the reason are set.
+ritual raise(g: Generator, t: words) {
+  immortal n = g.handlers.length;
+  ask (n > 0) {
+    immortal h = g.handlers[n - 1];
+    buryInFault(g, h.scope, t);
+    ask (h.waits) jump(g, h.target);
+    else opWith(g, "br", g.code.depth - h.target);
+    give;
+  }
+  ask (g.w !== void) {
+    opWith(g, "local.get", 0);
+    constant(g, 0);
+    opWith(g, "f64.load", faultWhy);
+    opWith(g, "f64.store", frameWhy);
+    setFault(g, 0);
+    buries(g, 0);
+    finish(g, faltered);
+    give;
+  }
+  buryInFault(g, 0, t);
+  leave(g);
+}
+
+// Runs cleanup code, which may use the flag itself.
+ritual buryInFault(g: Generator, from, t: words) {
+  ask (!g.scopes.slice(from, g.scopes.length).some(s => s.length > 0)) give;
+  immortal why = temp(g, t);
+  constant(g, 0);
+  load(g, t, faultWhy);
+  opWith(g, "local.set", why);
+  setFault(g, 0);
+  buries(g, from);
+  constant(g, 0);
+  opWith(g, "local.get", why);
+  store(g, t, faultWhy);
+  setFault(g, 1);
+  release(g, t, why);
+}
+
+// Runs what was buried in the scopes from the given one on, last first.
+ritual buries(g: Generator, from) {
+  immortal scopes = g.scopes;
+  immortal handlers = g.handlers;
+  g.handlers = [];
+  chant (mortal i = scopes.length - 1; i >= from; i--) {
+    g.scopes = scopes.slice(0, i);
+    chant (mortal j = scopes[i].length - 1; j >= 0; j--) stmt(g, scopes[i][j]);
+  }
+  g.scopes = scopes;
+  g.handlers = handlers;
+}
+
+ritual block(g: Generator, list: Stmt[]) {
+  immortal n = g.scopes.length;
+  g.scopes.push([]);
+  chant (immortal s of list) {
+    ask (s is Bury) g.scopes[n].push(s.body);
+    else stmt(g, s);
+  }
+  ask (!allDivert(list)) buries(g, n);
+  g.scopes.pop();
+}
+
+// Leaves the function with the value on the stack, if t is not void.
+ritual giveBack(g: Generator, t: words) {
+  ask (t === "void") {
+    buries(g, 0);
+    ask (g.w !== void) finish(g, finished);
+    else op(g, "return");
+    give;
+  }
+  immortal val = temp(g, t);
+  opWith(g, "local.set", val);
+  buries(g, 0);
+  ask (g.w !== void) {
+    opWith(g, "local.get", 0);
+    opWith(g, "local.get", val);
+    store(g, t, frameResult);
+    finish(g, finished);
+  } else {
+    opWith(g, "local.get", val);
+    op(g, "return");
+  }
+  release(g, t, val);
+}
+
+ritual salvage_(g: Generator, e: Salvage) {
+  opWith(g, "block", e.t === "void" ? none : blockType(e.t));
+  immortal done = g.code.depth;
+  op(g, "block");
+  g.handlers.push(evoke Handler { target: g.code.depth, scope: g.scopes.length, waits: no });
+  ask (e.t === "void") effect(g, e.x);
+  else expr(g, e.x);
+  g.handlers.pop();
+  opWith(g, "br", g.code.depth - done);
+  op(g, "end");
+  salvaged(g, e);
+  immortal body = e.body;
+  immortal other = e.other;
+  ask (body !== void) {
+    stmt(g, body);
+    ask (e.t !== "void") op(g, "unreachable");
+  } else ask (other !== void) {
+    ask (e.t === "void") effect(g, other);
+    else expr(g, other);
+  }
+  op(g, "end");
+}
+
+// Clears the fault and keeps the reason.
+ritual salvaged(g: Generator, e: Salvage) {
+  setFault(g, 0);
+  ask (immortal why := e.why) ask (immortal v := why.v) {
+    constant(g, 0);
+    load(g, v.t, faultWhy);
+    setVar(g, v);
+  }
+}
+
+// ---- Rituals that wait; see compiler/waiting.go ----
+
+ritual waiter(g: Generator): Waiter {
+  ask (immortal w := g.w) give w;
+  doom "this ritual does not wait";
+}
+
+ritual waitingFunction(g: Generator, f: Func) {
+  g.code = newCode();
+  g.fn = f;
+  g.freeNumbers = [];
+  g.freeOthers = [];
+  g.regs = [];
+  g.declared = f.locals.length;
+  g.shift = 1;
+  immortal w = evoke Waiter { pc: 0, top: 0, suspend: 0, labels: 0 };
+  g.w = w;
+  w.pc = pointer(g);
+  op(g, "block");
+  w.suspend = g.code.depth;
+  op(g, "loop");
+  w.top = g.code.depth;
+  setCurrent(g);
+  open(g, 0);
+  ask (f.recurs) checkTime(g);
+  block(g, f.body);
+  ask (f.result === "void") giveBack(g, "void");
+  else op(g, "unreachable");
+  op(g, "end");
+  op(g, "unreachable");
+  op(g, "end");
+  op(g, "end");
+  immortal body = g.code.bytes;
+
+  // Now that all variables are known: load them first, and save them last.
+  immortal types = f.locals;
+  g.code = newCode();
+  chant (immortal i, t of types) {
+    opWith(g, "local.get", 0);
+    load(g, t, frameVars + 8 * i);
+    opWith(g, "local.set", i + 1);
+  }
+  immortal all = g.code.bytes;
+  chant (immortal b of body) all.push(b);
+  chant (immortal i, t of types) {
+    opWith(g, "local.get", 0);
+    opWith(g, "local.get", i + 1);
+    store(g, t, frameVars + 8 * i);
+  }
+  constant(g, 0);
+  g.w = void;
+  g.shift = 0;
+
+  // start(arguments) -> frame
+  immortal slots = range(f.params.length);
+  chant (immortal cp of f.captures) slots.push(cp.to.index);
+  g.code = newCode();
+  immortal frame = slots.length;
+  constant(g, frameVars + 8 * types.length);
+  callOf(g, "alloc");
+  opWith(g, "local.tee", frame);
+  constant(g, f.id);
+  opWith(g, "i32.store", frameID);
+  chant (immortal i, slot of slots) {
+    opWith(g, "local.get", frame);
+    opWith(g, "local.get", i);
+    store(g, types[slot], frameVars + 8 * slot);
+  }
+  opWith(g, "local.get", frame);
+  g.mod.funcs.push(evoke WasmFunc { name: f.name, params: slots.map(i => valType(types[i])).join(""), results: "i", locals: "i", body: g.code.bytes });
+  g.mod.funcs.push(evoke WasmFunc { name: f.name + " (resume)", params: "i", results: "i", locals: types.map(t => valType(t)).join(""), body: all });
+}
+
+// Makes resume(frame) for a frame of any ritual.
+ritual resumeAny(g: Generator, funcs: Func[]) {
+  g.code = newCode();
+  chant (immortal f of funcs) {
+    ask (!f.waits) continue;
+    opWith(g, "local.get", 0);
+    opWith(g, "i32.load", frameID);
+    constant(g, f.id);
+    op(g, "i32.eq");
+    op(g, "if");
+    opWith(g, "local.get", 0);
+    opWith(g, "call", f.user + 1);
+    op(g, "return");
+    op(g, "end");
+  }
+  op(g, "unreachable");
+  g.mod.funcs.push(evoke WasmFunc { name: "$resume", params: "i", results: "i", locals: "", body: g.code.bytes });
+}
+
+ritual open(g: Generator, label) {
+  opWith(g, "local.get", waiter(g).pc);
+  constant(g, label);
+  op(g, "i32.eq");
+  op(g, "if");
+}
+ritual newLabel(g: Generator): number {
+  immortal w = waiter(g);
+  w.labels++;
+  give w.labels;
+}
+ritual setPC(g: Generator, label) { constant(g, label); opWith(g, "local.set", waiter(g).pc); }
+ritual jump(g: Generator, label) { setPC(g, label); opWith(g, "br", g.code.depth - waiter(g).top); }
+ritual jumpIf(g: Generator, label) { op(g, "if"); jump(g, label); op(g, "end"); }
+
+// Starts the block with the given label; the current one runs into it.
+ritual startAt(g: Generator, label) {
+  ask (g.code.depth !== waiter(g).top + 1) doom "a waiting block inside of a structured one";
+  setPC(g, label);
+  op(g, "end");
+  open(g, label);
+}
+
+// Notes that this frame is running, again after it has run others.
+ritual setCurrent(g: Generator) {
+  constant(g, 0);
+  opWith(g, "local.get", 0);
+  opWith(g, "i32.store", current);
+}
+ritual finish(g: Generator, status) {
+  opWith(g, "local.get", 0);
+  constant(g, status);
+  opWith(g, "i32.store", frameStatus);
+  constant(g, 1);
+  op(g, "return");
+}
+ritual suspend(g: Generator) { opWith(g, "br", g.code.depth - waiter(g).suspend); }
+
+// A variable that keeps its value while the ritual waits.
+ritual newVar(g: Generator, t: words): Ident {
+  g.fn.locals.push(t);
+  immortal e = ident(g.fn.pos, "$");
+  e.t = readFrom(e, t);
+  e.v = evoke Var { name: "$", t, fixed: no, global: no, index: g.fn.locals.length - 1, fn: g.fn, captured: no };
+  give e;
+}
+ritual pushVar(g: Generator, e: Ident) { ask (immortal v := e.v) getVar(g, v); }
+ritual fillVar(g: Generator, e: Ident) { ask (immortal v := e.v) setVar(g, v); }
+
+// Opens an "if" on the status of the frame in a variable, or of the current one.
+ritual ifStatus(g: Generator, frame: Ident?, status) {
+  ask (frame === void) opWith(g, "local.get", 0);
+  else pushVar(g, frame);
+  opWith(g, "i32.load", frameStatus);
+  constant(g, status);
+  op(g, "i32.eq");
+  op(g, "if");
+}
+
+// What to do when the parent has given up on this frame.
+ritual ifCancelled(g: Generator, child: Ident?, kids: Kids?) {
+  ifStatus(g, void, cancelled);
+  ask (child !== void) { pushVar(g, child); callOf(g, "cancel"); }
+  ask (kids !== void) ofKids(g, kids, "kids_cancel");
+  buries(g, 0);
+  constant(g, 1);
+  op(g, "return");
+  op(g, "end");
+}
+
+// Passes on the reason of a child that faltered.
+ritual raiseFrom(g: Generator, child: Ident, t: words) {
+  constant(g, 0);
+  pushVar(g, child);
+  opWith(g, "f64.load", frameWhy);
+  opWith(g, "f64.store", faultWhy);
+  setFault(g, 1);
+  raise(g, t);
+}
+
+// Stores the frame on the stack in child, and sets its parent.
+ritual adopt(g: Generator, child: Ident) {
+  fillVar(g, child);
+  pushVar(g, child);
+  opWith(g, "local.get", 0);
+  opWith(g, "i32.store", frameParent);
+  ask (!g.fn.stops) give;
+  pushVar(g, child);
+  opWith(g, "local.get", 0);
+  opWith(g, "i32.load", frameLimit);
+  opWith(g, "i32.store", frameLimit);
+}
+ritual leaf(g: Generator, child: Ident, id) {
+  constant(g, frameVars);
+  callOf(g, "alloc");
+  adopt(g, child);
+  pushVar(g, child);
+  constant(g, id);
+  opWith(g, "i32.store", frameID);
+}
+
+// Waits for one child and gives its result.
+ritual awaitChild(g: Generator, child: Ident, result: words, reason: words): Expr? {
+  startAt(g, newLabel(g)); // resuming starts here
+  ifCancelled(g, child, void);
+  ifStatus(g, child, pending);
+  suspend(g);
+  op(g, "end");
+  ask (g.fn.stops) { ifStatus(g, child, stopped); stop(g, void); op(g, "end"); }
+  ask (reason !== "") { ifStatus(g, child, faltered); raiseFrom(g, child, reason); op(g, "end"); }
+  give resultFrom(g, child, result);
+}
+ritual resultFrom(g: Generator, child: Ident, t: words): Expr? {
+  ask (t === "void") give void;
+  immortal v = newVar(g, t);
+  pushVar(g, child);
+  load(g, t, frameResult);
+  fillVar(g, v);
+  give v;
+}
+
+// Evaluates e, which may wait, and gives a variable or literal with the result, or void if
+// there is none.
+ritual flat(g: Generator, e: Expr): Expr? {
+  immortal x = flatValue(g, e);
+  ask (x === void || e.to === "" || !mayWait(e) || x.from === e.to) give x;
+  immortal v = newVar(g, e.to);
+  expr(g, x);
+  narrow(g, e.to);
+  fillVar(g, v);
+  give v;
+}
+// The same for one that has a result.
+ritual flatOne(g: Generator, e: Expr): Expr {
+  ask (immortal x := flat(g, e)) give x;
+  doom "nothing to give";
+}
+ritual flatAll(g: Generator, list: Expr[]): Expr[] {
+  immortal out: Expr[] = [];
+  chant (immortal x of list) out.push(flatOne(g, x));
+  give out;
+}
+
+ritual flatFlow(g: Generator, f: Flow): Expr? {
+  stmt(g, evoke Block { body: f.body });
+  immortal out = f.out;
+  ask (out === void) give void;
+  ask (out is Ident && out.name.startsWith(" ")) give out;
+  give flat(g, out); // of x |> (n => n * 2)
+}
+
+ritual sigilWaiting(g: Generator, e: Expr, by: Call): Expr? {
+  ask (e is Binary && e.op === ">") {
+    immortal l = flatOne(g, e.l);
+    by.args = [flatOne(g, e.r), l];
+  }
+  give flatValue(g, by);
+}
+
+// Every expression is only made once, so what has its value already takes its place.
+ritual flatValue(g: Generator, e: Expr): Expr? {
+  ask (e is NumLit || e is StrLit || e is BoolLit || e is VoidLit) give e;
+  ask (!mayWait(e)) give keep(g, e);
+  ask (immortal f := swapOf(e)) give flatFlow(g, f);
+  ask (e is Unary) { ask (immortal by := e.call) give sigilWaiting(g, e, by); }
+  ask (e is Binary) { ask (immortal by := e.call) give sigilWaiting(g, e, by); }
+  divine (e) {
+    Pass x => {
+      immortal child = newVar(g, "$frame");
+      ask (x.fn.distant) leaf(g, child, x.fn.id);
+      chant (immortal v of x.vars) getVar(g, v);
+      give callWaiting(g, x.fn, child);
+    }
+    Call x => {
+      ask (immortal f := x.flow) give flatFlow(g, f);
+      immortal callee = x.callee;
+      ask (callee is Member) {
+        ask (mayWait(callee.x)) callee.x = flatOne(g, callee.x);
+        else ask (callee.x.t !== "") { ask (immortal kept := keep(g, callee.x)) callee.x = kept; } // not Math or console
+      }
+      x.args = flatAll(g, x.args);
+      ask (x.builtin === "slumber") {
+        immortal child = newVar(g, "$frame");
+        leaf(g, child, 0);
+        chant (immortal a of x.args) expr(g, a);
+        pushVar(g, child);
+        callOf(g, "slumber");
+        give awaitChild(g, child, "void", "");
+      }
+      ask (immortal f := x.fn) ask (f.waits) {
+        immortal child = newVar(g, "$frame");
+        ask (f.distant) leaf(g, child, f.id);
+        chant (immortal a of x.args) expr(g, a);
+        give callWaiting(g, f, child);
+      }
+      give keep(g, x);
+    }
+    Coven x => give covenWaiting(g, x);
+    Salvage x => give salvageWaiting(g, x);
+    Logical x => {
+      immortal out = newVar(g, x.t);
+      immortal end = newLabel(g);
+      sideOf(g, x, x.l, out);
+      pushVar(g, out);
+      truthy(g, x.op === "??" ? x.l.t : x.t);
+      ask (x.op === "&&") op(g, "i32.eqz");
+      jumpIf(g, end);
+      sideOf(g, x, x.r, out);
+      startAt(g, end);
+      give out;
+    }
+    Ternary x => {
+      immortal out: Ident? = x.t === "void" ? void : newVar(g, x.t);
+      immortal b = branchStart(g, x.cond);
+      assignTo(g, out, x.yea);
+      branchElse(g, b);
+      assignTo(g, out, x.nay);
+      startAt(g, b.end);
+      give out;
+    }
+    Assign x => {
+      ask (x.op !== "" && x.call === void && isTensor(x.t)) {
+        x.target = flatOne(g, x.target);
+        x.value = flatOne(g, x.value);
+        give keep(g, x);
+      }
+      x.target = flatTarget(g, x.target);
+      immortal old = x.op === "" ? void : keep(g, x.target);
+      ask (immortal by := x.call) {
+        ask (old !== void) {
+          old.to = by.args[0].to;
+          by.args = [old, x.value];
+        }
+        x.value = flatOne(g, by);
+        x.call = void;
+      } else {
+        immortal val = flatOne(g, x.value);
+        ask (old === void) x.value = val;
+        else {
+          immortal sum = binaryOf(x.pos, x.op, old, val);
+          sum.t = x.t;
+          x.value = sum;
+        }
+      }
+      x.op = "";
+      give keep(g, x);
+    }
+    Update x => x.target = flatTarget(g, x.target);
+    Unary x => x.x = flatOne(g, x.x);
+    Is x => x.x = flatOne(g, x.x);
+    Binary x => { x.l = flatOne(g, x.l); x.r = flatOne(g, x.r); }
+    TemplateLit x => x.parts = flatAll(g, x.parts);
+    ArrayLit x => x.elems = flatAll(g, x.elems);
+    Index x => { ask (flatTarget(g, x) is Index) { } }
+    Member x => {
+      ask (immortal f := x.flow) give flatFlow(g, f);
+      x.x = flatOne(g, x.x);
+    }
+    ArchetypeLit x => chant (immortal f of x.fields) f.value = flatOne(g, f.value);
+    else => doom "unknown waiting expression";
+  }
+  give keep(g, e);
+}
+
+ritual sideOf(g: Generator, e: Logical, x: Expr, out: Ident) {
+  expr(g, flatOne(g, x));
+  ask (e.cond) truthy(g, x.t);
+  fillVar(g, out);
+}
+
+// Evaluates the parts of a variable, element or field.
+ritual flatTarget(g: Generator, e: Expr): Expr {
+  ask (e is Index) {
+    ask (e.make === "") e.x = flatOne(g, e.x);
+    e.i = flatOne(g, e.i);
+    e.more = flatAll(g, e.more);
+  } else ask (e is Member) e.x = flatOne(g, e.x);
+  give e;
+}
+
+// Evaluates e, which does not wait anymore, into a new variable.
+ritual keep(g: Generator, e: Expr): Expr? {
+  ask (e.t === "void") { expr(g, e); give void; }
+  immortal v = newVar(g, e.to !== "" ? e.to : e.from !== "" ? e.from : e.t);
+  expr(g, e);
+  fillVar(g, v);
+  give v;
+}
+
+// Evaluates e into out, or for its effect only if there is none.
+ritual assignTo(g: Generator, out: Ident?, e: Expr) {
+  immortal v = flat(g, e);
+  ask (out !== void && v !== void) { expr(g, v); fillVar(g, out); }
+}
+
+// Calls f, whose arguments are on the stack, and waits for it. If it is distant, child
+// has its leaf already.
+ritual callWaiting(g: Generator, f: Func, child: Ident): Expr? {
+  ask (f.distant) {
+    pushVar(g, child);
+    opWith(g, "call", f.user);
+  } else {
+    opWith(g, "call", f.user);
+    adopt(g, child);
+    pushVar(g, child);
+    opWith(g, "call", f.user + 1);
+    op(g, "drop");
+    setCurrent(g);
+  }
+  give awaitChild(g, child, f.result, f.falters);
+}
+
+ritual salvageWaiting(g: Generator, e: Salvage): Expr? {
+  immortal out: Ident? = e.t === "void" ? void : newVar(g, e.t);
+  immortal wrong = newLabel(g);
+  immortal end = newLabel(g);
+  g.handlers.push(evoke Handler { target: wrong, scope: g.scopes.length, waits: yes });
+  assignTo(g, out, e.x);
+  g.handlers.pop();
+  jump(g, end);
+  startAt(g, wrong);
+  salvaged(g, e);
+  immortal body = e.body;
+  immortal other = e.other;
+  ask (body !== void) stmt(g, body);
+  else ask (other !== void) assignTo(g, out, other);
+  startAt(g, end);
+  give out;
+}
+
+// Calls a function of the runtime for the arms so far.
+ritual ofKids(g: Generator, kids: Kids, name: words) {
+  pushVar(g, kids.list);
+  pushVar(g, kids.count);
+  callOf(g, name);
+}
+// Opens an "if" on whether there is one with that status.
+ritual findKid(g: Generator, kids: Kids, kid: Ident, status) {
+  pushVar(g, kids.list);
+  pushVar(g, kids.count);
+  constant(g, status);
+  callOf(g, "kids_find");
+  fillVar(g, kid);
+  pushVar(g, kid);
+  op(g, "if");
+}
+
+// Starts the arms, as many at once as allowed, and waits for them.
+ritual covenWaiting(g: Generator, e: Coven): Expr? {
+  immortal list = newVar(g, "$frame[]");
+  immortal kid = newVar(g, "$frame");
+  immortal next = newVar(g, "thuth");
+  immortal count = newVar(g, "thuth");
+  immortal active = newVar(g, "thuth");
+  immortal kids = evoke Kids { list, count: next };
+  immortal given = e.limit;
+  immortal limit = given === void ? void : flat(g, given);
+  immortal all = e.over;
+  immortal over = all === void ? void : flat(g, all);
+  ask (over !== void) { expr(g, over); op(g, "i32.load"); }
+  else constant(g, e.arms.length);
+  fillVar(g, count);
+  constant(g, 0);
+  fillVar(g, next);
+  pushVar(g, count);
+  callOf(g, "new_array");
+  fillVar(g, list);
+
+  immortal look = newLabel(g);
+  immortal end = newLabel(g);
+  startAt(g, look);
+  ifCancelled(g, void, kids);
+  ask (e.clash) {
+    findKid(g, kids, kid, finished);
+    ofKids(g, kids, "kids_cancel");
+    jump(g, end);
+    op(g, "end");
+  }
+  ask (e.falters !== "" && (!e.clash || e.first)) {
+    findKid(g, kids, kid, faltered);
+    ofKids(g, kids, "kids_cancel");
+    raiseFrom(g, kid, e.falters);
+    op(g, "end");
+  }
+  ask (g.fn.stops && !e.first) {
+    findKid(g, kids, kid, stopped);
+    stop(g, kids);
+    op(g, "end");
+  }
+  ofKids(g, kids, "kids_active");
+  fillVar(g, active);
+
+  // Start another one, unless that would be too many, and look again.
+  pushVar(g, next);
+  pushVar(g, count);
+  op(g, "i32.lt_u");
+  ask (limit !== void && !e.first) {
+    pushVar(g, active);
+    op(g, "i32.eqz");
+    pushVar(g, active);
+    op(g, "f64.convert_i32_u");
+    expr(g, limit);
+    op(g, "f64.lt");
+    op(g, "i32.or");
+    op(g, "i32.and");
+  }
+  op(g, "if");
+  immortal loop = e.loop;
+  ask (loop !== void && over !== void) {
+    expr(g, over);
+    pushVar(g, next);
+    op(g, "f64.convert_i32_u");
+    onArray(g, "elem", over.t);
+    loadElem(g, over.t);
+    ask (immortal v := loop.v) setVar(g, v);
+  }
+  chant (immortal i, a of e.arms) {
+    ask (loop === void) {
+      pushVar(g, next);
+      constant(g, i);
+      op(g, "i32.eq");
+      op(g, "if");
+    }
+    chant (immortal cp of a.fn.captures) getVar(g, cp.from);
+    opWith(g, "call", a.fn.user);
+    adopt(g, kid);
+    ask (e.first && i === e.arms.length - 1 && limit !== void) {
+      pushVar(g, kid);
+      expr(g, limit);
+      callOf(g, "set_limit");
+    }
+    ask (loop === void) op(g, "end");
+  }
+  pushVar(g, list);
+  opWith(g, "i32.load", 8);
+  pushVar(g, next);
+  constant(g, 3);
+  op(g, "i32.shl");
+  op(g, "i32.add");
+  pushVar(g, kid);
+  op(g, "i32.store");
+  pushVar(g, next);
+  constant(g, 1);
+  op(g, "i32.add");
+  fillVar(g, next);
+  pushVar(g, kid);
+  callOf(g, e.first ? "resume_timed" : "resume");
+  op(g, "drop");
+  setCurrent(g);
+  jump(g, look);
+  op(g, "end");
+
+  pushVar(g, active);
+  op(g, "if");
+  suspend(g);
+  op(g, "end");
+
+  ask (e.clash) { // nobody won
+    ask (e.falters !== "") {
+      findKid(g, kids, kid, faltered);
+      raiseFrom(g, kid, e.falters);
+      op(g, "end");
+    }
+    literal(g, "nobody came to the clash");
+    callOf(g, "doom");
+    op(g, "unreachable");
+    startAt(g, end);
+    give resultFrom(g, kid, e.t);
+  }
+  chant (immortal i, a of e.arms) {
+    ask (immortal d := a.decl) ask (immortal v := d.v) {
+      pushVar(g, list);
+      opWith(g, "i32.load", 8);
+      opWith(g, "i32.load", 8 * i);
+      load(g, v.t, frameResult);
+      narrow(g, v.t);
+      setVar(g, v);
+      notifyVar(g, v);
+    }
+  }
+  ask (e.t === "void") give void;
+  immortal out = newVar(g, e.t);
+  pushVar(g, list);
+  callOf(g, "kids_results");
+  fillVar(g, out);
+  give out;
+}
+
+// Evaluates a condition and jumps if it does not hold.
+ritual jumpUnless(g: Generator, k: Expr, label) {
+  cond(g, flatOne(g, k));
+  op(g, "i32.eqz");
+  jumpIf(g, label);
+}
+
+// The labels of an "ask" that waits.
+archetype Fork { other, end }
+ritual branchStart(g: Generator, k: Expr): Fork {
+  immortal b = evoke Fork { other: newLabel(g), end: newLabel(g) };
+  jumpUnless(g, k, b.other);
+  give b;
+}
+ritual branchElse(g: Generator, b: Fork) { jump(g, b.end); startAt(g, b.other); }
+
+// The labels of a loop that waits.
+archetype Round { top, next, end }
+ritual roundStart(g: Generator): Round {
+  immortal r = evoke Round { top: newLabel(g), next: newLabel(g), end: newLabel(g) };
+  startAt(g, r.top);
+  checkTime(g);
+  give r;
+}
+ritual pushLoop(g: Generator, r: Round) { g.loops.push(evoke Loop { brk: r.end, next: r.next, scope: g.scopes.length, waits: yes }); }
+ritual bodyWaiting(g: Generator, r: Round, body: Stmt) {
+  pushLoop(g, r);
+  stmt(g, body);
+  g.loops.pop();
+  startAt(g, r.next);
+}
+ritual roundEnd(g: Generator, r: Round) { jump(g, r.top); startAt(g, r.end); }
+
+ritual stmtWaiting(g: Generator, s: Stmt) {
+  divine (s) {
+    VarDecl x => chant (immortal d of x.decls) {
+      immortal start = d.start;
+      ask (start === void || !mayWait(start)) { makeVar(g, d); continue; }
+      expr(g, flatOne(g, start));
+      ask (immortal v := d.v) { setVar(g, v); notifyVar(g, v); }
+    }
+    ExprStmt x => { ask (flat(g, x.x) === void) { } }
+    Block x => block(g, x.body);
+    If x => {
+      immortal b = branchStart(g, x.cond);
+      stmt(g, x.then);
+      branchElse(g, b);
+      ask (immortal other := x.other) stmt(g, other);
+      startAt(g, b.end);
+    }
+    While x => {
+      immortal r = roundStart(g);
+      jumpUnless(g, x.cond, r.end);
+      bodyWaiting(g, r, x.body);
+      roundEnd(g, r);
+    }
+    DoWhile x => {
+      immortal r = roundStart(g);
+      bodyWaiting(g, r, x.body);
+      jumpUnless(g, x.cond, r.end);
+      roundEnd(g, r);
+    }
+    For x => {
+      ask (immortal init := x.init) stmt(g, init);
+      immortal r = roundStart(g);
+      ask (immortal k := x.cond) jumpUnless(g, k, r.end);
+      bodyWaiting(g, r, x.body);
+      ask (immortal post := x.post) stmt(g, evoke ExprStmt { x: post });
+      roundEnd(g, r);
+    }
+    ForOf x => {
+      ask (immortal to := x.to) { stmt(g, to); give; }
+      immortal list = flatOne(g, x.x);
+      immortal i = newVar(g, "thuth");
+      constant(g, 0);
+      fillVar(g, i);
+      immortal r = roundStart(g);
+      pushVar(g, i);
+      expr(g, list);
+      op(g, "i32.load");
+      op(g, "i32.ge_u");
+      jumpIf(g, r.end);
+      pushLoop(g, r);
+      ask (list is Ident) { ask (immortal lv := list.v) ask (immortal iv := i.v) eachElem(g, x, lv.index + g.shift, iv.index + g.shift); }
+      g.loops.pop();
+      startAt(g, r.next);
+      pushVar(g, i);
+      constant(g, 1);
+      op(g, "i32.add");
+      fillVar(g, i);
+      roundEnd(g, r);
+    }
+    Return x => {
+      ask (immortal back := x.x) {
+        ask (immortal v := flat(g, back)) { expr(g, v); giveBack(g, v.t); give; }
+      }
+      giveBack(g, "void");
+    }
+    Falter x => falterWith(g, flatOne(g, x.x));
+    Doom x => { x.x = flatOne(g, x.x); doomWith(g, x.x); }
+    Bury, Curse, Branch => doom "unknown waiting statement";
+  }
+}
+
+// ---- Curses; see compiler/signals.go ----
+
+// Checks the curses that depend on a source. The stack stays as it is.
+ritual notify(g: Generator, source: words) {
+  chant (immortal cu of g.prog.curses) {
+    ask (!cu.sources.has(source)) continue;
+    ask (!g.fn.stops) { checkNow(g, cu); continue; }
+    // Curses are not stopped: suspend the deadline.
+    constant(g, 0);
+    constant(g, 0);
+    opWith(g, "f64.load", deadline);
+    noDeadline(g);
+    checkNow(g, cu);
+    opWith(g, "f64.store", deadline);
+  }
+}
+ritual checkNow(g: Generator, cu: Curse) { ask (immortal f := cu.check) opWith(g, "call", f.user); }
+ritual notifyVar(g: Generator, v: Var) { ask (v.global) notify(g, varSource(v)); }
+ritual notifyField(g: Generator, m: Member) {
+  ask (g.prog.curses.length > 0) chant (immortal s of fieldSources(g.prog, m.x.t, m.name)) notify(g, s);
+}
+
+ritual curseIs(g: Generator, cu: Curse, state) { opWith(g, "global.get", cu.state); constant(g, state); op(g, "i32.eq"); }
+ritual curseBecomes(g: Generator, cu: Curse, state) { constant(g, state); opWith(g, "global.set", cu.state); }
+
+// The function that runs after a write to one of its sources.
+ritual curseCheck(g: Generator, cu: Curse) {
+  curseIs(g, cu, curseOff);
+  curseIs(g, cu, curseRunning);
+  op(g, "i32.or");
+  op(g, "if");
+  op(g, "return");
+  op(g, "end");
+
+  cond(g, cu.cond);
+  op(g, "if");
+  curseIs(g, cu, curseWaiting);
+  op(g, "if");
+  curseBecomes(g, cu, curseRunning);
+  opWith(g, "call", cu.fn.user);
+  curseIs(g, cu, curseRunning); // otherwise it was lifted
+  op(g, "if");
+  cond(g, cu.cond); // the curse may have undone its own cause
+  constant(g, curseWaiting);
+  op(g, "i32.add"); // curseWaiting or curseMet
+  opWith(g, "global.set", cu.state);
+  op(g, "end");
+  op(g, "end");
+  op(g, "else");
+  curseBecomes(g, cu, curseWaiting);
+  op(g, "end");
+}
+
+// What the loader runs after an error, so that curses which were interrupted do not count
+// as running forever.
+ritual calmCurses(g: Generator) {
+  chant (immortal cu of g.prog.curses) {
+    curseIs(g, cu, curseRunning);
+    op(g, "if");
+    curseBecomes(g, cu, curseMet);
+    op(g, "end");
+  }
+}
+
+// ---- Statements ----
+
+ritual makeVar(g: Generator, d: Declarator) {
+  immortal v = d.v;
+  ask (v === void) give;
+  ask (immortal start := d.start) expr(g, start);
+  else ask (num(v.t) === "number") { real(g, 0); ask (g.taping) noCell(g); } // it may be inside of a loop
+  else ask (v.t === "words") literal(g, ""); // not a null pointer, which is void
+  else constant(g, 0);
+  keepCell(g, v);
+  ask (v.global) putVar(g, v);
+  else setVar(g, v);
+  notifyVar(g, v);
+}
+
+ritual falterWith(g: Generator, x: Expr) {
+  constant(g, 0);
+  expr(g, x);
+  store(g, x.t, faultWhy);
+  setFault(g, 1);
+  raise(g, x.t);
+}
+ritual doomWith(g: Generator, x: Expr) { expr(g, x); toWords(g, x.t); callOf(g, "doom"); op(g, "unreachable"); }
+
+ritual stmt(g: Generator, s: Stmt) {
+  ask (g.w !== void) { ask (mayWait(s)) { stmtWaiting(g, s); give; } }
+  divine (s) {
+    VarDecl x => chant (immortal d of x.decls) makeVar(g, d);
+    ExprStmt x => effect(g, x.x);
+    Block x => block(g, x.body);
+    If x => {
+      cond(g, x.cond);
+      op(g, "if");
+      stmt(g, x.then);
+      ask (immortal other := x.other) { op(g, "else"); stmt(g, other); }
+      op(g, "end");
+    }
+    While x => {
+      immortal r = openRegion(g, x.outer, x.cond, void, x.body);
+      immortal l = openLoop(g, r);
+      cond(g, x.cond);
+      endUnless(g, l);
+      inLoop(g, l, x.body);
+      closeLoop(g, l, r);
+    }
+    DoWhile x => {
+      immortal r = openRegion(g, x.outer, x.cond, void, x.body);
+      immortal l = openLoop(g, r);
+      inLoop(g, l, x.body);
+      cond(g, x.cond);
+      opWith(g, "br_if", g.code.depth - l.brk - 1);
+      op(g, "end");
+      op(g, "end");
+      closeRegion(g, r);
+    }
+    For x => {
+      ask (immortal init := x.init) stmt(g, init);
+      immortal r = openRegion(g, x.outer, x.cond, x.post, x.body);
+      immortal l = openLoop(g, r);
+      ask (immortal k := x.cond) { cond(g, k); endUnless(g, l); }
+      inLoop(g, l, x.body);
+      ask (immortal post := x.post) effect(g, post);
+      closeLoop(g, l, r);
+    }
+    ForOf x => {
+      ask (immortal to := x.to) stmt(g, to);
+      else forOf(g, x);
+    }
+    Return x => {
+      ask (immortal back := x.x) { expr(g, back); giveBack(g, back.t); }
+      else giveBack(g, "void");
+    }
+    Falter x => falterWith(g, x.x);
+    Bury => { } // see block
+    Curse x => { curseBecomes(g, x, curseWaiting); checkNow(g, x); }
+    Doom x => doomWith(g, x.x);
+    Branch x => {
+      ask (x.lift) {
+        buries(g, 0);
+        chant (immortal cu of g.prog.curses) ask (cu.fn === g.fn) curseBecomes(g, cu, curseOff);
+        op(g, "return");
+        give;
+      }
+      immortal l = g.loops[g.loops.length - 1];
+      buries(g, l.scope);
+      immortal to = x.next ? l.next : l.brk;
+      ask (l.waits) jump(g, to);
+      else opWith(g, "br", g.code.depth - to);
+    }
+  }
+}
+
+ritual openLoop(g: Generator, r: Region?): Loop {
+  op(g, "block");
+  immortal l = evoke Loop { brk: g.code.depth, next: 0, scope: 0, waits: no };
+  op(g, "loop");
+  sweep(g, r);
+  checkTime(g);
+  give l;
+}
+ritual endUnless(g: Generator, l: Loop) { op(g, "i32.eqz"); opWith(g, "br_if", g.code.depth - l.brk); }
+ritual startBody(g: Generator, l: Loop) {
+  op(g, "block");
+  l.next = g.code.depth;
+  l.scope = g.scopes.length;
+  g.loops.push(l);
+}
+ritual inLoop(g: Generator, l: Loop, body: Stmt) {
+  startBody(g, l);
+  stmt(g, body);
+  g.loops.pop();
+  op(g, "end");
+}
+ritual closeLoop(g: Generator, l: Loop, r: Region?) {
+  opWith(g, "br", g.code.depth - l.brk - 1);
+  op(g, "end");
+  op(g, "end");
+  closeRegion(g, r);
+}
+
+// Fetches the current element and runs the body; list and i are locals.
+ritual eachElem(g: Generator, s: ForOf, list, i) {
+  immortal t = s.x.t;
+  opWith(g, "local.get", list);
+  opWith(g, "i32.load", 8);
+  opWith(g, "local.get", i);
+  constant(g, shiftOf(elem(t)));
+  op(g, "i32.shl");
+  op(g, "i32.add");
+  immortal records = g.taping && num(elem(t)) === "number";
+  immortal at = records ? pointer(g) : 0;
+  ask (records) opWith(g, "local.tee", at);
+  loadElem(g, t);
+  ask (records) elemCell(g, t, list, at);
+  ask (immortal v := s.decl.v) {
+    ask (records) { keepCell(g, v); freed(g, at); }
+    setVar(g, v);
+  }
+  ask (immortal d := s.index) ask (immortal v := d.v) {
+    opWith(g, "local.get", i);
+    op(g, "f64.convert_i32_u");
+    ask (g.taping) noCell(g);
+    keepCell(g, v);
+    setVar(g, v);
+  }
+  stmt(g, s.body);
+}
+
+ritual forOf(g: Generator, s: ForOf) {
+  immortal list = pointer(g);
+  immortal i = pointer(g);
+  expr(g, s.x);
+  opWith(g, "local.set", list);
+  constant(g, 0);
+  opWith(g, "local.set", i);
+  immortal r = openRegion(g, s.outer, void, void, s.body);
+  immortal l = openLoop(g, r);
+  // The length is read again on every step, as in JavaScript.
+  opWith(g, "local.get", i);
+  opWith(g, "local.get", list);
+  op(g, "i32.load");
+  op(g, "i32.lt_u");
+  endUnless(g, l);
+  startBody(g, l);
+  eachElem(g, s, list, i);
+  g.loops.pop();
+  op(g, "end");
+  opWith(g, "local.get", i);
+  constant(g, 1);
+  op(g, "i32.add");
+  opWith(g, "local.set", i);
+  closeLoop(g, l, r);
+  freed(g, list);
+  freed(g, i);
+}
+
+// ---- Expressions ----
+
+// What the checker made of an expression, instead of it.
+ritual swapOf(e: Expr): Flow? { give e.swap; }
+
+// Evaluates an expression and drops the result.
+ritual effect(g: Generator, e: Expr) {
+  ask (immortal f := swapOf(e)) {
+    chant (immortal s of f.body) stmt(g, s);
+    ask (immortal out := f.out) effect(g, out);
+    give;
+  }
+  ask (e is Assign) assign(g, e, no);
+  else ask (e is Update) update(g, e, no);
+  else {
+    expr(g, e);
+    ask (e.t !== "void") op(g, "drop");
+  }
+}
+
+ritual cond(g: Generator, e: Expr) { expr(g, e); truthy(g, e.t); }
+
+// Pushes the value of e, rounded if it will be stored as a float or byte.
+ritual expr(g: Generator, e: Expr) {
+  ask (e is NumLit && e.to === "float") { real(g, asFloat(e.val)); give; }
+  value(g, e);
+  narrow(g, e.to);
+}
+
+// Like expr, for a place that rounds by itself.
+ritual value(g: Generator, e: Expr) {
+  ask (e is Unary) { ask (immortal by := e.call) { value(g, by); give; } }
+  ask (e is Binary) { ask (immortal by := e.call) { swapped(g, e, by); give; } }
+  ask (e is Held) { ask (immortal at := e.place) placed(g, at); give; }
+  ask (immortal f := swapOf(e)) { flow(g, f); give; }
+  ask (g.taping && num(e.t) === "number") number(g, e);
+  else plain(g, e);
+}
+
+ritual flow(g: Generator, f: Flow) {
+  chant (immortal s of f.body) stmt(g, s);
+  ask (immortal out := f.out) expr(g, out);
+}
+
+// Pushes the value of a place.
+ritual placed(g: Generator, at: Place) {
+  divine (at) {
+    InLocal x => { opWith(g, "local.get", x.at); ask (x.cell >= 0) setCell(g, x.cell); }
+    InVar x => {
+      getVar(g, x.v);
+      ask (!g.taping) give;
+      ask (!x.v.global && num(x.v.t) === "number") setCell(g, cellOf(g, x.v.index));
+      else noCell(g);
+    }
+    InField x => {
+      opWith(g, "local.get", x.at);
+      load(g, x.m.t, x.m.field * 8);
+      ask (g.taping && x.m.t === "number") ofField(g, "ad_field", x.at, x.m.field);
+    }
+    InArray x => {
+      opWith(g, "local.get", x.at);
+      chant (immortal i of x.places) opWith(g, "local.get", i);
+      address(g, x.ix, no);
+      loadElem(g, x.ix.x.t);
+      ask (g.taping) noCell(g); // the address for writing makes sure of that
+    }
+  }
+}
+
+ritual swapped(g: Generator, e: Binary, by: Call) {
+  ask (e.op !== ">") { value(g, by); give; }
+  // a > b is b < a, but a comes first.
+  immortal l = hold(g, by.args[1], e.l);
+  immortal r = hold(g, by.args[0], e.r);
+  value(g, by);
+  letGo(g, e.r, r);
+  letGo(g, e.l, l);
+}
+
+// Computes x now, for the operand "to" to give it later.
+ritual hold(g: Generator, to: Expr, x: Expr): InLocal {
+  immortal at = evoke InLocal { at: temp(g, x.t), cell: -1 };
+  expr(g, x);
+  opWith(g, "local.set", at.at);
+  ask (g.taping && x.t === "number") {
+    at.cell = pointer(g);
+    loadCell(g, at.cell);
+  }
+  ask (to is Held) to.place = at;
+  give at;
+}
+ritual letGo(g: Generator, x: Expr, at: InLocal) {
+  release(g, x.t, at.at);
+  ask (at.cell >= 0) freed(g, at.cell);
+}
+
+ritual plain(g: Generator, e: Expr) {
+  divine (e) {
+    NumLit x => real(g, x.val);
+    StrLit x => literal(g, x.val);
+    BoolLit x => constant(g, x.val ? 1 : 0);
+    VoidLit => constant(g, 0);
+    Is x => isKind(g, x);
+    TemplateLit x => concat(g, x.parts, no);
+    ArrayLit x => {
+      immortal list = pointer(g);
+      ask (immortal sizes := x.dims) {
+        chant (immortal n of sizes) constant(g, n);
+        callKernel(g, `grid:${shiftOf(elem(x.t))}:${sizes.length}`);
+      } else {
+        constant(g, x.elems.length);
+        onArray(g, "new_array", x.t);
+      }
+      opWith(g, "local.set", list);
+      chant (immortal i, v of x.elems) {
+        opWith(g, "local.get", list);
+        opWith(g, "i32.load", 8);
+        value(g, v);
+        ask (g.taping && v.t === "number") callKernel(g, "ad_still");
+        storeElem(g, x.t, i << shiftOf(elem(x.t)));
+        filled(g, v, evoke Slot { at: list, data: yes, offset: i * 8 });
+      }
+      opWith(g, "local.get", list);
+      freed(g, list);
+    }
+    Pass x => {
+      ask (g.taping) { tapeCall(g, x.fn, [], x.vars); give; }
+      chant (immortal v of x.vars) getVar(g, v);
+      opWith(g, "call", x.fn.user);
+      checkCall(g, x.fn);
+    }
+    Salvage x => salvage_(g, x);
+    CharmArg x => expr(g, x.x);
+    ArchetypeLit x => {
+      immortal at = pointer(g);
+      makeArchetype(g, x.t, x.fields.length);
+      opWith(g, "local.set", at);
+      chant (immortal f of x.fields) {
+        opWith(g, "local.get", at);
+        expr(g, f.value);
+        store(g, f.value.t, f.index * 8);
+        ask (g.taping && f.value.t === "number") ofField(g, "ad_store", at, f.index);
+        filled(g, f.value, evoke Slot { at, data: no, offset: f.index * 8 });
+      }
+      opWith(g, "local.get", at);
+      freed(g, at);
+    }
+    Ident x => {
+      ask (immortal v := x.v) {
+        getVar(g, v);
+        ask (v.global && (g.c.archetypes.has(v.t) || g.c.spirits.has(v.t))) callOf(g, "made"); // a ritual may run before the variable has its value
+      } else real(g, x.name === "NaN" ? NaN : Infinity);
+    }
+    Unary x => {
+      divine (x.op) {
+        "!" => { cond(g, x.x); op(g, "i32.eqz"); }
+        "-" => {
+          expr(g, x.x);
+          ask (!isTensor(x.t)) { op(g, "f64.neg"); give; }
+          constant(g, isFresh(x.x) ? 1 : 0);
+          callKernel(g, `un:neg:${rankOf(x.t)}`);
+        }
+        "~" => { expr(g, x.x); callOf(g, "to_int"); constant(g, -1); op(g, "i32.xor"); op(g, "f64.convert_i32_s"); }
+        else => expr(g, x.x);
+      }
+    }
+    Binary x => {
+      ask (x.t !== "words" && gridOps.has(x.op) && (isTensor(x.l.t) || isTensor(x.r.t))) { gridBinary(g, x); give; }
+      ask (x.op !== "+" || x.t !== "words") { binary(g, x.op, x.l.t, x.l, void, x.r); give; }
+      wordsOf(g, x.l);
+      wordsOf(g, x.r);
+      callOf(g, "concat");
+    }
+    Logical x => logical(g, x);
+    Ternary x => {
+      cond(g, x.cond);
+      opWith(g, "if", blockType(x.t));
+      expr(g, x.yea);
+      op(g, "else");
+      expr(g, x.nay);
+      op(g, "end");
+    }
+    Assign x => assign(g, x, yes);
+    Update x => update(g, x, yes);
+    Index x => {
+      ask (x.make !== "") {
+        sizeFrom(g, x.i);
+        chant (immortal i of x.more) sizeFrom(g, i);
+        newGrid(g, x.make);
+        give;
+      }
+      expr(g, x.x);
+      indices(g, x);
+      ask (x.x.t === "words") { callOf(g, "char_at"); give; }
+      address(g, x, no);
+      loadElem(g, x.x.t);
+    }
+    Member x => {
+      ask (immortal f := x.flow) flow(g, f);
+      else ask (x.rune >= 0) constant(g, x.rune);
+      else ask (x.field >= 0) { expr(g, x.x); load(g, x.t, x.field * 8); }
+      else ask (mathConst.has(x.name)) real(g, mathConst[x.name]);
+      else {
+        expr(g, x.x);
+        ask (x.name === "shape") { callKernel(g, `shape:${rankOf(x.x.t)}`); give; }
+        opWith(g, "i32.load", x.name === "rows" ? 12 : x.name === "columns" ? 16 : 0); // or the length, for words and arrays alike
+        op(g, "f64.convert_i32_u");
+      }
+    }
+    Call x => callExpr(g, x);
+    Lambda, Coven, Held => doom "unknown expression";
+  }
+}
+
+// Allocates an archetype. One that belongs to a spirit has its tag in front.
+ritual makeArchetype(g: Generator, t: words, fields) {
+  immortal tag = g.prog.tags.get(t, 0);
+  ask (tag === 0) {
+    constant(g, fields * 8);
+    callOf(g, "alloc");
+    give;
+  }
+  immortal at = pointer(g);
+  constant(g, fields * 8 + 8);
+  callOf(g, "alloc");
+  opWith(g, "local.tee", at);
+  constant(g, tag);
+  op(g, "i32.store");
+  opWith(g, "local.get", at);
+  constant(g, 8);
+  op(g, "i32.add");
+  freed(g, at);
+}
+
+ritual hasTag(g: Generator, tag) {
+  constant(g, 8);
+  op(g, "i32.sub");
+  op(g, "i32.load");
+  constant(g, tag);
+  op(g, "i32.eq");
+}
+
+ritual isKind(g: Generator, e: Is) {
+  expr(g, e.x);
+  ask (!isMaybe(e.x.t)) { hasTag(g, e.tag); give; }
+  immortal at = pointer(g);
+  opWith(g, "local.tee", at);
+  opWith(g, "if", 0x7F);
+  opWith(g, "local.get", at);
+  hasTag(g, e.tag);
+  op(g, "else");
+  constant(g, 0);
+  op(g, "end");
+  freed(g, at);
+}
+
+ritual logical(g: Generator, e: Logical) {
+  ask (e.cond) {
+    cond(g, e.l);
+    opWith(g, "if", 0x7F);
+    ask (e.op === "&&") { cond(g, e.r); op(g, "else"); constant(g, 0); }
+    else { constant(g, 1); op(g, "else"); cond(g, e.r); }
+    op(g, "end");
+    give;
+  }
+  // The result is one of the operands, as in JavaScript.
+  immortal left = temp(g, e.t);
+  expr(g, e.l);
+  opWith(g, "local.tee", left);
+  truthy(g, e.l.t);
+  ask (e.op !== "&&") op(g, "i32.eqz");
+  opWith(g, "if", blockType(e.t));
+  expr(g, e.r);
+  op(g, "else");
+  opWith(g, "local.get", left);
+  op(g, "end");
+  release(g, e.t, left);
+}
+
+immortal numericOps: tome<words, words> = {
+  "+": "f64.add", "-": "f64.sub", "*": "f64.mul", "/": "f64.div",
+  "<": "f64.lt", ">": "f64.gt", "<=": "f64.le", ">=": "f64.ge", "===": "f64.eq", "!==": "f64.ne"
+};
+immortal bitwiseOps: tome<words, words> = {
+  "&": "i32.and", "|": "i32.or", "^": "i32.xor", "<<": "i32.shl", ">>": "i32.shr_s", ">>>": "i32.shr_u"
+};
+immortal signOps: tome<words, words> = { // comparisons of a strcmp result with zero
+  "<": "i32.lt_s", ">": "i32.gt_s", "<=": "i32.le_s", ">=": "i32.ge_s", "===": "i32.eq", "!==": "i32.ne"
+};
+
+// Emits an operator. The left side, of type t, is an expression or a place.
+ritual binary(g: Generator, name: words, t: words, left: Expr?, place: Place?, right: Expr) {
+  ask (left !== void) expr(g, left);
+  ask (place !== void) placed(g, place);
+  ask (bitwiseOps.has(name)) {
+    callOf(g, "to_int");
+    expr(g, right);
+    callOf(g, "to_int");
+    op(g, bitwiseOps[name]);
+    op(g, name === ">>>" ? "f64.convert_i32_u" : "f64.convert_i32_s");
+    give;
+  }
+  expr(g, right);
+  ask (name === "%") callOf(g, "mod");
+  else ask (name === "**") callOf(g, "Math.pow");
+  else ask (t === "number") op(g, numericOps[name]);
+  else ask (t === "words") {
+    callOf(g, "strcmp");
+    constant(g, 0);
+    op(g, signOps[name]);
+  } else op(g, signOps[name]); // thuths and runes by value, arrays and archetypes by identity
+}
+
+// Emits the operator of += and the like; "old" is where the value is.
+ritual compound(g: Generator, e: Assign, old: Place) {
+  ask (immortal by := e.call) {
+    immortal first = by.args[0];
+    ask (first is Held) first.place = old;
+    value(g, by);
+    give;
+  }
+  ask (e.target.t === "words") {
+    placed(g, old);
+    wordsOf(g, e.value);
+    callOf(g, "concat");
+    give;
+  }
+  ask (g.taping && num(e.t) === "number" && (e.op === "**" || derivatives.has(e.op))) { operation(g, e.op, void, old, e.value); give; }
+  binary(g, e.op, e.target.t, void, old, e.value);
+  ask (g.taping && num(e.t) === "number") noCell(g);
+}
+
+ritual assign(g: Generator, e: Assign, wanted: thuth) {
+  immortal to = e.target;
+  ask (e.op !== "" && e.call === void && isTensor(e.t)) { // the left side holds the result
+    expr(g, to);
+    ask (g.taping) changing(g, e.value);
+    else expr(g, e.value);
+    g.quiet = g.taping;
+    gridOp(g, e.op, e.t, e.value.t, 5);
+    g.quiet = no;
+    ask (!wanted) op(g, "drop");
+    notify(g, e.t);
+    give;
+  }
+  // The value may not be meant for this place yet.
+  immortal rounds = e.op !== "" || e.value.from !== to.to;
+  ask (to is Ident) {
+    immortal v = to.v;
+    ask (v === void) give;
+    ask (e.op === "") expr(g, e.value);
+    else compound(g, e, evoke InVar { v });
+    ask (rounds) narrow(g, to.to);
+    keepCell(g, v);
+    putVar(g, v);
+    ask (wanted) getVar(g, v);
+    notifyVar(g, v);
+    give;
+  }
+  ask (to is Member) {
+    immortal at = pointer(g);
+    immortal val = temp(g, to.t);
+    expr(g, to.x);
+    opWith(g, "local.tee", at);
+    ask (e.op === "") expr(g, e.value);
+    else compound(g, e, evoke InField { at, m: to });
+    ask (rounds) narrow(g, to.to);
+    ask (wanted) opWith(g, "local.tee", val);
+    store(g, to.t, to.field * 8);
+    ask (g.taping && to.t === "number") ofField(g, "ad_store", at, to.field);
+    ask (wanted) opWith(g, "local.get", val);
+    escapes(g, to.t, evoke Slot { at, data: no, offset: to.field * 8 });
+    notifyField(g, to);
+    freed(g, at);
+    release(g, to.t, val);
+    give;
+  }
+  ask (!(to is Index)) give;
+  immortal t = to.x.t;
+  immortal list = pointer(g);
+  immortal val = temp(g, to.t);
+  expr(g, to.x);
+  opWith(g, "local.set", list);
+  immortal places: number[] = [];
+  chant (immortal i := range(1 + to.more.length)) {
+    immortal place = temp(g, "number");
+    expr(g, i === 0 ? to.i : to.more[i - 1]);
+    opWith(g, "local.set", place);
+    places.push(place);
+  }
+  ask (e.op === "") expr(g, e.value);
+  else compound(g, e, evoke InArray { at: list, places, ix: to });
+  ask (g.taping && to.t === "number" && elem(t) !== "float") callKernel(g, "ad_still");
+  ask (wanted && rounds) narrow(g, to.to); // otherwise storing it does
+  opWith(g, "local.set", val);
+  // Only now compute the address: evaluating the value may have moved the data.
+  opWith(g, "local.get", list);
+  chant (immortal i of places) opWith(g, "local.get", i);
+  address(g, to, yes);
+  keepElem(g, t, to.t, val);
+  ask (wanted) opWith(g, "local.get", val);
+  notify(g, t);
+  freed(g, list);
+  chant (immortal i of places) release(g, "number", i);
+  release(g, to.t, val);
+}
+
+// Stores a local at the address on the stack, for an array of type t.
+ritual keepElem(g: Generator, t: words, one: words, val) {
+  ask (!g.regions || !isPointer(g, one)) {
+    opWith(g, "local.get", val);
+    storeElem(g, t, 0);
+    give;
+  }
+  immortal slot = pointer(g);
+  opWith(g, "local.tee", slot);
+  opWith(g, "local.get", val);
+  storeElem(g, t, 0);
+  escapes(g, one, evoke Slot { at: slot, data: no, offset: -1 });
+  freed(g, slot);
+}
+
+ritual step(g: Generator, e: Update) {
+  real(g, 1);
+  op(g, numericOps[e.op]);
+  narrow(g, e.target.to);
+}
+
+ritual update(g: Generator, e: Update, wanted: thuth) {
+  immortal to = e.target;
+  ask (to is Ident) {
+    immortal v = to.v;
+    ask (v === void) give;
+    getVar(g, v);
+    ask (wanted && !e.prefix) getVar(g, v);
+    step(g, e);
+    setVar(g, v);
+    ask (wanted && e.prefix) getVar(g, v);
+    notifyVar(g, v);
+    give;
+  }
+  immortal at = pointer(g);
+  immortal old = temp(g, "number");
+  mortal t = "number[]"; // how the number is stored
+  mortal changed = "";
+  ask (to is Member) {
+    changed = to.x.t + "." + to.name;
+    expr(g, to.x);
+    constant(g, to.field * 8);
+    op(g, "i32.add");
+  } else ask (to is Index) {
+    t = to.x.t;
+    changed = t;
+    expr(g, to.x);
+    ask (g.taping && elem(t) === "float") {
+      immortal list = pointer(g);
+      opWith(g, "local.tee", list);
+      noCell(g);
+      opWith(g, "local.get", list);
+      callKernel(g, "ad_touch");
+      freed(g, list);
+    }
+    indices(g, to);
+    address(g, to, no);
+  }
+  opWith(g, "local.tee", at);
+  opWith(g, "local.get", at);
+  loadElem(g, t);
+  opWith(g, "local.tee", old);
+  step(g, e);
+  storeElem(g, t, 0);
+  ask (wanted) {
+    opWith(g, "local.get", old);
+    ask (e.prefix) step(g, e);
+  }
+  ask (to is Member && g.taping && wanted) { opWith(g, "local.get", at); callKernel(g, "ad_field"); }
+  notify(g, changed);
+  freed(g, at);
+  release(g, "number", old);
+}
+
+// Pushes the text of an expression, exact for halves.
+ritual wordsOf(g: Generator, x: Expr) {
+  expr(g, x);
+  ask (x.from === "float") callOf(g, "float_to_str"); // without the digits that only come from rounding
+  else ask (x.from === "half") callOf(g, "half_to_str");
+  else toWords(g, x.t);
+}
+
+// Joins the texts of the expressions.
+ritual concat(g: Generator, parts: Expr[], spaced: thuth) {
+  ask (parts.length === 0) literal(g, "");
+  chant (immortal i, x of parts) {
+    ask (i > 0 && spaced) { literal(g, " "); callOf(g, "concat"); }
+    wordsOf(g, x);
+    ask (i > 0) callOf(g, "concat");
+  }
+}
+
+// ---- Gradients; see compiler/gradients.go ----
+//
+// A ritual that gradient() is used with is compiled once more, into a version that records
+// what it does. There, every number has a cell: the address of its gradient, or 0. The one
+// of the last number is in memory, and those of variables are in locals.
+
+immortal lastCell = 56; // address
+immortal maxNodes = 64; // parameters of a ritual
+
+ritual tapeFunction(g: Generator, f: Func): WasmFunc {
+  immortal locals = f.locals;
+  f.locals = locals.slice(0, g.declares[f.user]);
+  g.taping = yes;
+  g.cells = {};
+  immortal out = compiled(g, f);
+  g.taping = no;
+  f.locals = locals;
+  out.name += "$gradient";
+  give out;
+}
+
+// The kernel for the recording version of f.
+ritual tape(g: Generator, f: Func): words {
+  chant (immortal i, t of g.tapes) ask (t === f) give `tape:${i}`;
+  g.tapes.push(f);
+  give `tape:${g.tapes.length - 1}`;
+}
+
+// The local with the cell of a variable.
+ritual cellOf(g: Generator, index): number {
+  ask (!g.cells.has(index)) {
+    g.fn.locals.push("thuth");
+    g.cells[index] = g.fn.locals.length - 1 + g.shift;
+  }
+  give g.cells[index];
+}
+
+// loadCell takes the cell of the last number to a local, and setCell the reverse.
+ritual loadCell(g: Generator, at) { constant(g, 0); opWith(g, "i32.load", lastCell); opWith(g, "local.set", at); }
+ritual setCell(g: Generator, at) { constant(g, 0); opWith(g, "local.get", at); opWith(g, "i32.store", lastCell); }
+ritual noCell(g: Generator) { constant(g, 0); constant(g, 0); opWith(g, "i32.store", lastCell); }
+
+// For a number that was just computed for v.
+ritual keepCell(g: Generator, v: Var) {
+  ask (!g.taping || num(v.t) !== "number") give;
+  ask (v.global) callKernel(g, "ad_still");
+  else loadCell(g, cellOf(g, v.index));
+}
+
+// Calls a kernel with the address of a number in the archetype at a local.
+ritual ofField(g: Generator, name: words, at, field) {
+  opWith(g, "local.get", at);
+  constant(g, field * 8);
+  op(g, "i32.add");
+  callKernel(g, name);
+}
+
+// Sets the cell of a number that was read from an array or grid.
+ritual elemCell(g: Generator, t: words, list, at) {
+  ask (elem(t) !== "float") { noCell(g); give; }
+  opWith(g, "local.get", list);
+  opWith(g, "local.get", at);
+  callKernel(g, `ad_elem:${rankOf(t)}`);
+}
+
+// Emits an operator or function of numbers; the operands also set their cells. "by" is an
+// instruction, or a function with a $ in front.
+ritual arith(g: Generator, name: words, left: Expr?, place: Place?, right: Expr?, by: words) {
+  immortal x = temp(g, "number");
+  immortal y = temp(g, "number");
+  immortal r = temp(g, "number");
+  immortal cx = pointer(g);
+  immortal cy = pointer(g);
+  ask (left !== void) expr(g, left);
+  ask (place !== void) placed(g, place);
+  opWith(g, "local.set", x);
+  loadCell(g, cx);
+  ask (right !== void) {
+    expr(g, right);
+    opWith(g, "local.set", y);
+    loadCell(g, cy);
+  }
+  opWith(g, "local.get", x);
+  ask (right !== void) opWith(g, "local.get", y);
+  ask (by.startsWith("$")) callOf(g, by.substring(1));
+  else op(g, by);
+  opWith(g, "local.tee", r);
+  opWith(g, "local.get", cx);
+  opWith(g, "local.get", x);
+  ask (right !== void) opWith(g, "local.get", y);
+  else real(g, 0);
+  opWith(g, "local.get", r);
+  immortal both = right !== void && derivatives[name].y !== "";
+  ask (both) opWith(g, "local.get", cy);
+  callKernel(g, (both ? "ad_two:" : "ad_one:") + name);
+  chant (immortal i of [x, y, r]) release(g, "number", i);
+  freed(g, cx);
+  freed(g, cy);
+}
+
+// The same for the operators of the language.
+ritual operation(g: Generator, name: words, left: Expr?, place: Place?, right: Expr) {
+  arith(g, name === "**" ? "pow" : name, left, place, right, name === "%" ? "$mod" : name === "**" ? "$Math.pow" : numericOps[name]);
+}
+
+// Like plain, for numbers in a recording version: it sets the cell as well.
+ritual number(g: Generator, e: Expr) {
+  divine (e) {
+    Ident x => {
+      plain(g, e);
+      ask (immortal v := x.v) ask (!v.global) { setCell(g, cellOf(g, v.index)); give; }
+    }
+    Unary x => {
+      ask (x.op === "-") { arith(g, "neg", x.x, void, void, "f64.neg"); give; }
+      plain(g, e);
+      ask (x.op === "+") give;
+    }
+    Binary x => {
+      immortal numbers = x.l.t === "number" && x.r.t === "number"; // and not vector @ vector
+      ask (numbers && (x.op === "**" || derivatives.has(x.op))) { operation(g, x.op, x.l, void, x.r); give; }
+      plain(g, e);
+      ask (!numbers) give;
+    }
+    Logical x => {
+      immortal left = temp(g, "number");
+      immortal cell = pointer(g);
+      expr(g, x.l);
+      opWith(g, "local.tee", left);
+      loadCell(g, cell);
+      truthy(g, "number");
+      ask (x.op === "||") op(g, "i32.eqz");
+      opWith(g, "if", blockType("number"));
+      expr(g, x.r);
+      op(g, "else");
+      setCell(g, cell);
+      opWith(g, "local.get", left);
+      op(g, "end");
+      release(g, "number", left);
+      freed(g, cell);
+      give;
+    }
+    Ternary, Assign, CharmArg, Pass => { plain(g, e); give; } // the parts set it
+    Update x => {
+      plain(g, e);
+      immortal to = x.target;
+      ask (to is Member) give;
+      ask (to is Ident) ask (immortal v := to.v) ask (!v.global) { setCell(g, cellOf(g, v.index)); give; }
+    }
+    Index x => {
+      immortal list = pointer(g);
+      immortal at = pointer(g);
+      expr(g, x.x);
+      opWith(g, "local.tee", list);
+      indices(g, x);
+      address(g, x, no);
+      opWith(g, "local.tee", at);
+      loadElem(g, x.x.t);
+      elemCell(g, x.x.t, list, at);
+      freed(g, list);
+      freed(g, at);
+      give;
+    }
+    Member x => {
+      ask (x.flow !== void) { plain(g, e); give; }
+      ask (x.field < 0) { plain(g, e); noCell(g); give; }
+      immortal at = pointer(g);
+      expr(g, x.x);
+      constant(g, x.field * 8);
+      op(g, "i32.add");
+      opWith(g, "local.tee", at);
+      op(g, "f64.load");
+      opWith(g, "local.get", at);
+      callKernel(g, "ad_field");
+      freed(g, at);
+      give;
+    }
+    Call x => {
+      ask (x.fn !== void || x.flow !== void) { plain(g, e); give; }
+      immortal name = x.builtin.startsWith("Math.") ? x.builtin.substring(5) : "";
+      ask (name === "min" || name === "max") { extreme(g, x, name); give; }
+      ask (name !== "" && !flatMath.has(name)) {
+        arith(g, name, x.args[0], void, x.args.length > 1 ? x.args[1] : void, mathNative.get(name, "$" + x.builtin));
+        give;
+      }
+      plain(g, e);
+      ask (["grid.sum", "grid.mean", "grid.max", "grid.min", "grid.crossEntropy"].includes(x.builtin)) give;
+    }
+    else => plain(g, e);
+  }
+  noCell(g);
+}
+
+// Emits Math.min and Math.max, which have the cell of the winner.
+ritual extreme(g: Generator, e: Call, name: words) {
+  immortal best = temp(g, "number");
+  immortal cell = pointer(g);
+  immortal x = temp(g, "number");
+  immortal cx = pointer(g);
+  chant (immortal i, a of e.args) {
+    expr(g, a);
+    ask (i === 0) {
+      opWith(g, "local.set", best);
+      loadCell(g, cell);
+      continue;
+    }
+    opWith(g, "local.set", x);
+    loadCell(g, cx);
+    opWith(g, "local.get", cell);
+    opWith(g, "local.get", cx);
+    opWith(g, "local.get", best);
+    opWith(g, "local.get", x);
+    op(g, name === "min" ? "f64.le" : "f64.ge");
+    op(g, "select");
+    opWith(g, "local.set", cell);
+    opWith(g, "local.get", best);
+    opWith(g, "local.get", x);
+    op(g, mathNative[name]);
+    opWith(g, "local.set", best);
+  }
+  opWith(g, "local.get", best);
+  setCell(g, cell);
+  release(g, "number", best);
+  release(g, "number", x);
+  freed(g, cell);
+  freed(g, cx);
+}
+
+// Pushes the right side of += on a matrix and makes sure that no gradient needs the left
+// one, which is on the stack.
+ritual changing(g: Generator, x: Expr) {
+  immortal target = pointer(g);
+  immortal val = temp(g, x.t);
+  opWith(g, "local.tee", target);
+  noCell(g);
+  expr(g, x);
+  opWith(g, "local.tee", val);
+  opWith(g, "local.get", target);
+  ask (x.t === "number") constant(g, 0);
+  else opWith(g, "local.get", val);
+  callKernel(g, "ad_change");
+  freed(g, target);
+  release(g, x.t, val);
+}
+
+// Calls the recording version of f with expressions or variables. The cells of numbers go
+// through memory.
+ritual tapeCall(g: Generator, f: Func, args: Expr[], vars: Var[]) {
+  immortal cells: number[] = [];
+  chant (immortal i := range(args.length + vars.length)) {
+    cells.push(-1);
+    ask (args.length > 0) expr(g, args[i]);
+    else {
+      getVar(g, vars[i]);
+      ask (num(vars[i].t) === "number") setCell(g, cellOf(g, vars[i].index));
+    }
+    ask (num(f.params[i].t) !== "number") continue;
+    ask (f.declared) { callKernel(g, "ad_still"); continue; }
+    cells[i] = pointer(g);
+    loadCell(g, cells[i]);
+  }
+  ask (f.declared) { opWith(g, "call", f.user); give; }
+  chant (immortal i, cell of cells) {
+    ask (cell < 0) continue;
+    constant(g, passedAt(g, i));
+    opWith(g, "local.get", cell);
+    op(g, "i32.store");
+    freed(g, cell);
+  }
+  callKernel(g, tape(g, f));
+  checkCall(g, f);
+}
+
+// Where the cell of parameter i is passed.
+ritual passedAt(g: Generator, i): number {
+  ask (g.nodesAt === 0) g.nodesAt = reserve(g, 4 * maxNodes);
+  give g.nodesAt + 4 * i;
+}
+
+ritual tapeStart(g: Generator) {
+  chant (immortal i, d of g.fn.params) {
+    ask (num(d.t) !== "number") continue;
+    constant(g, passedAt(g, i));
+    op(g, "i32.load");
+    opWith(g, "local.set", cellOf(g, i));
+  }
+}
+
+// gradient(f(...)), outside of a recording version.
+ritual gradient(g: Generator, e: Call) {
+  immortal given = e.args[0];
+  immortal by = given is Assign ? given.value : given;
+  ask (!(by is Call)) give;
+  immortal f = by.fn;
+  ask (f === void) give;
+  immortal state = pointer(g);
+  immortal result = pointer(g);
+  immortal val = temp(g, "number");
+  immortal args: number[] = [];
+  chant (immortal a of by.args) {
+    immortal i = temp(g, a.t);
+    expr(g, a);
+    opWith(g, "local.set", i);
+    args.push(i);
+  }
+  callKernel(g, "ad_open");
+  opWith(g, "local.set", state);
+  immortal scalar = num(f.params[0].t) === "number";
+  ask (scalar) {
+    constant(g, 8);
+    callOf(g, "alloc");
+  } else {
+    opWith(g, "local.get", args[0]);
+    callKernel(g, "watch:" + f.params[0].t);
+  }
+  opWith(g, "local.set", result);
+  chant (immortal i, d of f.params) {
+    ask (num(d.t) !== "number") continue;
+    constant(g, passedAt(g, i));
+    ask (i === 0) opWith(g, "local.get", result);
+    else constant(g, 0);
+    op(g, "i32.store");
+  }
+  chant (immortal i of args) opWith(g, "local.get", i);
+  callKernel(g, tape(g, f));
+  opWith(g, "local.set", val);
+  ask (f.stops) { // the records are of no use then
+    constant(g, 0);
+    opWith(g, "i32.load", faultFlag);
+    op(g, "if");
+    opWith(g, "local.get", state);
+    callKernel(g, "ad_close");
+    op(g, "end");
+    checkCall(g, f);
+  }
+  callKernel(g, "ad_run");
+  opWith(g, "local.get", state);
+  callKernel(g, "ad_close");
+  ask (given is Assign) {
+    immortal to = given.target;
+    ask (to is Ident) ask (immortal v := to.v) {
+      opWith(g, "local.get", val);
+      narrow(g, v.t);
+      setVar(g, v);
+      notifyVar(g, v);
+    }
+  }
+  opWith(g, "local.get", result);
+  ask (scalar) op(g, "f64.load");
+  chant (immortal i, a of by.args) release(g, a.t, args[i]);
+  freed(g, state);
+  freed(g, result);
+  release(g, "number", val);
+}
+
+immortal adamDefaults = [0.9, 0.999, 0.00000001, 0];
+
+ritual learningCall(g: Generator, e: Call) {
+  immortal t = e.args[0].t;
+  chant (immortal a of e.args) expr(g, a);
+  ask (e.builtin === "adam") {
+    chant (immortal i := range(e.args.length - 6, 4)) real(g, adamDefaults[i]);
+    callKernel(g, "adam_setup");
+  }
+  callKernel(g, `${e.builtin}:${t}`);
+  ask (e.builtin === "zeros") give;
+  immortal changed: tome<words, thuth> = {}; // tell the curses
+  learned(g, t, changed);
+  chant (immortal cu of g.prog.curses) {
+    chant (immortal s of cu.sources.keys()) ask (changed.has(s)) { notify(g, s); banish; }
+  }
+}
+ritual learned(g: Generator, t: words, changed: tome<words, thuth>) {
+  ask (isFloats(t)) { changed[t] = yes; give; }
+  ask (isArray(t)) { learned(g, elem(t), changed); give; }
+  ask (g.c.archetypes.has(t)) chant (immortal f of g.c.archetypes[t].fields) {
+    immortal s = t + "." + f.name;
+    ask (changed.has(s) || !learns(g.c, f.t, {})) continue;
+    changed[s] = yes;
+    learned(g, f.t, changed);
+  }
+}
+
+// ---- Calls ----
+
+ritual formatOf(e: Call): words {
+  divine (e.builtin) {
+    "JSON.imprint", "JSON.parse" => give "json";
+    "CSV.imprint", "CSV.parse" => give "csv";
+    "SAFETENSORS.imprint", "SAFETENSORS.parse" => give "safetensors";
+    else => give "toml";
+  }
+}
+
+// Pushes the last argument of the imports for TOML and CSV.
+ritual separator(g: Generator, e: Call) {
+  ask (e.args.length === 2) expr(g, e.args[1]);
+  else ask (formatOf(e) === "csv") literal(g, ",");
+  else ask (formatOf(e) === "toml") constant(g, 0);
+}
+
+ritual isTOML(e: Expr): thuth { give e is Call && e.builtin === "$toml"; }
+
+// ---- Vectors and matrices; see compiler/grids.go ----
+
+// Whether nothing else refers to the value of e, so that it can hold the next result.
+ritual isFresh(e: Expr): thuth {
+  divine (e) {
+    Binary x => give isFloats(x.t) && x.call === void;
+    Unary x => give isFloats(x.t) && x.call === void;
+    ArrayLit x => give isFloats(x.t);
+    Index x => give x.make !== "";
+    Call x => give isFloats(x.t) && x.builtin.startsWith("grid.");
+    else => give no;
+  }
+}
+
+// An operator on vectors and matrices whose operands are on the stack. For reuse, see "bin"
+// in tensors.rit.
+ritual gridOp(g: Generator, name: words, l: words, r: words, reuse) {
+  immortal a = l === "number" ? 0 : rankOf(l);
+  immortal b = r === "number" ? 0 : rankOf(r);
+  ask (name === "@") {
+    callKernel(g, a === 1 && b === 1 ? "dot" : b === 1 ? "matvec" : a === 1 ? "vecmat" : `matmul:${a}:${b}`);
+    give;
+  }
+  constant(g, name === "**" ? reuse & 1 : reuse);
+  callKernel(g, name === "**" ? `pow:${a}` : `bin:${gridOps[name]}:${a}:${b}`);
+}
+
+ritual gridBinary(g: Generator, e: Binary) {
+  expr(g, e.l);
+  immortal keeps = g.taping && e.l.t === "number"; // the right side would replace its cell
+  immortal cell = keeps ? pointer(g) : 0;
+  ask (keeps) loadCell(g, cell);
+  expr(g, e.r);
+  ask (keeps) { setCell(g, cell); freed(g, cell); }
+  gridOp(g, e.op, e.l.t, e.r.t, (isFresh(e.l) ? 1 : 0) + (isFresh(e.r) ? 2 : 0));
+}
+
+ritual sizeFrom(g: Generator, x: Expr) { expr(g, x); callKernel(g, "dim"); }
+// Makes a t with the sizes on the stack.
+ritual newGrid(g: Generator, t: words) {
+  immortal shift = shiftOf(elem(t));
+  callKernel(g, rankOf(t) === 1 ? `vector:${shift}` : `grid:${shift}:${rankOf(t)}`);
+}
+
+ritual indices(g: Generator, e: Index) {
+  expr(g, e.i);
+  chant (immortal i of e.more) expr(g, i);
+}
+// Turns the array or grid and the indices of an element into an address.
+ritual address(g: Generator, e: Index, writes: thuth) {
+  mortal t = e.x.t;
+  ask (e.flat && !g.taping) { // the loop around it makes sure that the index is right
+    immortal at = pointer(g);
+    op(g, "i32.trunc_sat_f64_u");
+    constant(g, shiftOf(elem(t)));
+    op(g, "i32.shl");
+    opWith(g, "local.set", at);
+    opWith(g, "i32.load", 8);
+    opWith(g, "local.get", at);
+    op(g, "i32.add");
+    freed(g, at);
+    give;
+  }
+  ask (e.flat) t = elem(t) + "[]"; // its length and data are where an array has them
+  ask (isGrid(t)) callKernel(g, `${writes ? "at_w" : "at"}:${shiftOf(elem(t))}:${rankOf(t)}`);
+  else onArray(g, writes ? "elem_w" : "elem", t);
+}
+
+// Names an element type for the kernels that look at the values.
+ritual codeOf(t: words): words { give t === "tiny" ? "t" : `${shiftOf(t)}`; }
+
+ritual gridOwn(g: Generator, e: Call, name: words, x: Expr) {
+  immortal t = x.t;
+  immortal kind = `${shiftOf(elem(t))}:${rankOf(t)}`;
+  expr(g, x);
+  ask (name === "reshape") {
+    chant (immortal a of e.args) sizeFrom(g, a);
+    callKernel(g, `reshape:${kind}:${e.args.length}`);
+    give;
+  }
+  chant (immortal a of e.args) expr(g, a);
+  ask (name !== "fill") { callKernel(g, `${name}:${kind}`); give; }
+  callKernel(g, `fill:${codeOf(elem(t))}`);
+  notify(g, t);
+}
+
+ritual gridCall(g: Generator, e: Call) {
+  immortal name = e.builtin.substring(5);
+  immortal callee = e.callee;
+  ask (callee is Member) { gridOwn(g, e, name, callee.x); give; }
+  immortal x = e.args[0];
+  immortal t = x.t;
+  immortal rank = rankOf(t);
+  immortal more = e.args.slice(1, e.args.length);
+  expr(g, x);
+  divine (name) {
+    "sum", "mean", "max", "min" => {
+      chant (immortal a of more) expr(g, a);
+      callKernel(g, more.length === 0 ? `${name}:${rank}` : `reduce:${name}:${rank}`);
+    }
+    "transpose", "argmax" => callKernel(g, `${name}:${rank}`);
+    "equal" => {
+      expr(g, more[0]);
+      constant(g, 0);
+      callKernel(g, `bin:eq:${rank}:${more[0].t === "number" ? 0 : rankOf(more[0].t)}`);
+    }
+    "join", "take", "permute" => {
+      chant (immortal a of more) expr(g, a);
+      ask (name === "join" && more.length === 1) real(g, 0);
+      callKernel(g, `${name}:${rank}`);
+    }
+    "crossEntropy" => { expr(g, more[0]); callKernel(g, "cross_entropy"); }
+    "where" => {
+      mortal ranks = `${rank}`;
+      chant (immortal a of more) {
+        expr(g, a);
+        ask (a.t === "number") callKernel(g, "one");
+        ranks += `:${a.t === "number" ? 1 : rankOf(a.t)}`;
+      }
+      callKernel(g, "where:" + ranks);
+    }
+    "uniform", "normal" => {
+      immortal seed = temp(g, "number");
+      opWith(g, "local.set", seed);
+      chant (immortal a of more) sizeFrom(g, a);
+      newGrid(g, e.t);
+      opWith(g, "local.get", seed);
+      callKernel(g, name);
+      release(g, "number", seed);
+    }
+    "dropout" => {
+      immortal all = pointer(g);
+      opWith(g, "local.tee", all);
+      opWith(g, "local.get", all);
+      setting(g, more[0]);
+      expr(g, more[1]);
+      callKernel(g, `drops:${rank}`);
+      constant(g, 2);
+      callKernel(g, `bin:mul:${rank}:${rank}`);
+      freed(g, all);
+    }
+    "floats", "halves", "bytes", "tinies", "numbers" => {
+      callKernel(g, t === e.t ? `copy:${shiftOf(elem(t))}:${rank}` : `convert:${codeOf(elem(t))}:${codeOf(elem(e.t))}:${rank}`);
+    }
+    "matrix" => callKernel(g, `gather:${codeOf(elem(elem(t)))}`);
+    "toHex" => callKernel(g, "to_hex");
+    "fromHex" => {
+      typeIndex(g, e.t);
+      constant(g, 0);
+      callOf(g, "parse_hex");
+      checkFault(g, "words");
+      load(g, e.t, 0);
+    }
+    else => {
+      ask (name === "leakyRelu" && more.length === 0) real(g, 0.01);
+      chant (immortal a of more) setting(g, a);
+      constant(g, isFresh(x) ? 1 : 0);
+      immortal own = name === "softmax" || name === "clamp" ? name : name === "logSoftmax" ? "log_softmax" : name === "leakyRelu" ? "leaky" : "un:" + name;
+      callKernel(g, `${own}:${rank}`);
+    }
+  }
+}
+
+// A number that gradients do not go back to.
+ritual setting(g: Generator, x: Expr) {
+  expr(g, x);
+  ask (g.taping) callKernel(g, "ad_still");
+}
+
+ritual callExpr(g: Generator, e: Call) {
+  ask (immortal f := e.flow) { flow(g, f); give; }
+  ask (immortal f := e.fn) {
+    ask (g.taping) {
+      tapeCall(g, f, e.args, []);
+      ask (f.declared && num(e.t) === "number") noCell(g);
+      give;
+    }
+    chant (immortal a of e.args) expr(g, a);
+    opWith(g, "call", f.user);
+    checkCall(g, f);
+    give;
+  }
+  ask (e.builtin.startsWith("Math.")) {
+    immortal name = e.builtin.substring(5);
+    immortal native = mathNative.get(name, "");
+    chant (immortal i, a of e.args) {
+      expr(g, a);
+      ask (i > 0 && native !== "") op(g, native); // min and max
+    }
+    ask (native === "") callOf(g, e.builtin);
+    else ask (name !== "min" && name !== "max") op(g, native);
+    give;
+  }
+  ask (e.builtin.startsWith("grid.")) { gridCall(g, e); give; }
+  immortal callee = e.callee;
+  ask (callee is Member && !["console", "JSON", "TOML", "CSV", "SAFETENSORS", "String"].includes(e.builtin.split(".")[0])) {
+    method(g, e, callee.x);
+    give;
+  }
+  divine (e.builtin) {
+    "$room" => { // an empty array with memory for about so many elements
+      immortal list = pointer(g);
+      expr(g, e.args[0]);
+      op(g, "f64.ceil");
+      real(g, 0);
+      op(g, "f64.max");
+      real(g, 1048576);
+      op(g, "f64.min");
+      op(g, "i32.trunc_sat_f64_u");
+      onArray(g, "new_array", e.t);
+      opWith(g, "local.tee", list);
+      constant(g, 0);
+      op(g, "i32.store");
+      opWith(g, "local.get", list);
+      freed(g, list);
+    }
+    "console.log" => { concat(g, e.args, yes); callOf(g, "log"); }
+    "tell" => { // like console.log, but archetypes are TOML, on lines of their own
+      ask (e.args.length === 0) literal(g, "");
+      chant (immortal i, x of e.args) {
+        ask (i > 0) {
+          literal(g, isTOML(x) || isTOML(e.args[i - 1]) ? "\n" : " ");
+          callOf(g, "concat");
+        }
+        wordsOf(g, x);
+        ask (i > 0) callOf(g, "concat");
+      }
+      callOf(g, "log");
+    }
+    "String" => wordsOf(g, e.args[0]);
+    "Number" => { expr(g, e.args[0]); callOf(g, "str_to_num"); }
+    "isNaN" => {
+      immortal x = temp(g, "number");
+      expr(g, e.args[0]);
+      opWith(g, "local.tee", x);
+      opWith(g, "local.get", x);
+      op(g, "f64.ne");
+      release(g, "number", x);
+    }
+    "gradient" => gradient(g, e);
+    "zeros", "descend", "adam" => learningCall(g, e);
+    "JSON.imprint", "TOML.imprint", "CSV.imprint", "SAFETENSORS.imprint", "$toml" => {
+      immortal t = e.args[0].t;
+      immortal val = temp(g, t);
+      immortal slot = pointer(g);
+      expr(g, e.args[0]);
+      opWith(g, "local.set", val);
+      constant(g, 8);
+      callOf(g, "alloc");
+      opWith(g, "local.tee", slot);
+      opWith(g, "local.get", val);
+      store(g, t, 0);
+      opWith(g, "local.get", slot);
+      typeIndex(g, t);
+      separator(g, e);
+      callOf(g, "to_" + formatOf(e));
+      ask (e.builtin === "$toml") { // without the last newline
+        opWith(g, "local.tee", slot);
+        real(g, 0);
+        opWith(g, "local.get", slot);
+        op(g, "i32.load");
+        op(g, "f64.convert_i32_u");
+        real(g, 1);
+        op(g, "f64.sub");
+        callOf(g, "substring");
+      }
+      freed(g, slot);
+      release(g, t, val);
+    }
+    "JSON.parse", "TOML.parse", "CSV.parse", "SAFETENSORS.parse" => {
+      expr(g, e.args[0]);
+      typeIndex(g, e.t);
+      separator(g, e);
+      callOf(g, "parse_" + formatOf(e));
+      checkFault(g, "words");
+      load(g, e.t, 0);
+    }
+    "String.fromCharCode" => { expr(g, e.args[0]); callKernel(g, "words_units"); }
+    else => doom "unknown builtin " + e.builtin;
+  }
+}
+
+// A method of words or an array.
+ritual method(g: Generator, e: Call, x: Expr) {
+  divine (e.builtin) {
+    "string.charCodeAt" => { expr(g, x); expr(g, e.args[0]); callOf(g, "char_code_at"); }
+    "string.substring" => {
+      expr(g, x);
+      expr(g, e.args[0]);
+      ask (e.args.length === 2) expr(g, e.args[1]);
+      else real(g, Infinity);
+      callOf(g, "substring");
+    }
+    "string.split" => { expr(g, x); expr(g, e.args[0]); callOf(g, "split"); }
+    "array.join" => {
+      expr(g, x);
+      ask (e.args.length === 1) expr(g, e.args[0]);
+      else literal(g, ",");
+      callKernel(g, "words_join");
+    }
+    "array.push" => {
+      immortal t = e.args[0].t;
+      immortal list = pointer(g);
+      immortal val = temp(g, t);
+      expr(g, x);
+      opWith(g, "local.set", list);
+      expr(g, e.args[0]); // before the slot: it may push to the same array
+      opWith(g, "local.set", val);
+      ask (g.taping && t === "number" && elem(x.t) !== "float") callKernel(g, "ad_still");
+      opWith(g, "local.get", list);
+      onArray(g, "slot", x.t);
+      keepElem(g, x.t, t, val);
+      opWith(g, "local.get", list);
+      op(g, "i32.load");
+      op(g, "f64.convert_i32_u");
+      notify(g, x.t);
+      freed(g, list);
+      release(g, t, val);
+    }
+    "array.pop" => { expr(g, x); onArray(g, "pop", x.t); loadElem(g, x.t); notify(g, x.t); }
+
+    else => doom "unknown method " + e.builtin;
+  }
+}

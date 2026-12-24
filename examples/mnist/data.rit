@@ -4,8 +4,8 @@ summon { gunzip } from "./gunzip.rit";
 summon { Net, dots, scores } from "./net.rit";
 summon ritual read(path: words): byte[] falters words from "./files.js";
 
-reveal essence Data { images: byte[], labels: byte[], count }
-reveal essence Batch { x: matrix, labels: number[] }
+reveal archetype Data { images: byte[], labels: byte[], count }
+reveal archetype Batch { x: matrix, labels: number[] }
 
 ritual file(name: words): byte[] {
   give gunzip(read(name) salvage (why) { doom why; });

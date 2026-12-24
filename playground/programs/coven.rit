@@ -1,0 +1,18 @@
+// A coven runs several rituals at once, and a clash wants only the first result.
+ritual whisper(name: words, time): words {
+  slumber(time);
+  tell(`${name} whispers`);
+  give name;
+}
+
+immortal all = coven { whisper("Sol", 600); whisper("Luna", 200); whisper("Stella", 400); };
+tell("all of them:", all.join(", "));
+
+immortal first = clash { whisper("Owl", 500); whisper("Raven", 100); };
+tell("the first:", first);
+
+@timeout(300)
+ritual hurry(): words falters words {
+  give whisper("Snail", 5000);
+}
+tell("in time:", hurry() salvage "nobody");

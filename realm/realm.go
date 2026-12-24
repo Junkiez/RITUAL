@@ -5,8 +5,8 @@
 //
 // A service reveals a ritual which answers requests:
 //
-//	essence Request { method: words, path: words, body: words }
-//	essence Response { status, body: words }
+//	archetype Request { method: words, path: words, body: words }
+//	archetype Response { status, body: words }
 //	reveal ritual serve(r: Request): Response { ... }
 //
 // or one for each method: get, post, put, patch, delete. The query and the body
@@ -42,7 +42,7 @@ import (
 	"ritual/host"
 )
 
-// Request and Response are the messages of the virtual network. The essences of a
+// Request and Response are the messages of the virtual network. The archetypes of a
 // program need not have all of these fields, and may have more precise types.
 type Request struct {
 	Method string // GET if empty
@@ -231,7 +231,7 @@ func (r *Realm) deliver(ctx context.Context, to string, req Request) (Response, 
 			return Response{Status: http.StatusMethodNotAllowed, Body: "this method is not supported", allow: strings.Join(allow, ", ")}, nil
 		}
 	}
-	essence, err := req.forProgram(sig.Params[0])
+	archetype, err := req.forProgram(sig.Params[0])
 	var no *refusal
 	if errors.As(err, &no) {
 		return Response{Status: no.status, Body: no.why}, nil
@@ -239,7 +239,7 @@ func (r *Realm) deliver(ctx context.Context, to string, req Request) (Response, 
 	if err != nil {
 		return res, fmt.Errorf("'%s' failed: %w", to, err)
 	}
-	v, err := program.Call(ctx, ritual, essence)
+	v, err := program.Call(ctx, ritual, archetype)
 	result := sig.Result
 	var falter *host.Falter
 	if errors.As(err, &falter) && isAnswer(sig.Falters) {
@@ -301,7 +301,7 @@ func (s *service) running(ctx context.Context) (*host.Program, error) {
 	return p, nil
 }
 
-// send is what a program can summon, with its own essences.
+// send is what a program can summon, with its own archetypes.
 func (s *service) send(ctx context.Context, to string, v any) (any, error) {
 	sig := host.SummonedAs(ctx)
 	var req Request

@@ -6,7 +6,7 @@ import (
 )
 
 // Type is spelled as in source: "number", "thuth", "words", "void", the name
-// of a runes or essence declaration, or an element type followed by "[]".
+// of a runes or archetype declaration, or an element type followed by "[]".
 type Type string
 
 const (
@@ -23,6 +23,8 @@ func (t Type) elem() Type    { return t[:max(strings.LastIndexByte(string(t), '[
 // float, byte and so on, and grids.
 func (t Type) js() string {
 	switch {
+	case t.isMaybe():
+		return t.base().js() + "?"
 	case t.isArray() || t.isGrid():
 		return t.elem().js() + string(t[len(t.elem()):])
 	case t == Boolean:
@@ -54,7 +56,7 @@ func (t Type) ts() string {
 	return t.js()
 }
 
-// isNamed reports whether t was declared with "runes" or "essence".
+// isNamed reports whether t was declared with "runes" or "archetype".
 func (t Type) isNamed() bool {
 	return !t.isArray() && !t.isGrid() && t != Number && !t.isSmall() && t != Boolean && t != String && t != Void
 }
@@ -65,15 +67,15 @@ type Runes struct {
 	Names []string
 }
 
-// Essence is a structure. A value is a pointer to its fields, 8 bytes each.
-type Essence struct {
+// Archetype is a structure. A value is a pointer to its fields, 8 bytes each.
+type Archetype struct {
 	Name   string
 	Pos    Pos
 	Fields []Param
 }
 
 // field returns the index of a field, or -1.
-func (r *Essence) field(name string) int {
+func (r *Archetype) field(name string) int {
 	return slices.IndexFunc(r.Fields, func(f Param) bool { return f.Name == name })
 }
 
@@ -152,7 +154,8 @@ type Enchantment struct {
 
 type Program struct {
 	Runes        []*Runes
-	Essences     []*Essence
+	Archetypes   []*Archetype
+	Spirits      []*Spirit
 	Funcs        []*Func
 	Curses       []*Curse
 	Main         *Func // top-level statements
@@ -161,6 +164,10 @@ type Program struct {
 
 	templates map[string][]*template // rituals for any type; see anytype.go
 	ready     int                    // the file with the ready-made ones, or 0 if it was not needed
+
+	kinds     []string     // archetypes that belong to a spirit; see spirits.go
+	tags      map[Type]int // their places in kinds, from 1 on
+	runeNames map[Type]bool
 
 	files    []*sourceFile // the main one first; see files.go
 	warnings []string
@@ -286,7 +293,7 @@ type (
 		X     Expr
 		Name  string
 		Rune  int   // index of the rune, if X names a runes declaration; otherwise -1
-		Field int   // index of the field, if X is an essence; otherwise -1
+		Field int   // index of the field, if X is an archetype; otherwise -1
 		Flow  *Flow // instead, for the length of a flow
 	}
 	// Pass calls Fn with the parameters of the current wrapper, by index.
@@ -329,7 +336,7 @@ type (
 		exprBase
 		X Expr
 	}
-	EssenceLit struct { // evoke Name { field: value }
+	ArchetypeLit struct { // evoke Name { field: value }
 		exprBase
 		Name   string
 		Fields []*FieldInit
@@ -370,6 +377,7 @@ type (
 	If       struct {
 		Cond       Expr
 		Then, Else Stmt // Else may be nil
+		Divine     *Divine
 	}
 	While struct {
 		Cond  Expr

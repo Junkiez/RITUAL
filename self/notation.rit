@@ -1,0 +1,64 @@
+// The notation for kernels; compiler/kernels.go explains it. These make pieces of code.
+
+reveal archetype Kernel { params: words, result: words, locals: words, body: words }
+reveal ritual kernel(params: words, result: words, locals: words, body: words): Kernel { give evoke Kernel { params, result, locals, body }; }
+
+reveal immortal shorthand: tome<words, words> = {
+  "+": "i32.add", "-": "i32.sub", "*": "i32.mul", "&": "i32.and", "|": "i32.or", "<<": "i32.shl", ">>": "i32.shr_u",
+  "<": "i32.lt_u", ">": "i32.gt_u", ">=": "i32.ge_u", "==": "i32.eq", "!=": "i32.ne", "!": "i32.eqz",
+  ".len": "i32.load 0", ".cap": "i32.load 4", ".data": "i32.load 8", ".d0": "i32.load 12", ".d1": "i32.load 16", ".d2": "i32.load 20",
+  "f+": "f32x4.add", "f-": "f32x4.sub", "f*": "f32x4.mul", "f/": "f32x4.div", "top": "global.get 0", "=top": "global.set 0"
+};
+
+reveal ritual pieces(s: words): words[] { give s.split("\n").join(" ").split(" ").filter(w => w !== ""); }
+
+// A number in the name of a kernel, or 0.
+reveal ritual whole(s: words): number {
+  immortal n = Number(s);
+  give isNaN(n) ? 0 : n;
+}
+
+// Size i of the array or grid x with that many directions.
+reveal ritual dim(x: words, i, rank): words { give rank === 1 ? x + " .len" : `${x} i32.load ${12 + 4 * i}`; }
+reveal ritual dims(x: words, rank): words { give range(rank).map(i => dim(x, i, rank)).join(" "); }
+// The address of the sizes.
+reveal ritual sizesAt(x: words, rank): words { give rank === 1 ? x : x + " #12 +"; }
+// Multiplies the sizes of x from one to another.
+reveal ritual product(x: words, from, to, rank): words {
+  mortal out = "#1";
+  chant (immortal i := range(from, to)) out += ` ${dim(x, i, rank)} *`;
+  give out;
+}
+// Makes an array or grid; the sizes are on the stack.
+reveal ritual makeOf(shift: words, rank): words { give rank === 1 ? "$vector:" + shift : `$grid:${shift}:${rank}`; }
+
+// Runs body with i from 0 to n.
+reveal ritual count(i: words, n: words, body: words): words { give ` #0 =${i} block loop ${i} ${n} >= br_if 1 ${body} ${i} #1 + =${i} br 0 end end `; }
+// Runs body n times, counting down in the local i.
+reveal ritual repeat(i: words, n: words, body: words): words { give ` ${n} =${i} block loop ${i} ! br_if 1 ${body} ${i} #1 - =${i} br 0 end end `; }
+
+// Runs body for every group of 4 elements, and then for every single one. It moves the
+// pointers along; n counts down. In the body, LOAD stands for the instruction that loads and
+// STORE for the one that stores. The body leaves the result, if there is a "to" to store it.
+reveal ritual each(n: words, ptrs: words, to: words, body: words): words { give eachOf(n, ptrs, to, body, body); }
+reveal ritual eachOf(n: words, ptrs: words, to: words, four: words, one: words): words {
+  give some_(n, ptrs, to, four, 4, "v128.load", "v128.store") + some_(n, ptrs, to, one, 1, "v128.load32_splat", "v128.store32_lane 0");
+}
+ritual some_(n: words, ptrs: words, to: words, body: words, count_, load: words, store: words): words {
+  mortal b = body.split("LOAD").join(load).split("STORE").join(store);
+  ask (to !== "") b = `${to} ${b} ${store}`;
+  chant (immortal p of pieces(ptrs)) b += ` ${p} #${4 * count_} + =${p}`;
+  give ` block loop ${n} #${count_} < br_if 1 ${b} ${n} #${count_} - =${n} br 0 end end `;
+}
+
+// Replaces numbers such as 0.5f with a vector of 4 of them.
+reveal ritual vec(body: words): words {
+  give pieces(body).map(w => isFloat(w) ? `f32.const ${w.substring(0, w.length - 1)} f32x4.splat` : w).join(" ");
+}
+ritual isFloat(w: words): thuth {
+  ask (!w.endsWith("f")) give no;
+  ask (w === "Inff" || w === "-Inff" || w === "NaNf") give yes;
+  immortal at = w.startsWith("-") ? 1 : 0;
+  immortal c = at < w.length ? w.charCodeAt(at) : 0;
+  give c >= 48 && c <= 57 && !w.includes("x") && !w.includes("#");
+}

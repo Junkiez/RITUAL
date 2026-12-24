@@ -80,7 +80,7 @@ var renamed = map[string]string{
 	"function": "ritual", "const": "immortal", "return": "give", "true": "yes", "false": "no",
 	"string": "words", "boolean": "thuth", "let": "mortal", "var": "mortal", "declare": "summon",
 	"export": "reveal", "break": "banish", "while": "chant", "for": "chant", "enum": "runes",
-	"if": "ask", "new": "evoke", "class": "essence", "call": "evoke", "relic": "essence", "throw": "doom", "catch": "salvage", "finally": "bury",
+	"if": "ask", "new": "evoke", "class": "archetype", "essence": "archetype", "call": "evoke", "relic": "archetype", "throw": "doom", "catch": "salvage", "finally": "bury",
 }
 
 func init() {
@@ -90,7 +90,7 @@ func init() {
 	delete(keywords, "string") // type names are ordinary identifiers elsewhere
 	delete(keywords, "boolean")
 	for _, k := range strings.Fields(`mortal immortal ritual give ask else chant do of banish continue
-		yes no reveal summon evoke runes essence sigil sign
+		yes no reveal summon evoke runes archetype spirit divine sigil sign
 		enchantment ward curse unleash doom
 		falter falters salvage bury distant coven clash
 		this null undefined switch case default try catch throw finally typeof
@@ -241,7 +241,10 @@ func (lx *lexer) next() token {
 				return t
 			}
 		}
-		fail(t.pos, "unexpected character %q", r)
+		if r < ' ' || r >= 127 && r <= 160 || r >= 0x2000 && r < 0x2070 || r == 0xFEFF { // nobody would see it
+			fail(t.pos, "unexpected character U+%04X", r)
+		}
+		fail(t.pos, "unexpected character '%c'", r)
 	}
 	return t
 }

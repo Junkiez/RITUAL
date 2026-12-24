@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-// Sigils give a meaning to operators on essences. The types of both sides tell which
+// Sigils give a meaning to operators on archetypes. The types of both sides tell which
 // one it is, so an operator becomes a call when it is checked: Unary, Binary and Assign
 // then have a Call, and that is what everything after the checker looks at.
 
@@ -80,16 +80,16 @@ func (c *checker) declareSigil(f *Func) {
 	own, near := false, false
 	for _, p := range f.Params {
 		types = append(types, p.Type)
-		if r := c.essences[string(p.Type)]; r != nil && r.Name != artifact {
+		if r := c.archetypes[string(p.Type)]; r != nil && r.Name != artifact {
 			own = true
 			near = near || r.Pos.File == f.Pos.File
 		}
 	}
 	switch {
 	case !own:
-		fail(f.Pos, "sigil '%s' needs an essence of yours on at least one side", f.Name)
+		fail(f.Pos, "sigil '%s' needs an archetype of yours on at least one side", f.Name)
 	case !near:
-		fail(f.Pos, "sigil '%s' has to be in the same file as one of its essences", f.Name)
+		fail(f.Pos, "sigil '%s' has to be in the same file as one of its archetypes", f.Name)
 	case f.Name == "+" && slices.Contains(types, String):
 		fail(f.Pos, "'+' with words always joins them, so it cannot be a sigil")
 	}
@@ -112,14 +112,14 @@ func (c *checker) overloads(op string, operands ...Type) bool {
 	if !slices.Contains(sigilOps, op) && op != ">" || op == "+" && slices.Contains(operands, String) {
 		return false
 	}
-	return slices.ContainsFunc(operands, func(t Type) bool { return c.essences[string(t)] != nil })
+	return slices.ContainsFunc(operands, func(t Type) bool { return c.archetypes[string(t)] != nil })
 }
 
 // listHint is the type for a list such as [1, 2] next to a value of the other type:
-// a vector, unless that is an essence with a sigil for number[].
+// a vector, unless that is an archetype with a sigil for number[].
 func (c *checker) listHint(op string, x Expr, other Type, left bool) Type {
 	t := literal(x)
-	if own := c.essences[string(other)] != nil; other == String || !own && !isGridOp(op) {
+	if own := c.archetypes[string(other)] != nil; other == String || !own && !isGridOp(op) {
 		return ""
 	} else if own && t != "" {
 		a, b := other, t

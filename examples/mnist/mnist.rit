@@ -18,7 +18,7 @@ immortal size = 128;    // pictures for one step
 ritual loss(net: Net, b: Batch): number { give crossEntropy(scores(net, b.x), b.labels); }
 
 // How a picture is moved, turned and stretched, so that the net never sees the same one twice.
-essence Change { start, right, down, a, b, c, e }
+archetype Change { start, right, down, a, b, c, e }
 
 ritual change(place, chance: vector): Change {
   immortal angle = chance[0] * 0.25 * strength;
