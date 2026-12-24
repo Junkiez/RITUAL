@@ -552,7 +552,7 @@ ritual infer(c: Checker, e: Expr, hint: words): words falters Problem {
         x.from = by.from;
         give by.t;
       }
-      ask (isFree(x.op)) falter bad(x.pos, `'${x.op}' only means something for archetypes that have a sigil for it, not for ${t}`);
+
       ask (x.op === "-" && isFloats(t)) give t;
       want(c, x.x, "number");
       give "number";
@@ -863,7 +863,7 @@ ritual assigning(c: Checker, e: Assign, hint: words): words falters Problem {
 reveal immortal gridOps: tome<words, words> = { "+": "add", "-": "sub", "*": "mul", "/": "div", "<": "lt", ">": "gt", "<=": "le", ">=": "ge", "**": "pow", "@": "@" };
 immortal sigilOps: tome<words, thuth> = { "+": yes, "-": yes, "*": yes, "/": yes, "%": yes, "@": yes, "<": yes, "<=": yes, ">=": yes, "<>": yes, "#": yes, ">": yes };
 
-// Whether an operator only means what sigils say.
+// Whether an operator only means what sigils say, for any types.
 ritual isFree(op: words): thuth { give op === "<>" || op === "#"; }
 
 ritual binaryOf(c: Checker, e: Binary): words falters Problem {
@@ -893,7 +893,7 @@ ritual binaryOf(c: Checker, e: Binary): words falters Problem {
 ritual operated(c: Checker, op: words, l: words, r: words, pos: Pos): words falters Problem {
   ask (op === "===" || op === "!==") { ask (compared(c, l, r, pos)) give "thuth"; }
   else ask (op !== "+" || l !== "words" && r !== "words") { solid(pos, l); solid(pos, r); }
-  ask (isFree(op)) falter bad(pos, `'${op}' only means something for archetypes that have a sigil for it, not for ${l} and ${r}`);
+
   ask (op === "+" && (l === "words" || r === "words")) give "words";
   ask (op === "===" || op === "!==") {
     ask (l === r) give "thuth";
@@ -969,8 +969,8 @@ ritual declareSigil(c: Checker, f: Func) falters Problem {
     own = yes;
     ask (c.archetypes[prm.t].pos.file === f.pos.file) near = yes;
   }
-  ask (!own) falter bad(f.pos, `sigil '${f.name}' needs an archetype of yours on at least one side`);
-  ask (!near) falter bad(f.pos, `sigil '${f.name}' has to be in the same file as one of its archetypes`);
+  ask (!own && !isFree(f.op)) falter bad(f.pos, `sigil '${f.name}' needs an archetype of yours on at least one side, because it has a meaning for others already`);
+  ask (own && !near) falter bad(f.pos, `sigil '${f.name}' has to be in the same file as one of its archetypes`);
   immortal types = f.params.map(prm => prm.t);
   ask (f.name === "+" && types.includes("words")) falter bad(f.pos, "'+' with words always joins them, so it cannot be a sigil");
   immortal k = sigilKey(f.op, types);
@@ -980,7 +980,7 @@ ritual declareSigil(c: Checker, f: Func) falters Problem {
 
 // Whether an operator on these types has to be a sigil.
 ritual overloads(c: Checker, op: words, types: words[]): thuth {
-  give sigilOps.has(op) && !(op === "+" && types.includes("words")) && types.some(t => c.archetypes.has(t));
+  give isFree(op) || sigilOps.has(op) && !(op === "+" && types.includes("words")) && types.some(t => c.archetypes.has(t));
 }
 
 // Makes the call that an operator stands for. The operands are checked.
@@ -1523,10 +1523,64 @@ ritual argRange(c: Checker, e: Call, least, types: words[]) falters Problem {
   chant (immortal i, a of e.args) need(c, a, types[i]);
 }
 
-// Checks JSON.parse, CSV.imprint and so on. A type with a tome is refused in any case.
+// What imprint and reveal write and read. They are only names there.
+immortal formats: tome<words, words> = { "json": "JSON", "toml": "TOML", "csv": "CSV", "safetensors": "SAFETENSORS" };
+// Rituals of JavaScript and of older versions, with what to write instead.
+immortal formatOther: tome<words, words> = { "parse": "reveal", "unpack": "reveal", "stringify": "imprint", "imprint": "imprint", "pack": "imprint" };
+
+// Explains what to write instead of JSON.parse and so on.
+ritual oldFormat(c: Checker, e: Call, x: Expr, name: words) falters Problem {
+  chant (immortal kind, object of { "json": "JSON", "toml": "TOML", "csv": "CSV", "safetensors": "Safetensors" }) {
+    ask (!isNamespace(c, x, object)) continue;
+    ask (formatOther.has(name)) falter bad(e.pos, `'${object}.${name}' is spelled '${formatOther[name]}(${kind}, ...)' in ritual`);
+    falter bad(e.pos, `${object}.${name} is not supported; there are imprint(${kind}, value) and reveal(${kind}, text)`);
+  }
+}
+
+// Checks imprint(json, value) and reveal(json, text). In value |> imprint(json), the value
+// comes first.
+ritual written(c: Checker, e: Call, name: words, hint: words): words falters Problem {
+  ask (e.piped && e.args.length > 1) {
+    immortal value = e.args[0];
+    e.args[0] = e.args[1];
+    e.args[1] = value;
+  }
+  immortal what = name === "reveal" ? "text" : "value";
+  immortal id = e.args.length > 0 ? e.args[0] : e.callee;
+  ask (!(id is Ident) || !formats.has(id.name)) falter bad(e.pos, `${name} needs a format: ${name}(json, ${what}), or toml, csv or safetensors`);
+  e.args = e.args.slice(1, e.args.length);
+  ask (e.args.length !== 1 && (id.name !== "csv" || e.args.length !== 2)) {
+    falter bad(e.pos, `${name} takes one ${what} after the format: ${name}(${id.name}, ${what})`);
+  }
+  give format(c, e, formats[id.name], name === "reveal" ? "parse" : "imprint", hint);
+}
+
+// Checks mirror(x), which copies x and everything in it. What cannot be changed in place
+// needs no copy, and arrays of numbers have one already.
+ritual mirrored(c: Checker, e: Call, hint: words): words falters Problem {
+  ask (e.args.length !== 1) falter bad(e.pos, "mirror() takes exactly one argument");
+  immortal x = e.args[0];
+  immortal t = expr(c, x, hint);
+  ask (num(t) === "number" || t === "thuth" || base(t) === "words" || t === nothing || c.runes.has(t)) {
+    e.flow = evoke Flow { body: [], out: x };
+    e.from = x.from;
+    give t;
+  }
+  ask (isNumbers(t)) {
+    e.callee = member(e.pos, x, "copy");
+    e.args = [];
+    give gridMethod(c, e, t, "copy");
+  }
+  e.builtin = "mirror";
+  c.formats["MIRROR"] = yes;
+  give t;
+}
+
+// Checks the rest of these: the value, and what a text becomes. A type with a tome is
+// refused in any case.
 ritual format(c: Checker, e: Call, kind: words, name: words, hint: words): words falters Problem {
   immortal t = formatted(c, e, kind, name, hint) salvage (why) {
-    noTomes(c, name === "imprint" && e.args.length > 0 ? e.args[0].t : hint, e.pos, "become " + kind);
+    noTomes(c, name === "imprint" ? e.args[0].t : hint, e.pos, "become " + kind);
     falter why;
   };
   noTomes(c, name === "imprint" ? e.args[0].t : hint, e.pos, "become " + kind);
@@ -1534,25 +1588,22 @@ ritual format(c: Checker, e: Call, kind: words, name: words, hint: words): words
 }
 ritual formatted(c: Checker, e: Call, kind: words, name: words, hint: words): words falters Problem {
   e.builtin = kind + "." + name;
-  immortal packs = kind === "SAFETENSORS";
-  immortal text = packs ? "byte[]" : "words";
-  immortal called = packs ? (name === "parse" ? "Safetensors.unpack" : "Safetensors.pack") : e.builtin;
-  ask (name === "stringify") falter bad(e.pos, `'stringify' is spelled 'imprint' in ritual: ${kind}.imprint(...)`);
-  ask (name !== "parse" && name !== "imprint") falter bad(e.pos, `${e.builtin} is not supported`);
+  immortal text = kind === "SAFETENSORS" ? "byte[]" : "words";
+  immortal called = formats.keys().filter(k => formats[k] === kind).join("");
   ask (kind !== "JSON") c.formats[kind] = yes;
-  ask (kind === "CSV" && e.args.length === 2) {
+  ask (e.args.length === 2) {
     immortal by = e.args[1];
     ask (!(by is StrLit) || by.val.length !== 1 || !",;|:\t".includes(by.val)) falter bad(by.pos, 'the separator must be one of ",", ";", "|", ":" and "\\t"');
     need(c, by, "words");
-  } else ask (e.args.length !== 1) falter bad(e.pos, `${called}() takes exactly one argument`);
+  }
   ask (name === "imprint") {
     formatType(c, e.args[0].pos, kind, expr(c, e.args[0], ""));
     give text;
   }
-  ask (hint === "" || hint === "void") falter bad(e.pos, `say what this should become: immortal x: SomeType = ${called}(...)`);
+  ask (hint === "" || hint === "void") falter bad(e.pos, `say what this should become: immortal x: SomeType = reveal(${called}, ...)`);
   formatType(c, e.pos, kind, hint);
   need(c, e.args[0], text);
-  mayFalter(c, e.pos, "words", called + "()");
+  mayFalter(c, e.pos, "words", `reveal(${called})`);
   give hint;
 }
 
@@ -1599,6 +1650,8 @@ ritual callNamed(c: Checker, e: Call, callee: Ident, hint: words): words falters
   }
   immortal own = templates(c, name, callee.pos);
   ask (own.length > 0) give templated(c, e, own, 0);
+  ask (name === "imprint" || name === "reveal") give written(c, e, name, hint);
+  ask (name === "mirror") give mirrored(c, e, hint);
   ask (isFlow(c, e)) give collect(c, e, hint);
   ask (name === "sum" && e.args.length === 1 && isFlow(c, e.args[0])) give summed(c, e);
   divine (name) {
@@ -1674,14 +1727,7 @@ ritual callMethod(c: Checker, e: Call, callee: Member, hint: words): words falte
     e.args = [all];
     give "words";
   }
-  ask (isNamespace(c, callee.x, "Safetensors")) {
-    ask (name === "pack") give format(c, e, "SAFETENSORS", "imprint", hint);
-    ask (name === "unpack") give format(c, e, "SAFETENSORS", "parse", hint);
-    falter bad(e.pos, `Safetensors has pack(archetype) and unpack(bytes), but no ${name}`);
-  }
-  ask (isNamespace(c, callee.x, "JSON")) give format(c, e, "JSON", name, hint);
-  ask (isNamespace(c, callee.x, "TOML")) give format(c, e, "TOML", name, hint);
-  ask (isNamespace(c, callee.x, "CSV")) give format(c, e, "CSV", name, hint);
+  oldFormat(c, e, callee.x, name);
   ask (isNamespace(c, callee.x, "Math")) {
     e.builtin = "Math." + name;
     ask (name === "min" || name === "max") {

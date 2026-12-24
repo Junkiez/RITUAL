@@ -461,9 +461,9 @@ func TestNewTypes(t *testing.T) {
 	src := `mortal h: half = 0.1; tell(h, h === 0.1, h * 1); h += 1/3; tell(h); immortal hs: half[] = [0.1, 1/3, 65504, 65520, 6e-8, 2049]; tell(hs, hs[1]);
 mortal t: tiny = 127; t++; tell(t); t = -129.9; tell(t); immortal ts: tiny[] = [128, -1, 3.9]; ts[1]--; ts.push(300); tell(ts, ts.length, ts.pop());
 archetype Q { h: half, t: tiny, m: half[,], q: tiny[,], s: tiny[] }
-immortal q = evoke Q { h: 0.1, t: -5, m: [[0.1, 0.2]], q: [[-1], [5]], s: [7] }; tell(q); immortal text = JSON.imprint(q); tell(text);
-immortal back: Q = JSON.parse(text) salvage (why) { doom why; }; tell(back.m, back.q.shape, back.s, back.h);
-ritual bad(text: words): tiny[] falters words { give JSON.parse(text); } bad("[1, 128]") salvage (why) { tell(why); };
+immortal q = evoke Q { h: 0.1, t: -5, m: [[0.1, 0.2]], q: [[-1], [5]], s: [7] }; tell(q); immortal text = imprint(json, q); tell(text);
+immortal back: Q = reveal(json, text) salvage (why) { doom why; }; tell(back.m, back.q.shape, back.s, back.h);
+ritual bad(text: words): tiny[] falters words { give reveal(json, text); } bad("[1, 128]") salvage (why) { tell(why); };
 tell(hs * 2, ts @ ts, floats(q.q) @ q.m, tinies(q.m * 10), halves([1, 2]), q.q.row(1));
 mortal deep = byte[2, 1, 2, 1, 2]; deep[1, 0, 1, 0, 1] = 9; deep[0, 0, 0, 0, 0]--; tell(deep.shape, deep.row(1).row(0).row(1), sum(deep), deep.reshape(8));
 tell(uniform(1, 3), normal(2, 3), uniform(1, 2, 2), dropout(uniform(1, 6) + 1, 0.5, 2));`
@@ -610,6 +610,7 @@ immortal n = evoke N { a: 3, m: [[[1, 2]], [[3]]], size: 5, name: "x", sub: evok
 	}
 	for _, tt := range []struct{ src, want string }{
 		{`ritual f(p: vector): number { slumber(1); give sum(p); } tell(gradient(f([1])));`, "cannot follow 'f': it waits"},
+		{`ritual f(p: vector): number { immortal q = mirror([p]); give sum(q[0]); } tell(gradient(f([1])));`, "cannot follow 'f': it uses mirror() for float[][]; for vectors and matrices it can"},
 		{`ritual g(p: vector): number falters words { falter "x"; } ritual f(p: vector): number { give g(p) salvage 0; } tell(gradient(f([1])));`, "salvage or falter"},
 		{`ritual f(p: number[]): number { give p[0]; } tell(gradient(f([1])));`, "nothing to learn in number[]"},
 		{`ritual f(p: vector): vector { give p; } tell(gradient(f([1])));`, "a ritual that gives a number, but 'f' gives float[]"},
@@ -666,14 +667,14 @@ archetype Net { name: words, kind: Kind, layers: Layer[], extra: matrix[], q: ti
 archetype Slim { layers: Layer[], heads: float, q: half[,], extra: matrix[] } archetype A { heads: thuth } archetype B { layers: Net[] } archetype C { sizes: matrix } archetype D { name: Kind }
 immortal net = evoke Net { name: "né\"t", kind: Kind.Large, layers: [evoke Layer { weight: [[1, 2.5]], bias: [0.1], on: yes }, evoke Layer { weight: float[0, 3], bias: [], on: no }],
   extra: [[[1, 2], [3, 4]]], q: [[-1, 5]], b: [1, 255], heads: 4, scale: 0.3, sizes: [1, 1e300], none: [] };
-immortal file = Safetensors.pack(net);
+immortal file = imprint(safetensors, net);
 `
 	src := types
 	for _, r := range []string{"Net", "Slim", "A", "B", "C", "D"} {
-		src += fmt.Sprintf("ritual to%s(f: byte[]): %s falters words { give Safetensors.unpack(f); }\n", r, r)
+		src += fmt.Sprintf("ritual to%s(f: byte[]): %s falters words { give reveal(safetensors, f); }\n", r, r)
 	}
-	src += `immortal back = toNet(file) salvage (why) { doom why; }; tell(JSON.imprint(back) === JSON.imprint(net), file.length % 4);
-tell(JSON.imprint(toSlim(file) salvage (why) { doom why; }));
+	src += `immortal back = toNet(file) salvage (why) { doom why; }; tell(imprint(json, back) === imprint(json, net), file.length % 4);
+tell(imprint(json, toSlim(file) salvage (why) { doom why; }));
 toA(file) salvage (why) { tell(why); }; toB(file) salvage (why) { tell(why); }; toC(file) salvage (why) { tell(why); }; toD(file) salvage (why) { tell(why); };
 toA([]) salvage (why) { tell(why); }; toA(file.slice(0, 100)) salvage (why) { tell(why); }; toNet(file.slice(0, file.length - 1)) salvage (why) { tell(why); };`
 	want := `true 0
@@ -695,9 +696,9 @@ this is not safetensors`
 	file := append(append(binary.LittleEndian.AppendUint64(nil, uint64(len(header))), header...), data...)
 	hexed := fmt.Sprintf("%x", file)
 	src = `archetype R { b: vector, i: number, u: matrix, format: words } archetype Bad { odd: vector } archetype Bad2 { u: byte[,] }
-ritual a(f: byte[]): R falters words { give Safetensors.unpack(f); } ritual b(f: byte[]): Bad falters words { give Safetensors.unpack(f); } ritual c(f: byte[]): Bad2 falters words { give Safetensors.unpack(f); }
+ritual a(f: byte[]): R falters words { give reveal(safetensors, f); } ritual b(f: byte[]): Bad falters words { give reveal(safetensors, f); } ritual c(f: byte[]): Bad2 falters words { give reveal(safetensors, f); }
 immortal f: byte[] = fromHex("` + hexed + `") salvage (why) { doom why; };
-tell(JSON.imprint(a(f) salvage (why) { doom why; })); b(f) salvage (why) { tell(why); }; c(f) salvage (why) { tell(why); };`
+tell(imprint(json, a(f) salvage (why) { doom why; })); b(f) salvage (why) { tell(why); }; c(f) salvage (why) { tell(why); };`
 	want = `{"b":[1,-2.5],"i":-2,"u":[[7,-1]],"format":"pt"}
 'odd' holds F8_E4M3, which does not fit float
 'u' holds I32, which does not fit byte`
@@ -706,8 +707,8 @@ tell(JSON.imprint(a(f) salvage (why) { doom why; })); b(f) salvage (why) { tell(
 	}
 
 	// Broken headers: both hosts must say the same, and never crash.
-	src = `archetype R { a: vector, s: words } ritual read(f: byte[]): R falters words { give Safetensors.unpack(f); }
-ritual attempt(text: words) { immortal f: byte[] = fromHex(text) salvage (why) { doom why; }; immortal r = read(f) salvage (why) { tell(why); give; }; tell(JSON.imprint(r)); }
+	src = `archetype R { a: vector, s: words } ritual read(f: byte[]): R falters words { give reveal(safetensors, f); }
+ritual attempt(text: words) { immortal f: byte[] = fromHex(text) salvage (why) { doom why; }; immortal r = read(f) salvage (why) { tell(why); give; }; tell(imprint(json, r)); }
 `
 	for _, h := range []string{``, `{}`, `[]`, `null`, `1`, `{"a":1}`, `{"a":null}`, `{"__metadata__":[]}`, `{"__metadata__":{"s":1}}`, `{"a":{"dtype":"F32","shape":[2],"data_offsets":[0,8]}}`,
 		`{"a":{"dtype":"F32","shape":[2],"data_offsets":[0,8]},"__metadata__":{"s":"hi"}}`, `{"a":{"dtype":"F32","shape":[2],"data_offsets":[0,7]}}`, `{"a":{"dtype":"F32","shape":[2],"data_offsets":[4,12]}}`,
@@ -723,7 +724,7 @@ ritual attempt(text: words) { immortal f: byte[] = fromHex(text) salvage (why) {
 		t.Errorf("got:\n%s", got)
 	}
 
-	if _, err := Compile(`immortal f = Safetensors.pack([1, 2]);`); err == nil || !strings.Contains(err.Error(), "an archetype with names") {
+	if _, err := Compile(`immortal f = imprint(safetensors, [1, 2]);`); err == nil || !strings.Contains(err.Error(), "an archetype with names") {
 		t.Error(err)
 	}
 }

@@ -12,7 +12,7 @@ import (
 // sigilOps are the operators that can be declared; ">" is "<" with its sides swapped.
 var sigilOps = []string{"+", "-", "*", "/", "%", "@", "<", "<=", ">=", "<>", "#"}
 
-// isFree reports whether an operator only means what sigils say.
+// isFree reports whether an operator only means what sigils say, for any types.
 func isFree(op string) bool { return op == "<>" || op == "#" }
 
 // unarySigil reports whether an operator can also have a single operand.
@@ -86,9 +86,9 @@ func (c *checker) declareSigil(f *Func) {
 		}
 	}
 	switch {
-	case !own:
-		fail(f.Pos, "sigil '%s' needs an archetype of yours on at least one side", f.Name)
-	case !near:
+	case !own && !isFree(f.op):
+		fail(f.Pos, "sigil '%s' needs an archetype of yours on at least one side, because it has a meaning for others already", f.Name)
+	case own && !near:
 		fail(f.Pos, "sigil '%s' has to be in the same file as one of its archetypes", f.Name)
 	case f.Name == "+" && slices.Contains(types, String):
 		fail(f.Pos, "'+' with words always joins them, so it cannot be a sigil")
@@ -109,6 +109,9 @@ func sides(types []Type) string {
 
 // overloads reports whether an operator on these types has to be a sigil.
 func (c *checker) overloads(op string, operands ...Type) bool {
+	if isFree(op) {
+		return true
+	}
 	if !slices.Contains(sigilOps, op) && op != ">" || op == "+" && slices.Contains(operands, String) {
 		return false
 	}

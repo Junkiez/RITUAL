@@ -1,0 +1,58 @@
+8 3 1#2 true 0.5x 12
+All
+name = "Mira"
+n = 1e+21
+f = 0.1
+bad = nan
+big = -inf
+on = true
+mood = "Wild"
+v = [0.1, 2]
+m = [[1, 2], [3, 4]]
+h = [0.1]
+b = [1, 255]
+list = ["x", "y"]
+none = []
+maybe = void
+mt = void
+stock = { gold = 1, "a b" = 2 }
+by = { 1 = { t = "a\"b" }, "1.5" = { t = "a\"b" } }
+empty = {}
+file = "a.txt (unknown type, 1 bytes)"
+rows = [[{ t = "a\"b" }], []]
+
+[tag]
+t = "a\"b"
+
+[[kids]]
+t = "a\"b"
+
+[[kids]]
+t = "2"
+
+[s] # Ball
+r = 2
+
+[[ss]] # Ball
+r = 2
+
+[[ss]] # Box
+w = 1
+
+[mt2]
+t = "a\"b"
+Node
+id = 1
+next = [{ ... }, { id = 2, next = [{ ... }], self = { ... } }]
+self = { ... }
+Ball
+r = 2! x
+Tag
+t = "a\"b"
+= Value
+value = 1
+void Tag { t: "a\"b" } { "gold": 1, "a b": 2 }
+Tag { t: "a\"b" }
+Ball { r: 2 }
+value = 1
+Value

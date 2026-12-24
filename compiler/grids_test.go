@@ -63,7 +63,7 @@ func TestSmallNumbers(t *testing.T) {
 		{`mortal b: byte = 250; b += 10; tell(b); b = -1; tell(b); b = 3.9; tell(b); b--; tell(b); b = 0 / 0; tell(b);`, "4\n255\n3\n2\n0"},
 		{`ritual f(x: float, b: byte): float { give x + b; } tell(f(0.1, 257)); immortal y = f(1/3, 0); tell(y);`, "1.1\n0.3333333432674408"},
 		{`archetype P { x: float, b: byte, v: vector } immortal p = evoke P { x: 0.1, b: 300, v: [0.1] }; tell(p.x, p.b); p.b--; p.x *= 3; p.v[0] += 1; tell(p);
-		  tell(JSON.imprint(p)); immortal q: P = JSON.parse("{\"x\":0.7,\"b\":7,\"v\":[1,2.5]}") salvage p; tell(q.x, q.b, q.v);`,
+		  tell(imprint(json, p)); immortal q: P = reveal(json, "{\"x\":0.7,\"b\":7,\"v\":[1,2.5]}") salvage p; tell(q.x, q.b, q.v);`,
 			"0.1 44\nx = 0.3\nb = 43\nv = [1.1]\n{\"x\":0.3,\"b\":43,\"v\":[1.1]}\n0.7 7 1,2.5"},
 		{`mortal b: byte[] = [1, 2]; b.push(258); b[3] = 7; b[0] -= 2; b[1]++; tell(b, b.length, b.pop(), b); chant (immortal x of b) { tell(x + 0.5); }`,
 			"255,3,2,7 4 7 255,3,2\n255.5\n3.5\n2.5"},
@@ -95,7 +95,7 @@ func TestGridMistakes(t *testing.T) {
 		{`tell(permute(float[2, 3], 1, 1));`, "every direction can only be there once"},
 		{`tell(crossEntropy(float[2, 3], [0, 3]));`, "index 3 is beyond the end (length 3)"},
 		{`tell(dropout(float[2], 1, 1));`, "a rate has to be from 0 to 1, not 1"},
-		{`immortal t: tiny[] = JSON.parse("[-129]") salvage (why) { doom why; }; tell(t);`, "[0]: expected a tiny (-128 to 127)"},
+		{`immortal t: tiny[] = reveal(json, "[-129]") salvage (why) { doom why; }; tell(t);`, "[0]: expected a tiny (-128 to 127)"},
 		{`tell(float[2.5]);`, "a size must be a whole number, not 2.5"},
 		{`tell(float[-1, 2]);`, "a size must be a whole number, not -1"},
 		{`tell(float[2, 2][0, 2]);`, "index 2 is beyond the end (length 2)"},
@@ -103,9 +103,9 @@ func TestGridMistakes(t *testing.T) {
 		{`tell(matrix([[1, 2], [3]]));`, "row 1 has 1 values, not 2"},
 		{`immortal b = fromHex("0g") salvage (why) { doom why; }; tell(b);`, "this is not hex"},
 		{`immortal b = fromHex("abc") salvage (why) { doom why; }; tell(b);`, "hex needs two digits for every byte"},
-		{`immortal m: matrix = JSON.parse("[[1,2],[3]]") salvage (why) { doom why; }; tell(m);`, "all rows must be as long as the first"},
-		{`immortal m: byte[] = JSON.parse("[1,256]") salvage (why) { doom why; }; tell(m);`, "[1]: expected a byte (0 to 255)"},
-		{`immortal m: matrix = CSV.parse("1,2\n3") salvage (why) { doom why; }; tell(m);`, "all rows must be as long as the first"},
+		{`immortal m: matrix = reveal(json, "[[1,2],[3]]") salvage (why) { doom why; }; tell(m);`, "all rows must be as long as the first"},
+		{`immortal m: byte[] = reveal(json, "[1,256]") salvage (why) { doom why; }; tell(m);`, "[1]: expected a byte (0 to 255)"},
+		{`immortal m: matrix = reveal(csv, "1,2\n3") salvage (why) { doom why; }; tell(m);`, "all rows must be as long as the first"},
 	} {
 		if got := run(t, tt.src, ""); !strings.Contains(got, tt.want) {
 			t.Errorf("%s\ngot  %s\nwant %s", tt.src, got, tt.want)

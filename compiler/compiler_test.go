@@ -290,6 +290,8 @@ func TestErrors(t *testing.T) {
 		{`mortal x = 1; x = "a"`, "1:19: cannot assign words to number"},
 		{"mortal y = 1\nfoo(y)", "2:1: no ritual is named 'foo'"},
 		{`y + 1`, "1:1: 'y' is not defined"},
+		{`mirror()`, "1:1: mirror() takes exactly one argument"},
+		{`mirror([1], [2])`, "1:1: mirror() takes exactly one argument"},
 		{`immortal x = 1; x++`, "1:17: cannot change 'x': it is immortal"},
 		{`mortal x = 1; mortal x = 2`, "1:22: 'x' is already declared in this scope"},
 		{`mortal x`, "1:8: mortal 'x' needs a value"},

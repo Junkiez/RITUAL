@@ -429,8 +429,9 @@ func (g *generator) store(t Type, offset int) {
 	}
 }
 
-// words pushes the text of an expression.
-func (g *generator) wordsOf(x Expr) {
+// wordsOf pushes the text of an expression: as `${x}` with "to_words", or on one line
+// with "val_to_str".
+func (g *generator) wordsOf(x Expr, how string) {
 	g.expr(x)
 	if x.from() == Float { // without the digits that only come from rounding
 		g.call("float_to_str")
@@ -440,11 +441,11 @@ func (g *generator) wordsOf(x Expr) {
 		g.call("half_to_str")
 		return
 	}
-	g.toString(x.typ())
+	g.toString(x.typ(), how)
 }
 
 // toString converts the value of type t on top of the stack.
-func (g *generator) toString(t Type) {
+func (g *generator) toString(t Type, how string) {
 	switch {
 	case t == String:
 	case t == Number:
@@ -461,7 +462,7 @@ func (g *generator) toString(t Type) {
 		g.op("i32.load", g.runeTable(t))
 	default:
 		g.typeIndex(t)
-		g.call("val_to_str")
+		g.call(how)
 	}
 }
 
@@ -645,7 +646,7 @@ func (g *generator) stmt(s Stmt) {
 		}
 	case *Doom:
 		g.expr(s.X)
-		g.toString(s.X.typ())
+		g.toString(s.X.typ(), "val_to_str")
 		g.call("doom")
 		g.op("unreachable")
 	case *Branch:
@@ -788,7 +789,7 @@ func (g *generator) plain(e Expr) {
 	case *Is:
 		g.is(e)
 	case *TemplateLit:
-		g.concat(e.Parts, false)
+		g.concat(e.Parts, "", "to_words")
 	case *ArrayLit:
 		arr := g.temp(Boolean)
 		if e.Dims != nil {
@@ -903,8 +904,8 @@ func (g *generator) plain(e Expr) {
 			return
 		}
 		if e.Op == "+" && e.T == String {
-			g.wordsOf(e.L)
-			g.wordsOf(e.R)
+			g.wordsOf(e.L, "to_words")
+			g.wordsOf(e.R, "to_words")
 			g.call("concat")
 			return
 		}
@@ -1025,9 +1026,9 @@ var signOps = map[string]string{ // comparisons of a strcmp result with zero
 func (g *generator) binary(op string, l, r Type, left, right func()) {
 	if op == "+" && (l == String || r == String) {
 		left()
-		g.toString(l)
+		g.toString(l, "to_words")
 		right()
-		g.toString(r)
+		g.toString(r, "to_words")
 		g.call("concat")
 		return
 	}
@@ -1070,7 +1071,7 @@ func (g *generator) compound(e *Assign, old func()) {
 	}
 	if e.Target.typ() == String {
 		old()
-		g.wordsOf(e.Value)
+		g.wordsOf(e.Value, "to_words")
 		g.call("concat")
 		return
 	}
@@ -1310,16 +1311,16 @@ func (g *generator) update(e *Update, want bool) {
 }
 
 // concat joins the string forms of the expressions.
-func (g *generator) concat(parts []Expr, spaced bool) {
+func (g *generator) concat(parts []Expr, between, how string) {
 	if len(parts) == 0 {
 		g.ascii("")
 	}
 	for i, x := range parts {
-		if i > 0 && spaced {
-			g.ascii(" ")
+		if i > 0 && between != "" {
+			g.ascii(between)
 			g.call("concat")
 		}
-		g.wordsOf(x)
+		g.wordsOf(x, how)
 		if i > 0 {
 			g.call("concat")
 		}
@@ -1390,7 +1391,7 @@ func (g *generator) callExpr(e *Call) {
 		g.learningCall(e)
 		return
 	case "console.log":
-		g.concat(e.Args, true)
+		g.concat(e.Args, " ", "val_to_str")
 		g.call("log")
 		return
 	case "tell": // like console.log, but archetypes are TOML, on lines of their own
@@ -1407,7 +1408,7 @@ func (g *generator) callExpr(e *Call) {
 				}
 				g.call("concat")
 			}
-			g.wordsOf(x)
+			g.wordsOf(x, "val_to_str")
 			if i > 0 {
 				g.call("concat")
 			}
@@ -1415,7 +1416,12 @@ func (g *generator) callExpr(e *Call) {
 		g.call("log")
 		return
 	case "String":
-		g.wordsOf(e.Args[0])
+		g.wordsOf(e.Args[0], "to_words")
+		return
+	case "mirror":
+		g.expr(e.Args[0])
+		g.typeIndex(e.T)
+		g.call("mirror")
 		return
 	case "Number":
 		g.expr(e.Args[0])

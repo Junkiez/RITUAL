@@ -28,6 +28,7 @@ var runtimeImports = []runtimeFunc{
 	{name: "log", params: "i"},
 	{name: "num_to_str", params: "f", results: "i"},
 	{name: "val_to_str", params: "ii", results: "i"}, // array or archetype, index of its type in the metadata
+	{name: "to_words", params: "ii", results: "i"},   // the same for `${value}`, where archetypes have a line for every field
 	{name: "str_to_num", params: "i", results: "f"},
 	{name: "split", params: "ii", results: "i"},
 	{name: "to_json", params: "ii", results: "i"},    // address of any value, index of its type
@@ -44,7 +45,7 @@ var runtimeImports = []runtimeFunc{
 // Imports for TOML and CSV, if the program uses them. They are like to_json and
 // parse_json, and take the separator, or 0.
 // formatOrder is the order of formatImports in a module.
-var formatOrder = []string{"TOML", "CSV", "HEX", "FLOAT", "HALF", "SAFETENSORS"}
+var formatOrder = []string{"TOML", "CSV", "HEX", "FLOAT", "HALF", "SAFETENSORS", "MIRROR"}
 
 var formatImports = map[string][]runtimeFunc{
 	"TOML": {{name: "to_toml", params: "iii", results: "i"}, {name: "parse_toml", params: "iii", results: "i"}},
@@ -52,6 +53,8 @@ var formatImports = map[string][]runtimeFunc{
 	"HEX":  {{name: "parse_hex", params: "iii", results: "i"}},
 
 	"SAFETENSORS": {{name: "to_safetensors", params: "ii", results: "i"}, {name: "parse_safetensors", params: "ii", results: "i"}}, // byte[], not words
+
+	"MIRROR": {{name: "mirror", params: "ii", results: "i"}}, // address, index of its type; gives the address of the copy
 
 	"FLOAT": {{name: "float_to_str", params: "f", results: "i"}},
 	"HALF":  {{name: "half_to_str", params: "f", results: "i"}},

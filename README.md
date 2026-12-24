@@ -1,3 +1,5 @@
+<p align="center"><img src="playground/logo.png" width="220" alt="An eye with a text cursor as its pupil, between two thorny, dripping braces"></p>
+
 # ritual
 
 A small compiler that turns a JS-like language with words of its own into WebAssembly. The programs run in browsers, in Node,
@@ -89,14 +91,16 @@ The syntax is a subset of JavaScript, plus TypeScript-style annotations, with so
 | `if` | `ask` |
 | `while`, `for` | `chant` |
 | `break` | `banish` |
-| `export` | `reveal` |
+| `export` | `reveal` in front of a declaration |
 | `declare` | `summon` |
 | `string` | `words` |
 | `boolean` | `thuth` |
 | `true`, `false` | `yes`, `no` |
 | `enum` | `runes` |
 | `class` | `archetype` (fields only, no methods yet) |
-| `JSON.stringify` | `JSON.imprint` |
+| `structuredClone(x)` | `mirror(x)` |
+| `JSON.stringify(x)` | `imprint(json, x)` |
+| `JSON.parse(text)` | `reveal(json, text)` |
 | `new` | `evoke` |
 | `throw` | `doom`, or `falter` if the caller can handle it |
 | `catch` | `salvage` |
@@ -203,6 +207,18 @@ Everything is statically typed:
   whether two are the same one, and `immortal` protects the variable but not the fields. There is no `null`, so
   an archetype that refers to its own kind does so through an array: `archetype Tree { name: words, kids: Tree[] }`.
   On the JavaScript side they are plain objects, copied on the way in and out.
+- **Copies:** `b = a` gives the same archetype, list, tome or matrix another name, so a change of one is a change of both.
+  `mirror(a)` makes a full copy, with everything in it:
+
+  ```js
+  immortal list = [ada, bob];
+  immortal same = list;         // same.push(eve) also changes list
+  immortal own = mirror(list);  // own[0].age++ changes neither list nor ada
+  ```
+
+  What was the same inside is the same in the copy, so archetypes that contain themselves work too. `list.slice(0, list.length)`
+  copies only the list. Numbers, words, `thuth` and runes never change in place, so they need no copy. For a gradient, only
+  a `mirror` of vectors and matrices can be followed.
 - **Spirits** are one of several archetypes:
 
   ```ts
@@ -463,7 +479,7 @@ Everything is statically typed:
   - `examples/mnist` learns the real MNIST digits in under 3 minutes and gets 99.2% of the test pictures right.
     It is made of several files and runs both in Node and with `ritual run`. `ritual serve examples/mnist` has a page where you draw a digit and the model reads it.
   - `examples/digits.rit` learns to read digits in a few seconds; `examples/neurons.rit` works out its gradients by hand.
-- **Sigils** give a meaning to operators on your archetypes:
+- **Sigils** give a meaning to operators:
 
   ```ts
   archetype Vec { x, y }
@@ -479,6 +495,8 @@ Everything is statically typed:
     yours to define: `sigil <>(a: Vec, b: Vec): thuth { give a.x === b.x && a.y === b.y; }`. `+=` and the like follow from their operator, and `a > b` is `b < a`.
   - The compiler picks the sigil by the types, which have to match exactly: `Vec * number` does not allow `number * Vec`.
   - At least one side is an archetype, and the sigil is in the same file as that. Whoever summons the archetype, or just gets one, can use it.
+  - `<>` and `#` may also be for basic types alone: `sigil #(s: words): number { give s.length; }`. Such a sigil works in the whole program,
+    so there can only be one for the same types.
   - `===` still asks whether both are the same archetype, and `+` with words still joins them.
   - A sigil can do what a ritual can: wait, falter, be enchanted, and be followed by a gradient. JavaScript does not see it.
 - **Artifacts** are files as values, with `name`, `type` (the media type) and `bytes`:
@@ -495,23 +513,37 @@ Everything is statically typed:
   - A summoned ritual that gives a `File` has to be `distant`, for the same reason. Otherwise it can give `{ name, type, bytes }`.
   - `type` may be left out if it is not known; then it is `""`. `tell(a)` prints `cat.png (image/png, 1234 bytes)`.
   - Files on disk and services: see "Files" and "Realm". In Go they are `host.Artifact`.
-- **Safetensors:** `Safetensors.pack(net)` makes a `byte[]` of an archetype in the file format that PyTorch and others use, and
-  `immortal net: Net = Safetensors.unpack(file) salvage …` reads one. The names are the path to a matrix, such as
+- **Formats:** `imprint(json, value)` writes a value and `reveal(json, text)` reads one. The others are `toml`, `csv` and `safetensors`. These
+  words only mean a format there, so variables may have the same names. In a pipeline the value goes in front:
+  `gift |> imprint(json)`.
+- **Safetensors:** `imprint(safetensors, net)` makes a `byte[]` of an archetype in the file format that PyTorch and others use, and
+  `immortal net: Net = reveal(safetensors, file) salvage …` reads one. The names are the path to a matrix, such as
   `layers.0.weight`. What the archetype does not mention is ignored; 16-bit floats and whole numbers are converted to what the field says.
 - **Operators:** all the arithmetic, bitwise, comparison, logical, ternary and assignment ones, `++`/`--`, and
   template strings. `==` means `===`.
 - **Built-ins:** `tell`, `console.log`, `String(x)`, `Number(words)`, `isNaN(x)`, most of `Math`, `.length`, `push`, `pop`, `charCodeAt`, `indexOf`, `includes`, `startsWith`, `endsWith`,
-  `substring`, `split`, `join` for words[], `String.fromCharCode`, `toUtf8` and `fromUtf8`, `JSON`, `TOML` and `CSV` with `.imprint` and `.parse`.
-- **JSON:** `JSON.parse` gives the type that the place asks for, and falters with words if the text does not fit it:
-  `immortal gift: Gift = JSON.parse(text) salvage (why) { … };` where `why` is for example `offerings[0]: 'weight' is missing`.
+  `substring`, `split`, `join` for words[], `String.fromCharCode`, `toUtf8` and `fromUtf8`, `imprint` and `reveal`.
+- **JSON:** `reveal` gives the type that the place asks for, and falters with words if the text does not fit it:
+  `immortal gift: Gift = reveal(json, text) salvage (why) { … };` where `why` is for example `offerings[0]: 'weight' is missing`.
   Every field of the archetype must be there and none may be `null`; others are ignored. Runes are written as their names.
 - **`tell(x)`** prints. An archetype is printed as TOML, everything else as `console.log` does. A ritual of your own with that name
   takes its place.
-- **TOML:** works the same for archetypes: `immortal c: Config = TOML.parse(text) salvage …`. Reads TOML 1.0 and 1.1. Dates and times
+- **Archetypes in words:** `${value}`, `String(value)` and `"" + value` give the name of the archetype, and then its fields like TOML:
+
+  ```
+  Candle
+  color = "red"
+  height = 5
+  ```
+
+  This also works for what TOML cannot hold: `void`, tomes, spirits (`[shape] # Circle`), and archetypes that contain themselves
+  (`{ ... }`). The name alone is the first line: `` `${value}`.split("\n")[0] ``. In a list, and in
+  `console.log`, an archetype stays on one line: `Candle { color: "red", height: 5 }`.
+- **TOML:** works the same for archetypes: `immortal c: Config = reveal(toml, text) salvage …`. Reads TOML 1.0 and 1.1. Dates and times
   become `words`, just as they are written. Mistakes come with the line: `line 3: 'port' is there twice`.
 - **CSV:** archetypes with a header (`Row[]`), or plain rows (`words[][]`, `number[][]`). Columns are found by name, in any order; more
-  are ignored. The fields must be `number`, `words`, `thuth` or runes. Another separator is the second argument:
-  `CSV.parse(text, ";")`, or `"\t"`, `"|"`, `":"`. Mistakes come with line and column: `line 2, weight: expected number`.
+  are ignored. The fields must be `number`, `words`, `thuth` or runes. Another separator comes last:
+  `reveal(csv, text, ";")`, or `"\t"`, `"|"`, `":"`. Mistakes come with line and column: `line 2, weight: expected number`.
 - The JavaScript for TOML and CSV is only part of the module if the program uses them.
 - **Several files:** `reveal` lets other files use a ritual, archetype, runes, enchantment, ward or top-level variable, and `summon` gets them:
 

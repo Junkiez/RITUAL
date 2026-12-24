@@ -11,8 +11,8 @@ archetype Box { a: artifact, all: artifact[] }
 immortal b = evoke Box { a: a, all: [a, evoke artifact { name: "é.png", type: "image/png", bytes: byte[3] }] };
 a.bytes[0] = 72; a.type = "text/plain";
 tell(a, b.all.length);
-tell(b.all.map(x => x.name), b.a === a, `+"`${b}`"+`);
-immortal back: artifact = JSON.parse(JSON.imprint(a)) salvage (why) { doom why; };
+tell(b.all.map(x => x.name), b.a === a, `+"`${[b]}`"+`);
+immortal back: artifact = reveal(json, imprint(json, a)) salvage (why) { doom why; };
 tell(back.name, back.bytes);`, "")
 	want := `a.txt (text/plain, 2 bytes) 2
 a.txt,é.png true Box { a: a.txt (text/plain, 2 bytes), all: [a.txt (text/plain, 2 bytes), é.png (image/png, 3 bytes)] }

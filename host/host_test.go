@@ -366,10 +366,10 @@ func TestHostileValues(t *testing.T) {
 		ritual wide(): D { mortal s = "xxxxxxxx"; chant (s.length < 100000) s += s; immortal a = [s]; chant (a.length < 1000) a.push(s); immortal b = [a]; chant (b.length < 1000) b.push(a); give evoke D { a: b, s } }
 		ritual dag(): N { mortal n = evoke N { k: [] }; chant (mortal i = 0; i < 60; i++) n = evoke N { k: [n, n] }; give n }
 		reveal ritual a(): N { give chain() }          reveal ritual b(): number { give String(chain()).length }
-		reveal ritual c(): words { give JSON.imprint(chain()) }  reveal ritual d() { take(chain()) }
+		reveal ritual c(): words { give imprint(json, chain()) }  reveal ritual d() { take(chain()) }
 		reveal ritual e(): N { slumber(0); give chain() }  reveal ritual f() { wait(chain()) }  reveal ritual g(): N falters N { falter chain() }
 		reveal ritual h(): D { give wide() }           reveal ritual i(): number { give String(wide()).length }
-		reveal ritual j(): number { give String(dag()).length }  reveal ritual k(): number { give JSON.imprint(dag()).length }
+		reveal ritual j(): number { give String(dag()).length }  reveal ritual k(): number { give imprint(json, dag()).length }
 		reveal ritual fine(): number { give 1 }`)
 	if err != nil {
 		t.Fatal(err)

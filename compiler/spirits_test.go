@@ -56,7 +56,7 @@ func TestSpirits(t *testing.T) {
 		{`spirit Bad { Color }`, "'Color' is not an archetype"},
 		{`archetype Egg { h: Hen } archetype Hen { e: Egg }`, "can never be made"},
 		{`reveal ritual f(e: Expr) { }`, "Expr cannot go to JavaScript or come from there yet"},
-		{`immortal s = JSON.imprint(add(num(1), num(2)));`, "Add cannot become JSON yet"},
+		{`immortal s = imprint(json, add(num(1), num(2)));`, "Add cannot become JSON yet"},
 	})
 }
 

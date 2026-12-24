@@ -4,12 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ritual playground</title>
-<link rel="icon" href="data:,">
+<link rel="icon" type="image/png" href="favicon.png">
+<link rel="apple-touch-icon" href="touch-icon.png">
 <link rel="stylesheet" href="play.css">
 </head>
 <body>
 <header>
-  <h1>Ritual</h1>
+  <h1><img src="logo.png" width="36" height="36" alt="">Ritual</h1>
   <label>Example <select id="example"></select></label>
   <button id="run" title="Ctrl+Enter">Run</button>
   <button id="stop" disabled>Stop</button>
@@ -26,6 +27,7 @@
   <section class="editor" aria-label="Program">
     <nav id="files" aria-label="Files"></nav>
     <div class="field">
+      <pre id="lines" aria-hidden="true"></pre>
       <pre id="paint" aria-hidden="true"></pre>
       <textarea id="code" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Source code" aria-describedby="status"></textarea>
     </div>

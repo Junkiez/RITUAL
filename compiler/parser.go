@@ -29,12 +29,12 @@ func (p *parser) file() {
 	var charms []charm
 	for p.cur().kind != tEOF {
 		charms = p.charms()
-		if len(charms) > 0 && !p.at("ritual") && !p.at("reveal") && !p.at("summon") && !p.at("sigil") {
+		if len(charms) > 0 && (!p.at("ritual") && !p.at("reveal") && !p.at("summon") && !p.at("sigil") || p.revealCall()) {
 			fail(charms[0].pos, "only a ritual can be enchanted or warded")
 		}
 		first := len(p.prog.Funcs)
 		p.revealing = false
-		if p.at("reveal") {
+		if p.at("reveal") && !p.revealCall() {
 			reveal := p.advance()
 			p.revealing = true
 			if len(charms) > 0 && !p.at("ritual") {
@@ -108,6 +108,15 @@ func (p *parser) advance() token {
 func (p *parser) at(text string) bool {
 	t := p.cur()
 	return (t.kind == tPunct || t.kind == tKeyword) && t.text == text
+}
+
+// revealCall reports whether reveal(json, text) comes next, rather than a declaration.
+func (p *parser) revealCall() bool {
+	if !p.at("reveal") {
+		return false
+	}
+	next := p.toks[p.i+1]
+	return next.kind == tPunct && next.text == "("
 }
 
 func (p *parser) accept(text string) bool {
@@ -599,6 +608,9 @@ func (p *parser) statement() Stmt {
 			p.advance()
 			return &Bury{t.pos, p.statement()}
 		case "ritual", "reveal", "summon":
+			if p.revealCall() {
+				break
+			}
 			fail(t.pos, "rituals can only be declared at the top level")
 		case "ask":
 			return p.askStmt()
@@ -930,6 +942,10 @@ func (p *parser) primary() Expr {
 			return &VoidLit{base}
 		case "evoke":
 			return p.archetypeLit(base)
+		case "reveal":
+			if p.at("(") { // reveal(json, text)
+				return &Ident{exprBase: base, Name: t.text}
+			}
 		case "sign":
 			fail(t.pos, "'%s' is reserved, but has no power yet", t.text)
 		case "runes", "archetype", "spirit", "enchantment", "ward", "curse":

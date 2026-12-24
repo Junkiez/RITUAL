@@ -37,7 +37,7 @@ const typed = `
 	archetype Q { query: Query }  archetype B { body: Item[], type: words }  archetype One { body: Item }
 	archetype Words { status, body: words }  archetype Items { status, body: Item[], type: words }
 	archetype No { status, body: Item }
-	reveal ritual get(r: Q): Words { give evoke Words { status: 200, body: String(r.query) } }
+	reveal ritual get(r: Q): Words { give evoke Words { status: 200, body: String([r.query]) } }
 	reveal ritual post(r: B): Items { r.body.push(evoke Item { what: "more", n: r.body.length }); give evoke Items { status: 201, body: r.body, type: r.type } }
 	reveal ritual put(r: One): Words falters No { ask (r.body.n > 1) falter evoke No { status: 409, body: r.body }; give evoke Words { status: 200, body: r.body.what } }
 	reveal ritual patch(r: One): Words falters words { falter "secret" }
@@ -127,7 +127,7 @@ func TestTypedSend(t *testing.T) {
 			immortal find = evoke Find { name: "a&b=é", n: 0.5, lit: yes, phase: "New", tags: ["x,y", "z"] }
 			immortal method = r.path.substring(1)
 			immortal got = send("s", evoke Ask { method, query: find, body: [evoke Item { what: "w", n: 1 }], type: method === "POST" ? "text/csv" : "" }) salvage (w) { give evoke Res { status: 500, body: w } }
-			give evoke Res { status: got.status, body: String(got.body) }
+			give evoke Res { status: got.status, body: String([got.body]) }
 		}`
 	for name, src := range map[string]string{"s": typed, "a": sender} {
 		if err := add(t, r, name, src, "s"); err != nil && name == "a" {

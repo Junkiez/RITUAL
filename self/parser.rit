@@ -39,6 +39,9 @@ ritual isMark(t: Token, text: words): thuth { give (t.kind === Kind.Mark || t.ki
 ritual isNamed(t: Token, text: words): thuth { give t.kind === Kind.Name && t.text === text; }
 ritual at(p: Parser, text: words): thuth { give isMark(p.toks[p.i], text); }
 
+// Whether reveal(json, text) comes next, rather than a declaration.
+ritual revealCall(p: Parser): thuth { give at(p, "reveal") && isMark(p.toks[p.i + 1], "("); }
+
 ritual accept(p: Parser, text: words): thuth {
   ask (!at(p, text)) give no;
   p.i++;
@@ -172,10 +175,10 @@ ritual parseFile(p: Parser) falters Problem {
   immortal main = p.fn;
   chant (cur(p).kind !== Kind.End) {
     immortal found = charms(p);
-    ask (found.length > 0 && !at(p, "ritual") && !at(p, "reveal") && !at(p, "summon") && !at(p, "sigil")) onlyRituals(found);
+    ask (found.length > 0 && (!at(p, "ritual") && !at(p, "reveal") && !at(p, "summon") && !at(p, "sigil") || revealCall(p))) onlyRituals(found);
     immortal first = p.prog.funcs.length;
     p.revealing = no;
-    ask (at(p, "reveal")) {
+    ask (at(p, "reveal") && !revealCall(p)) {
       immortal pos = advance(p).pos;
       p.revealing = yes;
       ask (found.length > 0 && !at(p, "ritual")) onlyRituals(found);
@@ -673,7 +676,7 @@ reveal ritual statement(p: Parser): Stmt falters Problem {
       advance(p);
       give evoke Bury { pos: t.pos, body: statement(p) };
     }
-    "ritual", "reveal", "summon" => falter bad(t.pos, "rituals can only be declared at the top level");
+    "ritual", "reveal", "summon" => { ask (!revealCall(p)) falter bad(t.pos, "rituals can only be declared at the top level"); }
     "ask" => give askStmt(p);
     "divine" => give divineStmt(p);
     "chant" => give chantStmt(p);
@@ -1036,6 +1039,7 @@ ritual keyword(p: Parser, t: Token): Expr falters Problem {
     "yes", "no" => give boolLit(t.pos, t.text === "yes");
     "void" => give voidLit(t.pos);
     "evoke" => give evoked(p, t.pos);
+    "reveal" => { ask (at(p, "(")) give ident(t.pos, t.text); } // reveal(json, text)
     "sign" => falter bad(t.pos, `'${t.text}' is reserved, but has no power yet`);
     "runes", "archetype", "spirit", "enchantment", "ward", "curse" => falter topOnly(t);
     "unleash" => {
@@ -1133,8 +1137,9 @@ ritual lambda(p: Parser): Lambda? falters Problem {
 ritual pipeStep(p: Parser, x: Expr): Expr falters Problem {
   immortal usage = "after |> comes a ritual: x |> double, x |> add(2) or x |> (n => n * 2)";
   immortal start = cur(p);
+  immortal named = start.kind === Kind.Name || revealCall(p);
   immortal l = lambda(p);
-  ask (l === void && start.kind !== Kind.Name && !at(p, "(")) falter bad(start.pos, usage);
+  ask (l === void && !named && !at(p, "(")) falter bad(start.pos, usage);
   immortal step: Expr = l ?? postfix(p);
   mortal made = makeCall(start.pos, step, [x]);
   ask (step is Lambda) {
@@ -1146,7 +1151,7 @@ ritual pipeStep(p: Parser, x: Expr): Expr falters Problem {
       step.args = made.args;
       made = step;
     }
-    ask (start.kind !== Kind.Name) falter bad(start.pos, usage);
+    ask (!named) falter bad(start.pos, usage);
     ask (!isPath(made.callee)) falter bad(start.pos, "it is not clear what gets the value; put the pipeline in parentheses first, like this: (x |> f).length");
   }
   made.piped = yes;

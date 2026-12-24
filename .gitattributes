@@ -1,8 +1,9 @@
 * text=auto eol=lf
 *.gz binary
+*.png binary
 *.safetensors binary
 *.wasm binary
 editors/tree-sitter-ritual/src/** linguist-generated
 
-# GitHub does not know Ritual yet: color it like TypeScript, but do not count it as that
-*.rit linguist-language=TypeScript -linguist-detectable
+# GitHub ignores this until its list of languages (github-linguist) has Ritual
+*.rit linguist-language=Ritual linguist-detectable

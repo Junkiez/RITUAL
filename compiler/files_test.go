@@ -68,7 +68,7 @@ archetype Layer { other: words }
 immortal secret = "mine";
 ritual helper(): words { give secret; }
 immortal n = big();
-tell(n.kind === Kind.Large, JSON.imprint(n), helper(), evoke Layer { other: "x" });
+tell(n.kind === Kind.Large, imprint(json, n), helper(), evoke Layer { other: "x" });
 @loud @positive ritual f(x): number { give x + count; }
 tell(f(3)); count = 10; tell(f(1), far("a"), twice("b"));
 curse (count > 10) { tell("cursed"); } count++;

@@ -73,7 +73,7 @@
   (#any-of? @constant.builtin "NaN" "Infinity"))
 (member_expression
   object: (identifier) @variable.special
-  (#any-of? @variable.special "Math" "JSON" "TOML" "CSV" "console"))
+  (#any-of? @variable.special "Math" "console"))
 (member_expression
   property: (property_identifier) @constant
   (#any-of? @constant "PI" "E" "SQRT2" "LN2" "LN10"))
@@ -101,7 +101,7 @@
   function: (identifier) @function)
 ((call_expression
   function: (identifier) @function.builtin)
-  (#any-of? @function.builtin "range" "slumber" "tell" "String" "Number" "isNaN"
+  (#any-of? @function.builtin "range" "slumber" "tell" "mirror" "imprint" "reveal" "String" "Number" "isNaN"
     "exp" "log" "sqrt" "tanh" "sigmoid" "relu" "abs" "softmax" "logSoftmax" "sum" "mean" "max" "min" "argmax" "transpose"
     "sin" "cos" "erf" "floor" "round" "clamp" "gelu" "silu" "softplus" "elu" "leakyRelu" "dropout" "crossEntropy"
     "equal" "where" "join" "take" "permute" "uniform" "normal" "gradient" "zeros" "descend" "adam"
@@ -110,6 +110,12 @@
 (call_expression
   function: (member_expression
     property: (property_identifier) @function))
+; imprint(json, value) and reveal(json, text)
+((call_expression
+  function: (identifier) @function.builtin
+  arguments: (arguments . (identifier) @constant.builtin))
+  (#any-of? @function.builtin "imprint" "reveal")
+  (#any-of? @constant.builtin "json" "toml" "csv" "safetensors"))
 
 ; What a pipeline goes through: x |> double |> Math.sqrt
 (pipeline_expression

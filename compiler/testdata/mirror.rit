@@ -1,0 +1,127 @@
+// mirror(x) is a full copy: nothing that is done to it changes x.
+
+archetype Point { x: number, y: number }
+archetype Party { name: words, places: Point[], leader: Point, note: words?, next: Party? }
+archetype Circle { r: number, at: Point }
+archetype Square { side: number }
+spirit Shape { Circle, Square }
+runes Mood { calm, wild }
+archetype Net { w: matrix, b: vector, bytes: byte[], mood: Mood }
+archetype Link { id: number, to: Link?, all: Link[] }
+
+ritual moved(p: Point): Point { p.x += 100; give p; }
+ritual later(p: Party): Party { slumber(1); p.leader.x = -1; give p; }
+
+// Lists, and lists in lists.
+immortal a = [1, 2, 3];
+immortal same = a;
+immortal b = mirror(a);
+b.push(4);
+b[0] = 10;
+same.push(5);
+tell(a, b);
+immortal nested = [["a"], ["b", "c"]];
+immortal other = mirror(nested);
+other[0].push("z");
+other.push(["new"]);
+tell(nested.length, nested[0].length, other.length, other[0].join(""));
+immortal none: Point[] = mirror([]);
+none.push(evoke Point { x: 1, y: 1 });
+tell(none.length);
+
+// Archetypes, with everything in them.
+immortal ada = evoke Point { x: 1, y: 2 };
+immortal party = evoke Party { name: "first", places: [ada, evoke Point { x: 3, y: 4 }], leader: ada, note: void, next: void };
+immortal twin = mirror(party);
+twin.leader.x = 50;
+twin.places.push(evoke Point { x: 9, y: 9 });
+twin.name += "!";
+twin.note = "hm";
+tell(party.name, party.leader.x, party.places.length, party.note === void);
+tell(twin.name, twin.leader.x, twin.places.length, twin.note);
+// What was the same is the same in the copy.
+tell(twin.places[0].x, twin.places[0] === twin.leader, twin.leader === party.leader);
+
+// As an argument, a field, an element, in a pipeline and of a call.
+tell(moved(mirror(ada)).x, ada.x);
+immortal list: Point[] = [];
+list.push(mirror(ada));
+list.push(ada);
+list[0].y = 77;
+tell(ada.y, list[1] === ada, mirror(list[0]).y, mirror(list)[0] === list[0]);
+tell((ada |> mirror |> moved).x, ada.x);
+party.next = mirror(party);
+immortal chain = mirror(party);
+ask (immortal n := chain.next) n.name = "second";
+ask (immortal n := party.next) tell(n.name);
+
+// Those that contain themselves.
+immortal one = evoke Link { id: 1, to: void, all: [] };
+immortal two = evoke Link { id: 2, to: one, all: [] };
+one.to = two;
+one.all.push(one);
+one.all.push(two);
+two.all = one.all;
+immortal ring = mirror(one);
+ring.id = 10;
+ask (immortal n := ring.to) {
+  n.id = 20;
+  tell(n.to === ring, n.all === ring.all, ring.all[0] === ring, ring.all[1] === n, ring.all[1].id);
+}
+tell(one.id, two.id, one.all[1].id);
+
+// Spirits and void.
+immortal shapes: Shape[] = [evoke Circle { r: 1, at: ada }, evoke Square { side: 2 }];
+immortal drawn = mirror(shapes);
+chant (immortal s of drawn) divine (s) {
+  Circle c => { c.r = 5; c.at.x = 6; }
+  Square q => { q.side = 7; }
+}
+chant (immortal s of shapes) divine (s) {
+  Circle c => tell("circle", c.r, c.at.x);
+  Square q => tell("square", q.side);
+}
+immortal shape: Shape = mirror(drawn[0]);
+ask (shape is Circle) tell("copied circle", shape.r, shape.at.x);
+mortal maybe: Point? = void;
+tell(mirror(maybe) === void);
+maybe = ada;
+immortal sure = mirror(maybe);
+ask (sure !== void) tell(sure.x, sure === ada);
+
+// Tomes keep working after it.
+immortal ages: tome<words, number[]> = {};
+chant (immortal i of range(20)) ages["n" + i] = [i];
+immortal older = mirror(ages);
+older["n3"].push(4);
+older["new"] = [1];
+older.drop("n5");
+tell(ages.length, ages["n3"].length, ages.has("n5"), ages.has("new"));
+tell(older.length, older["n3"].length, older.has("n5"), older["new"][0], older["n19"][0]);
+
+// Vectors, matrices and bytes, alone and in archetypes.
+immortal m: matrix = [[1, 2], [3, 4]];
+immortal k = mirror(m);
+k[0, 0] = 9;
+tell(m[0, 0], k[0, 0], k.shape);
+immortal net = evoke Net { w: m, b: [1, 2, 3], bytes: [1, 255], mood: Mood.wild };
+immortal copied = mirror(net);
+copied.w[1, 1] = 40;
+copied.b[2] = 30;
+copied.bytes.push(7);
+copied.mood = Mood.calm;
+tell(net.w[1, 1], net.b, net.bytes, net.mood);
+tell(copied.w[1, 1], copied.b, copied.bytes, copied.mood, copied.w.shape);
+
+// These cannot change in place, so they are given as they are.
+tell(mirror(5) + 1, mirror("words") + "!", mirror(yes), mirror(Mood.calm));
+
+// In rituals that wait, and many times in a loop.
+tell(later(mirror(party)).leader.x, party.leader.x);
+mortal last = mirror(party);
+chant (immortal i of range(300)) {
+  last = mirror(last);
+  last.leader.x += 1;
+  last.name = "round " + i;
+}
+tell(last.leader.x, last.places[0].x, last.name, party.leader.x);

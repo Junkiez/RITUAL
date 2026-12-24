@@ -6,9 +6,9 @@ immortal seen: tome<words, number> = {};
 chant (immortal w of text.split(" ")) seen[w] = seen.get(w, 0) + 1;
 
 immortal omens = seen.keys().map(name => evoke Omen { name, seen: seen[name] });
-tell(JSON.imprint(omens.sort(o => -o.seen)));
+tell(imprint(json, omens.sort(o => -o.seen)));
 
-immortal back: Omen[] = JSON.parse("[{\"name\":\"comet\",\"seen\":1}]") salvage [];
+immortal back: Omen[] = reveal(json, "[{\"name\":\"comet\",\"seen\":1}]") salvage [];
 tell(back[0].name);
 
 // A curse runs when its condition comes true.

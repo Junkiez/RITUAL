@@ -214,6 +214,8 @@ func (c *checker) checkGradients() {
 							reject("it uses %s() itself", n.Builtin)
 						case "slumber":
 							reject("it waits")
+						case "mirror":
+							reject("it uses mirror() for %s; for vectors and matrices it can", n.T)
 						}
 						if name, ok := strings.CutPrefix(n.Builtin, "Math."); ok {
 							for _, x := range mathDerivatives[name].needs {

@@ -249,6 +249,7 @@ reveal immortal importLines = [
   "|log|i|||",
   "|num_to_str|f|i||",
   "|val_to_str|ii|i||",
+  "|to_words|ii|i||",
   "|str_to_num|i|f||",
   "|split|ii|i||",
   "|to_json|ii|i||",
@@ -269,6 +270,7 @@ reveal immortal importLines = [
   "HALF|half_to_str|f|i||",
   "SAFETENSORS|to_safetensors|ii|i||",
   "SAFETENSORS|parse_safetensors|ii|i||",
+  "MIRROR|mirror|ii|i||",
 ];
 
 // The functions that every program has: name, parameters, results, locals and code

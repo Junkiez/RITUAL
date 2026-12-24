@@ -110,6 +110,7 @@ ritual follow(c: Checker, pos: Pos, f: Func, seen: tome<number, thuth>) falters 
       ask (immortal fn := x.fn) follow(c, pos, fn, seen);
       ask (x.builtin === "gradient" || x.builtin === "descend" || x.builtin === "adam") falter cannot(pos, f, `it uses ${x.builtin}() itself`);
       ask (x.builtin === "slumber") falter cannot(pos, f, "it waits");
+      ask (x.builtin === "mirror") falter cannot(pos, f, `it uses mirror() for ${x.t}; for vectors and matrices it can`);
       ask (!x.builtin.startsWith("Math.")) continue;
       immortal name = x.builtin.substring(5);
       ask (derivatives.has(name)) chant (immortal needed of derivatives[name].needs) c.mathUsed[needed] = yes;

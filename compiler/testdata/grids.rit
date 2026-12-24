@@ -13,7 +13,7 @@ tell(exp(v / 10), log(v), sqrt(v), tanh(v/10), sigmoid(v), relu(-v), abs(-v));
 tell(softmax(a), transpose(a), a.row(1), a.slice(0, 1), a.reshape(6), a.reshape(3, 2));
 immortal by: byte[] = [1, 255, 256, 0xAB];
 tell(by, toHex(by), fromHex("00ffA0") salvage by);
-tell(JSON.imprint(a), JSON.imprint(v));
+tell(imprint(json, a), imprint(json, v));
 immortal c = float[2, 2, 2];
 c[1, 1, 1] = 5; c.fill(3); c[0,0,0] = 1;
 tell(c);

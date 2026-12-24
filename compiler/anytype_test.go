@@ -62,7 +62,7 @@ func TestAnyType(t *testing.T) {
 
 func TestFormulas(t *testing.T) {
 	expect(t, netSrc, []struct{ src, want string }{
-		{"immortal a = net(1); transmute(a, net(2), (x, y) => x + y * 10); tell(`${a}`);",
+		{"immortal a = net(1); transmute(a, net(2), (x, y) => x + y * 10); tell(`${[a]}`);",
 			`Net { parts: [Part { w: [[21, 21, 21], [21, 21, 21]], b: [21, 42] }], f: 21, n: 7, name: "x", c: [[[21, 21], [21, 21]]] }`},
 		{`tell(condense(net(1), (s, x) => s + x, 0), condense(net(1), net(2), (s, x, y) => Math.max(s, x * y), 0));`, "14 8"},
 		{`ritual half(x): number { give x / 2; } tell(transmute([2, 4], half), transmute([[2, 4]], Math.sqrt), [9] |> transmute(x => x + 1));`, "1,2 1.4142135,2 10"},
@@ -111,7 +111,7 @@ func TestTomes(t *testing.T) {
 		{`immortal d = { "a": 1 }; d.clear();`, "a tome has no method 'clear'"},
 		{`immortal d = { "a": 1 }; chant (immortal k := d) { }`, "a tome has keys and values"},
 		{`reveal ritual f(d: tome<words, number>) { }`, "cannot go to JavaScript or come from there yet"},
-		{`archetype A { d: tome<words, number>[] } tell(JSON.imprint(evoke A { d: [] }));`, "a tome cannot become JSON yet"},
+		{`archetype A { d: tome<words, number>[] } tell(imprint(json, evoke A { d: [] }));`, "a tome cannot become JSON yet"},
 		{`immortal d: tome<number, number> = {}; d[NaN] = 1;`, "Doom: NaN cannot be the key of a tome"},
 
 		// Against another way to keep the same entries.

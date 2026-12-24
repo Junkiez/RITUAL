@@ -1,0 +1,24 @@
+runes Mood { Calm, Wild }
+archetype Tag { t: words }
+archetype Box { w }
+archetype Ball { r }
+spirit Shape { Box, Ball }
+archetype All { name: words, n, f: float, bad, big, on: thuth, mood: Mood, v: vector, m: matrix, h: half[], b: byte[], list: words[], tag: Tag, kids: Tag[], none: Tag[], s: Shape, ss: Shape[], maybe: words?, mt: Tag?, mt2: Tag?, stock: tome<words, number>, by: tome<number, Tag>, empty: tome<words, words>, file: artifact, rows: Tag[][] }
+archetype Node { id, next: Node[], self: Node? }
+archetype Value { value }
+sigil #(n: number): number { give n * 2; }
+sigil #(s: words): number { give s.length; }
+sigil #(a: number, b: number): words { give `${a}#${b}`; }
+sigil <>(a: number[], b: number[]): thuth { give a.length === b.length && a.every((x, i) => x === b[i]); }
+sigil <>(a: float, b: words): words { give a + b; }
+tell(#4, #"abc", 1 # 2, [1, 2] <> [1, 2], 0.5 <> "x", ##3);
+immortal tag = evoke Tag { t: "a\"b" };
+immortal shape: Shape = evoke Ball { r: 2 };
+immortal all = evoke All { name: "Mira", n: 1e21, f: 0.1, bad: 0 / 0, big: -1 / 0, on: yes, mood: Mood.Wild, v: [0.1, 2], m: [[1, 2], [3, 4]], h: [0.1], b: [1, 255], list: ["x", "y"],
+  tag, kids: [tag, evoke Tag { t: "2" }], none: [], s: shape, ss: [shape, evoke Box { w: 1 }], maybe: void, mt: void, mt2: tag, stock: { "gold": 1, "a b": 2 }, by: { 1: tag, 1.5: tag }, empty: {}, file: evoke artifact { name: "a.txt", type: "", bytes: [1] }, rows: [[tag], []] };
+tell(`${all}`);
+immortal node = evoke Node { id: 1, next: [], self: void }; node.next.push(node); node.next.push(evoke Node { id: 2, next: [node], self: node }); node.self = node;
+tell(`${node}`); tell(String(shape) + "!", "x\n" + tag);
+mortal s = "= "; s += evoke Value { value: 1 }; tell(s);
+immortal none: Tag? = void; tell(`${none} ${[tag]} ${all.stock}`); console.log(tag); tell(shape); tell(evoke Value { value: 1 });
+tell(`${evoke Value { value: 1 }}`.split("\n")[0]);

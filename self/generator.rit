@@ -1211,7 +1211,7 @@ ritual falterWith(g: Generator, x: Expr) {
   setFault(g, 1);
   raise(g, x.t);
 }
-ritual doomWith(g: Generator, x: Expr) { expr(g, x); toWords(g, x.t); callOf(g, "doom"); op(g, "unreachable"); }
+ritual doomWith(g: Generator, x: Expr) { expr(g, x); toWords(g, x.t, "val_to_str"); callOf(g, "doom"); op(g, "unreachable"); }
 
 ritual stmt(g: Generator, s: Stmt) {
   ask (g.w !== void) { ask (mayWait(s)) { stmtWaiting(g, s); give; } }
@@ -1468,7 +1468,7 @@ ritual plain(g: Generator, e: Expr) {
     BoolLit x => constant(g, x.val ? 1 : 0);
     VoidLit => constant(g, 0);
     Is x => isKind(g, x);
-    TemplateLit x => concat(g, x.parts, no);
+    TemplateLit x => concat(g, x.parts, "", "to_words");
     ArrayLit x => {
       immortal list = pointer(g);
       ask (immortal sizes := x.dims) {
@@ -1534,8 +1534,8 @@ ritual plain(g: Generator, e: Expr) {
     Binary x => {
       ask (x.t !== "words" && gridOps.has(x.op) && (isTensor(x.l.t) || isTensor(x.r.t))) { gridBinary(g, x); give; }
       ask (x.op !== "+" || x.t !== "words") { binary(g, x.op, x.l.t, x.l, void, x.r); give; }
-      wordsOf(g, x.l);
-      wordsOf(g, x.r);
+      wordsOf(g, x.l, "to_words");
+      wordsOf(g, x.r, "to_words");
       callOf(g, "concat");
     }
     Logical x => logical(g, x);
@@ -1688,7 +1688,7 @@ ritual compound(g: Generator, e: Assign, old: Place) {
   }
   ask (e.target.t === "words") {
     placed(g, old);
-    wordsOf(g, e.value);
+    wordsOf(g, e.value, "to_words");
     callOf(g, "concat");
     give;
   }
@@ -1847,19 +1847,19 @@ ritual update(g: Generator, e: Update, wanted: thuth) {
 }
 
 // Pushes the text of an expression, exact for halves.
-ritual wordsOf(g: Generator, x: Expr) {
+ritual wordsOf(g: Generator, x: Expr, how: words) {
   expr(g, x);
   ask (x.from === "float") callOf(g, "float_to_str"); // without the digits that only come from rounding
   else ask (x.from === "half") callOf(g, "half_to_str");
-  else toWords(g, x.t);
+  else toWords(g, x.t, how);
 }
 
 // Joins the texts of the expressions.
-ritual concat(g: Generator, parts: Expr[], spaced: thuth) {
+ritual concat(g: Generator, parts: Expr[], between: words, how: words) {
   ask (parts.length === 0) literal(g, "");
   chant (immortal i, x of parts) {
-    ask (i > 0 && spaced) { literal(g, " "); callOf(g, "concat"); }
-    wordsOf(g, x);
+    ask (i > 0 && between !== "") { literal(g, between); callOf(g, "concat"); }
+    wordsOf(g, x, how);
     ask (i > 0) callOf(g, "concat");
   }
 }
@@ -2482,7 +2482,7 @@ ritual callExpr(g: Generator, e: Call) {
       opWith(g, "local.get", list);
       freed(g, list);
     }
-    "console.log" => { concat(g, e.args, yes); callOf(g, "log"); }
+    "console.log" => { concat(g, e.args, " ", "val_to_str"); callOf(g, "log"); }
     "tell" => { // like console.log, but archetypes are TOML, on lines of their own
       ask (e.args.length === 0) literal(g, "");
       chant (immortal i, x of e.args) {
@@ -2490,12 +2490,13 @@ ritual callExpr(g: Generator, e: Call) {
           literal(g, isTOML(x) || isTOML(e.args[i - 1]) ? "\n" : " ");
           callOf(g, "concat");
         }
-        wordsOf(g, x);
+        wordsOf(g, x, "val_to_str");
         ask (i > 0) callOf(g, "concat");
       }
       callOf(g, "log");
     }
-    "String" => wordsOf(g, e.args[0]);
+    "String" => wordsOf(g, e.args[0], "to_words");
+    "mirror" => { expr(g, e.args[0]); typeIndex(g, e.t); callOf(g, "mirror"); }
     "Number" => { expr(g, e.args[0]); callOf(g, "str_to_num"); }
     "isNaN" => {
       immortal x = temp(g, "number");

@@ -599,7 +599,7 @@ func formatNumber(x float64) string {
 	return strconv.FormatFloat(x, 'f', -1, 64)
 }
 
-// text gives a value the way `${value}` shows it.
+// text gives a value on one line, the way console.log shows it.
 func (p *Program) text(v any, t string) (string, error) {
 	w := &writer{limit: p.maxMemory}
 	p.show(w, v, t, nil)

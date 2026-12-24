@@ -98,4 +98,4 @@ chant (immortal epoch := range(epochs)) {
   immortal checked = aside === 0 ? "" : ", kept aside: " + percent(mistakes(net, train, count, train.count), aside);
   tell(`epoch ${epoch + 1}: error ${Math.round(error * 10000) / 10000}${checked}`);
 }
-write("mnist.safetensors", Safetensors.pack(net)) salvage (why) { doom why; };
+write("mnist.safetensors", imprint(safetensors, net)) salvage (why) { doom why; };

@@ -165,8 +165,9 @@ reveal ritual narrow(g: Generator, t: words) {
   }
 }
 
-// Converts the value of type t on top of the stack.
-reveal ritual toWords(g: Generator, t: words) {
+// Converts the value of type t on top of the stack: as `${x}` with "to_words", or on one
+// line with "val_to_str".
+reveal ritual toWords(g: Generator, t: words, how: words) {
   ask (t === "words") give;
   ask (t === "number") callOf(g, "num_to_str");
   else ask (t === "thuth") {
@@ -181,7 +182,7 @@ reveal ritual toWords(g: Generator, t: words) {
     opWith(g, "i32.load", runeTable(g, t));
   } else {
     typeIndex(g, t);
-    callOf(g, "val_to_str");
+    callOf(g, how);
   }
 }
 

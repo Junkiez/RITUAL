@@ -8,7 +8,7 @@ import (
 )
 
 func TestFlows(t *testing.T) {
-	for _, name := range []string{"flows", "flows2"} { // the second one waits, falters and learns
+	for _, name := range []string{"flows", "flows2", "words", "mirror"} { // the second one waits, falters and learns; "words" turns archetypes into words
 		src, err := os.ReadFile("testdata/" + name + ".rit")
 		if err != nil {
 			t.Fatal(err)
@@ -43,6 +43,9 @@ func TestFlowDetails(t *testing.T) {
 		{`immortal y = 5; tell([1, 2].map(y => y + 1).filter(z => y > z));`, "2,3"},
 		{`immortal x = 1; tell(range(2).map(x => x + 10), x);`, "10,11 1"},
 		{`mortal n = 0; tell(range(4).map(x => n += x), n);`, "0,1,3,6 6"},
+		{`ritual mirror(x: number): number { give -x; } tell(mirror(5));`, "-5"},
+		{`tell([[1], [2]].map(x => mirror(x)));`, "1,2"},
+		{`mortal a = [[1]]; mortal n = 1; curse (mirror(a).length > 1) { tell("a"); } curse (mirror(n) > 1) { tell("n"); } a.push([2]); n = 2;`, "a\nn"},
 		{`tell(range(NaN), range(3, 0), range(0, -3, -1), range(1, 2, 5), range(0).every(x => no));`, " 0,-1,-2 1 true"},
 		{`ritual range(n): number { give n + 1; } tell(range(3));`, "4"},
 		{`mortal xs = [1, 2, 3]; chant (immortal i, x := xs) { ask (i === 0) xs.push(9); tell(i, x); }`, "0 1\n1 2\n2 3\n3 9"},

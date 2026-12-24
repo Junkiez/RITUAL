@@ -605,9 +605,7 @@ func (c *checker) infer(e Expr, hint Type) Type {
 			e.Call = c.invoke(e.Op, e.Pos, e.X)
 			return e.readFrom(e.Call.Fn.Result)
 		}
-		if isFree(e.Op) {
-			fail(e.Pos, "'%s' only means something for archetypes that have a sigil for it, not for %s", e.Op, t)
-		}
+
 		if e.Op == "-" && t.isFloats() {
 			return t
 		}
@@ -911,9 +909,7 @@ func (c *checker) binary(op string, l, r Type, pos Pos) Type {
 		c.solid(pos, l)
 		c.solid(pos, r)
 	}
-	if isFree(op) {
-		fail(pos, "'%s' only means something for archetypes that have a sigil for it, not for %s and %s", op, l, r)
-	}
+
 	switch op {
 	case "+":
 		if l == String || r == String {
@@ -986,49 +982,104 @@ func (c *checker) argRange(e *Call, min int, types ...Type) {
 	}
 }
 
-// format checks JSON.parse, CSV.imprint and so on.
+// formats are what imprint and reveal write and read. They are only names there.
+var formats = map[string]string{"json": "JSON", "toml": "TOML", "csv": "CSV", "safetensors": "SAFETENSORS"}
+
+// Rituals of JavaScript and of older versions, with what to write instead.
+var formatOther = map[string]string{"parse": "reveal", "unpack": "reveal", "stringify": "imprint", "imprint": "imprint", "pack": "imprint"}
+
+// oldFormat explains what to write instead of JSON.parse and so on.
+func oldFormat(pos Pos, object, name string) {
+	format := strings.ToLower(object)
+	if now := formatOther[name]; now != "" {
+		fail(pos, "'%s.%s' is spelled '%s(%s, ...)' in ritual", object, name, now, format)
+	}
+	fail(pos, "%s.%s is not supported; there are imprint(%s, value) and reveal(%s, text)", object, name, format, format)
+}
+
+// written checks imprint(json, value) and reveal(json, text). In value |> imprint(json),
+// the value comes first.
+func (c *checker) written(e *Call, name string, hint Type) Type {
+	if e.Piped && len(e.Args) > 1 {
+		e.Args[0], e.Args[1] = e.Args[1], e.Args[0]
+	}
+	what := "value"
+	if name == "reveal" {
+		what = "text"
+	}
+	var id *Ident
+	if len(e.Args) > 0 {
+		id, _ = e.Args[0].(*Ident)
+	}
+	if id == nil || formats[id.Name] == "" {
+		fail(e.Pos, "%s needs a format: %s(json, %s), or toml, csv or safetensors", name, name, what)
+	}
+	e.Args = e.Args[1:]
+	if len(e.Args) != 1 && (id.Name != "csv" || len(e.Args) != 2) {
+		fail(e.Pos, "%s takes one %s after the format: %s(%s, %s)", name, what, name, id.Name, what)
+	}
+	if name == "reveal" {
+		return c.format(e, formats[id.Name], "parse", hint)
+	}
+	return c.format(e, formats[id.Name], "imprint", hint)
+}
+
+// mirror checks mirror(x), which copies x and everything in it. What cannot be changed
+// in place needs no copy, and arrays of numbers have one already.
+func (c *checker) mirror(e *Call, hint Type) Type {
+	if len(e.Args) != 1 {
+		fail(e.Pos, "mirror() takes exactly one argument")
+	}
+	x := e.Args[0]
+	t := c.expr(x, hint)
+	switch {
+	case t.num() == Number || t == Boolean || t.base() == String || t == nothing || c.runes[string(t)] != nil:
+		e.Flow = &Flow{Out: x}
+		e.From = x.from()
+		return t
+	case t.isNumbers():
+		e.Callee, e.Args = &Member{exprBase: exprBase{Pos: e.Pos}, X: x, Name: "copy", Rune: -1, Field: -1}, nil
+		return c.gridMethod(e, t, "copy")
+	}
+	e.Builtin = "mirror"
+	c.formats["MIRROR"] = true
+	return t
+}
+
+// format checks the rest of these: the value, and what a text becomes.
 func (c *checker) format(e *Call, format, name string, hint Type) Type {
 	e.Builtin = format + "." + name
 	defer func() {
 		t := hint
-		if name == "imprint" && len(e.Args) > 0 {
+		if name == "imprint" {
 			t = e.Args[0].typ()
 		}
 		c.noTomes(t, e.Pos, "become "+format)
 	}()
-	text, called := String, e.Builtin
+	text := String
 	if format == "SAFETENSORS" {
-		text, called = "byte[]", map[string]string{"parse": "Safetensors.unpack", "imprint": "Safetensors.pack"}[name]
-	}
-	if name == "stringify" {
-		fail(e.Pos, "'stringify' is spelled 'imprint' in ritual: %s.imprint(...)", format)
-	}
-	if name != "parse" && name != "imprint" {
-		fail(e.Pos, "%s is not supported", e.Builtin)
+		text = "byte[]"
 	}
 	if format != "JSON" {
 		c.formats[format] = true
 	}
-	switch {
-	case format == "CSV" && len(e.Args) == 2:
+	if len(e.Args) == 2 {
 		by, ok := e.Args[1].(*StrLit)
 		if !ok || len(by.Val) != 1 || !strings.ContainsRune(",;|:\t", rune(by.Val[0])) {
 			fail(e.Args[1].position(), "the separator must be one of \",\", \";\", \"|\", \":\" and \"\\t\"")
 		}
 		c.need(by, String)
-	case len(e.Args) != 1:
-		fail(e.Pos, "%s() takes exactly one argument", called)
 	}
 	if name == "imprint" {
 		c.formatType(e.Args[0].position(), format, c.expr(e.Args[0], ""))
 		return text
 	}
 	if hint == "" || hint == Void {
-		fail(e.Pos, "say what this should become: immortal x: SomeType = %s(...)", called)
+		fail(e.Pos, "say what this should become: immortal x: SomeType = reveal(%s, ...)", strings.ToLower(format))
 	}
 	c.formatType(e.Pos, format, hint)
 	c.need(e.Args[0], text)
-	c.mayFalter(e.Pos, String, called+"()")
+	c.mayFalter(e.Pos, String, "reveal("+strings.ToLower(format)+")")
 	return hint
 }
 
@@ -1067,7 +1118,7 @@ func (c *checker) formatType(pos Pos, format string, t Type) {
 }
 
 // call checks a call. The hint is the type that is wanted, or ""; only
-// JSON.parse and the like depend on it.
+// reveal(json, text) and the like depend on it.
 func (c *checker) call(e *Call, hint Type) Type {
 	c.unpipe(e)
 	if id, ok := e.Callee.(*Ident); ok && id.Name == " tome" {
@@ -1095,6 +1146,12 @@ func (c *checker) call(e *Call, hint Type) Type {
 		}
 		if list := c.templates(callee.Name, callee.Pos); list != nil {
 			return c.templated(e, list, 0)
+		}
+		if callee.Name == "imprint" || callee.Name == "reveal" {
+			return c.written(e, callee.Name, hint)
+		}
+		if callee.Name == "mirror" {
+			return c.mirror(e, hint)
 		}
 		if t, ok := c.flow(e, hint); ok {
 			return t
@@ -1178,18 +1235,9 @@ func (c *checker) call(e *Call, hint Type) Type {
 			e.Args = []Expr{&ArrayLit{exprBase: exprBase{Pos: e.Pos, T: "number[]"}, Elems: e.Args}}
 			return String
 		}
-		if c.isNamespace(callee.X, "Safetensors") {
-			switch name {
-			case "pack":
-				return c.format(e, "SAFETENSORS", "imprint", hint)
-			case "unpack":
-				return c.format(e, "SAFETENSORS", "parse", hint)
-			}
-			fail(e.Pos, "Safetensors has pack(archetype) and unpack(bytes), but no %s", name)
-		}
-		for _, format := range []string{"JSON", "TOML", "CSV"} {
+		for _, format := range []string{"JSON", "TOML", "CSV", "Safetensors"} {
 			if c.isNamespace(callee.X, format) {
-				return c.format(e, format, name, hint)
+				oldFormat(e.Pos, format, name)
 			}
 		}
 		if c.isNamespace(callee.X, "Math") {

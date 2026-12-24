@@ -20,12 +20,12 @@ ritual say(name: words, a: Vec): Vec { tell(name); give a; }
 func TestSigils(t *testing.T) {
 	for _, tt := range []struct{ name, src, want string }{
 		{"operators", vecSrc + `immortal a = v(1, 2), b = v(3, 4);
-			tell(` + "`${a + b * 2} ${a - b} ${-a} ${a @ b}`" + `);
-			tell(a < b, a > b, a === a, a + b === a + b, "at " + a);
-			mortal p = a; p += b; p *= 2; p -= a; tell(` + "`${p} ${a}`" + `);
+			tell(` + "`${[a + b * 2]} ${[a - b]} ${[-a]} ${a @ b}`" + `);
+			tell(a < b, a > b, a === a, a + b === a + b, "at " + [a]);
+			mortal p = a; p += b; p *= 2; p -= a; tell(` + "`${[p]} ${[a]}`" + `);
 			immortal list = [a, b]; mortal i = 0;
 			list[i++] += b; tell(i, ` + "`${list}`" + `);
-			tell(` + "`${[a, b, a].reduce((s, x) => s + x, v(0, 0))}`" + `);`,
+			tell(` + "`${[[a, b, a].reduce((s, x) => s + x, v(0, 0))]}`" + `);`,
 			"Vec { x: 7, y: 10 } Vec { x: -2, y: -2 } Vec { x: -1, y: -2 } 11\n" +
 				"true false true false at Vec { x: 1, y: 2 }\nVec { x: 7, y: 10 } Vec { x: 1, y: 2 }\n" +
 				"1 Vec { x: 4, y: 6 },Vec { x: 3, y: 4 }\nVec { x: 5, y: 8 }"},
@@ -45,6 +45,13 @@ func TestSigils(t *testing.T) {
 			m *= t; tell(m, before); tell(m @ t);
 			tell((t + [5, 6]) * 10, -t * 10, t.w);`,
 			"0.1 0.1,0.2 3\n0.1,0.2 1,2\n0.010000001,0.020000001\n1,2 1,2 0.1,0.2"},
+		{"free operators on basic types", `sigil #(n: number): number { give n * 2; }
+			sigil #(s: words): number { give s.length; }
+			sigil #(a: number, b: number): words { give a + "#" + b; }
+			sigil #(m: matrix): number { give m.shape[0]; }
+			sigil <>(a: number[], b: number[]): thuth { give a.length === b.length && a.every((x, i) => x === b[i]); }
+			sigil <>(a: float, b: words): words { slumber(1); give a + b; }
+			tell(#4, #"abc", 1 # 2, [1, 2] <> [1, 2], [1] <> [2], 0.5 <> "x", ##3, #float[3, 2]);`, "8 3 1#2 true false 0.5x 12 3"},
 		{"free operators", `archetype Bag { items: words[], w: vector }
 			sigil #(b: Bag): number { give b.items.length; }
 			sigil #(b: Bag, i: number): words { give b.items[i]; }
@@ -71,13 +78,13 @@ func TestSigils(t *testing.T) {
 		{"waiting", vecSrc + `sigil /(a: Vec, k: number): Vec { slumber(1); give a * (1 / k); }
 			sigil <=(a: Vec, b: Vec): thuth { slumber(1); give !(b < a); }
 			ritual slow(name: words, a: Vec): Vec { slumber(1); tell(name); give a; }
-			mortal a = v(2, 4); a /= 2; tell(` + "`${a} ${-(a / 2) + slow(\"one\", a)}`" + `);
+			mortal a = v(2, 4); a /= 2; tell(` + "`${[a]} ${[-(a / 2) + slow(\"one\", a)]}`" + `);
 			tell(slow("l", a) > slow("r", v(0, 0)), a > slow("x", a), a <= a);
 			immortal all = [a]; all[0] += slow("add", a); tell(` + "`${all}`" + `);`,
 			"one\nVec { x: 1, y: 2 } Vec { x: 0.5, y: 1 }\nl\nr\nx\ntrue false true\nadd\nVec { x: 2, y: 4 }"},
 		{"enchanted", vecSrc + `enchantment twice { give unleash() * 2; }
 			@twice sigil %(a: Vec, b: Vec): Vec { give a + b; }
-			tell(` + "`${v(1, 1) % v(2, 2)}`" + `);`, "Vec { x: 6, y: 6 }"},
+			tell(` + "`${v(1, 1) % v(2, 2)}`" + `);`, "Vec\nx = 6\ny = 6"},
 		{"curse", vecSrc + `immortal end = v(3, 3); mortal at = v(0, 0);
 			curse (at > end) { tell("beyond"); }
 			chant (mortal i = 0; i < 5; i++) { at += v(1, 1); tell(at.x); }`, "1\n2\n3\nbeyond\n4\n5"},
@@ -139,9 +146,11 @@ func TestSigilErrors(t *testing.T) {
 		{`sigil ===(a: Vec, b: Vec): thuth { give yes; }`, "'===' always asks whether both are the same one, so it cannot be a sigil"},
 		{`sigil **(a: Vec, b: Vec): Vec { give a; }`, "a sigil is one of + - * / % @ < <= >= <> #, not '**'"},
 		{`sigil plus(a: Vec, b: Vec): Vec { give a; }`, "a sigil is one of + - * / % @ < <= >= <> #, not 'plus'"},
-		{`tell(1 <> 2);`, "'<>' only means something for archetypes that have a sigil for it, not for number and number"},
-		{`tell(#"a");`, "'#' only means something for archetypes that have a sigil for it, not for words"},
-		{`tell(1 # 2);`, "'#' only means something for archetypes"},
+		{`tell(1 <> 2);`, "there is no sigil '<>' for number and number"},
+		{`sigil <>(a: number, b: words): thuth { give yes; } tell("a" <> 1);`, "there is no sigil '<>' for words and number, only for number and words"},
+		{`sigil #(a: number): number { give a; } sigil #(a: float): number { give a; }`, "sigil '#' is already declared for float"},
+		{`tell(#"a");`, "there is no sigil '#' for words"},
+		{`tell(1 # 2);`, "there is no sigil '#' for number and number"},
 		{`tell(v(1, 1) <> v(1, 1));`, "there is no sigil '<>' for Vec and Vec"},
 		{`tell(#v(1, 1));`, "there is no sigil '#' for Vec"},
 		{`sigil <>(a: Vec): Vec { give a; }`, "sigil '<>' takes two values, got 1"},

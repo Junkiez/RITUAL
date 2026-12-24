@@ -556,14 +556,18 @@ func (p *Program) env(name string) api.GoModuleFunc {
 		return func(ctx context.Context, _ api.Module, stack []uint64) {
 			stack[0] = str(formatNumber(api.DecodeF64(stack[0])))
 		}
-	case "val_to_str":
+	case "val_to_str", "to_words":
+		show := p.text
+		if name == "to_words" {
+			show = p.words
+		}
 		return func(ctx context.Context, _ api.Module, stack []uint64) {
 			t := p.types.Texts[uint32(stack[1])]
 			v, err := p.liftToShow(stack[0], t)
 			if err != nil {
 				stop(err)
 			}
-			s, err := p.text(v, t)
+			s, err := show(v, t)
 			if err != nil {
 				stop(err)
 			}
@@ -580,6 +584,10 @@ func (p *Program) env(name string) api.GoModuleFunc {
 				stop(err)
 			}
 			stack[0] = bits
+		}
+	case "mirror":
+		return func(_ context.Context, _ api.Module, stack []uint64) {
+			stack[0] = uint64(p.mirror(uint32(stack[0]), p.types.Texts[uint32(stack[1])]))
 		}
 	case "to_json", "to_toml", "to_csv": // address of the value, index of its type, separator
 		return func(_ context.Context, _ api.Module, stack []uint64) {

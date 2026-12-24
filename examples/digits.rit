@@ -72,6 +72,6 @@ chant (mortal step = 1; step <= 1500; step++) {
 tell("after:", correct(net, unseen), "of 1000");
 
 // The weights can be saved, and used by other programs that read safetensors.
-immortal file = Safetensors.pack(net);
-immortal again: Net = Safetensors.unpack(file) salvage (why) { doom why; };
+immortal file = imprint(safetensors, net);
+immortal again: Net = reveal(safetensors, file) salvage (why) { doom why; };
 tell("loaded from", file.length, "bytes:", correct(again, unseen), "of 1000");

@@ -1,7 +1,8 @@
+import { color } from "./colors.js";
 import { zip } from "./zip.js";
 
 const $ = (id) => document.getElementById(id);
-const [code, paint, out, status, example] = ["code", "paint", "out", "status", "example"].map($);
+const [code, paint, lines, out, status, example] = ["code", "paint", "lines", "out", "status", "example"].map($);
 
 // ---- Compiling ----
 
@@ -172,12 +173,17 @@ async function compileItself() {
 
 // ---- The editor: a transparent text field over the colored text ----
 
-const words = "ask bury chant clash continue coven divine do else is evoke as from of salvage banish falter give archetype ritual runes sigil spirit distant falters reveal summon immortal mortal enchantment unleash ward curse doom lift yes no void call";
-const types = "number thuth words float half byte tiny vector matrix cube tome artifact";
-const token = new RegExp(
-  ["(?<comment>\\/\\/.*|\\/\\*[^]*?(?:\\*\\/|$))", "(?<text>\"(?:\\\\[^]|[^\"\\\\\\n])*\"?|'(?:\\\\[^]|[^'\\\\\\n])*'?|`(?:\\\\[^]|[^`\\\\])*`?)",
-    "(?<number>\\b\\d[\\w.]*)", `(?<word>\\b(?:${words.replaceAll(" ", "|")})\\b)`, `(?<type>\\b(?:${types.replaceAll(" ", "|")})\\b|\\b[A-Z]\\w*[a-z]\\w*)`,
-    "(?<call>\\b[a-z_$][\\w$]*(?=\\())"].join("|"), "g");
+function number(text) {
+  const count = text.split("\n").length;
+  const bad = mistake?.line && mistake.path === open.path ? mistake.line : 0;
+  lines.replaceChildren(...Array.from({ length: count }, (_, i) => {
+    const line = document.createElement("div");
+    line.textContent = i + 1;
+    if (i + 1 === bad) line.className = "bad";
+    return line;
+  }));
+  lines.parentElement.style.setProperty("--digits", Math.max(2, String(count).length));
+}
 
 function show() {
   const text = code.value;
@@ -200,18 +206,19 @@ function show() {
     } else paint.append(span);
   };
   let last = 0;
-  for (const m of text.matchAll(token)) {
-    add(last, m.index);
-    last = m.index + m[0].length;
-    add(m.index, last, Object.keys(m.groups).find((k) => m.groups[k] !== undefined));
-  }
+  color(text, 0, false, (from, to, kind) => {
+    add(last, from);
+    add(from, to, kind);
+    last = to;
+  });
   add(last, text.length);
   paint.append("\n");
+  number(text);
   follow();
 }
 
 function follow() {
-  paint.scrollTop = code.scrollTop;
+  lines.scrollTop = paint.scrollTop = code.scrollTop;
   paint.scrollLeft = code.scrollLeft;
 }
 

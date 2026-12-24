@@ -20,11 +20,11 @@ func init() {
 // pipeStep parses what follows |> and gives it the value x.
 func (p *parser) pipeStep(x Expr) Expr {
 	const usage = "after |> comes a ritual: x |> double, x |> add(2) or x |> (n => n * 2)"
-	start := p.cur()
+	start, named := p.cur(), p.cur().kind == tIdent || p.revealCall()
 	var step Expr
 	if l := p.lambda(); l != nil {
 		step = l
-	} else if start.kind != tIdent && !p.at("(") {
+	} else if !named && !p.at("(") {
 		fail(start.pos, usage)
 	} else {
 		step = p.postfix()
@@ -43,7 +43,7 @@ func (p *parser) pipeStep(x Expr) Expr {
 		call = &Call{exprBase: exprBase{Pos: start.pos}, Callee: step, Args: []Expr{x}}
 	}
 	if _, ok := step.(*Lambda); !ok {
-		if start.kind != tIdent {
+		if !named {
 			fail(start.pos, usage)
 		}
 		if !isPath(call.Callee) {

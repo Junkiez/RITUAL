@@ -184,7 +184,7 @@ module.exports = grammar({
       prec(POSTFIX, seq($.expression, choice("++", "--")))),
 
     call_expression: ($) => prec(POSTFIX, seq(
-      field("function", $.expression), field("arguments", $.arguments))),
+      field("function", choice($.expression, alias("reveal", $.identifier))), field("arguments", $.arguments))), // reveal(json, text)
     arguments: ($) => seq("(", commaSep($.expression), ")"),
     member_expression: ($) => prec(POSTFIX, seq(
       field("object", $.expression), ".", field("property", alias($.identifier, $.property_identifier)))),

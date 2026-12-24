@@ -326,8 +326,54 @@ export async function load(source, { host = {}, formats, log = console.log, minH
     return Object.fromEntries(types.archetypes[type].map(([name, t]) => [name, plain(value[name], t, format, [...around, value])]));
   }
 
-  // text writes a lifted value the way `${value}` shows it. "outer" holds the
-  // archetypes around it.
+  // words writes a lifted value the way `${value}` shows it: an archetype as its name,
+  // and then its fields like TOML. Unlike TOML, that works for everything: void, spirits,
+  // tomes, and archetypes that contain themselves. host/words.go does the same.
+  function words(value, type) {
+    const nameOf = (v, t) => kindOf.get(v) ?? t.replace(/\?$/, "");
+    const hasFields = (v, t) => {
+      if (v === null || typeof v !== "object") return false;
+      const name = nameOf(v, t);
+      return Object.hasOwn(types.archetypes, name) && name !== "artifact" && !name.startsWith("tome<");
+    };
+    const key = (name) => (/^[\w-]+$/.test(name) ? name : JSON.stringify(name));
+    const inline = (v, t, outer) => {
+      if (v === null) return "void";
+      t = t.replace(/\?$/, "");
+      if (isList(t)) return `[${items(v, t).map((x) => inline(x, elemType(t), outer)).join(", ")}]`;
+      if (typeof v === "number") return Number.isNaN(v) ? "nan" : Number.isFinite(v) ? text(v, t) : v < 0 ? "-inf" : "inf";
+      if (typeof v === "string") return JSON.stringify(v);
+      if (typeof v !== "object") return String(v);
+      if (t === "artifact") return JSON.stringify(text(v, t));
+      const name = nameOf(v, t);
+      const kind = name === t ? "" : name + " ";
+      if (outer.includes(v)) return kind + "{ ... }"; // it contains itself
+      const fields = types.archetypes[name], inner = [...outer, v];
+      const parts = hasFields(v, t) ? fields.map(([k, u]) => [k, v[k], u])
+        : v.keys.map((k, i) => [text(k, elemType(fields[0][1])), v.values[i], elemType(fields[1][1])]);
+      return kind + (parts.length ? `{ ${parts.map(([k, x, u]) => `${key(k)} = ${inline(x, u, inner)}`).join(", ")} }` : "{}");
+    };
+    const section = (archetype, name, path, outer) => {
+      const inner = [...outer, archetype];
+      const isSection = (v, t) => hasFields(v, t) && !inner.includes(v);
+      let out = "", later = "";
+      const add = (header, v, t, at) => {
+        const kind = nameOf(v, t);
+        later += `\n\n${header}${kind === t.replace(/\?$/, "") ? "" : " # " + kind}${section(v, kind, at + ".", inner)}`;
+      };
+      for (const [k, t] of types.archetypes[name]) {
+        const v = archetype[k], at = path + key(k);
+        if (isSection(v, t)) add(`[${at}]`, v, t, at);
+        else if (Array.isArray(v) && v.length && v.every((x) => isSection(x, elemType(t)))) for (const x of v) add(`[[${at}]]`, x, elemType(t), at);
+        else out += `\n${key(k)} = ${inline(v, t, inner)}`;
+      }
+      return out + later;
+    };
+    return hasFields(value, type) ? nameOf(value, type) + section(value, nameOf(value, type), "", []) : text(value, type);
+  }
+
+  // text writes a lifted value on one line, the way console.log shows it. "outer" holds
+  // the archetypes around it.
   function text(value, type, outer = []) {
     if (value === null) return "void";
     type = kindOf.get(value) ?? type.replace(/\?$/, "");
@@ -567,6 +613,50 @@ export async function load(source, { host = {}, formats, log = console.log, minH
     heapLimit = minHeap && heapStart + end * 4 + Math.max(minHeap, end * 4);
   }
 
+  // mirror copies what a pointer refers to, with everything in it. What was the same
+  // before is the same in the copy, so an archetype may contain itself. Words are not
+  // copied, because nothing can change them. host/mirror.go does the same.
+  function mirror(ptr, type) {
+    const copies = new Map();
+    const todo = [];
+    const block = (from, size, room = size) => {
+      const to = wasm.$alloc(room) >>> 0; // may grow the memory
+      new Uint8Array(wasm.memory.buffer).copyWithin(to, from, from + size);
+      return to;
+    };
+    const copy = (ptr, l) => {
+      if (!ptr || !l || !(l.kinds || l.refs || l.elem !== undefined)) return ptr;
+      if (copies.has(ptr)) return copies.get(ptr);
+      if (l.kinds) l = l.kinds[view().getUint32(ptr - 8, true) - 1]();
+      let to;
+      if (l.refs) to = block(ptr - l.before * 4, (l.size + l.before) * 4) + l.before * 4;
+      else {
+        const length = view().getUint32(ptr, true);
+        to = block(ptr, l.header * 4);
+        const data = block(view().getUint32(ptr + 8, true), l.words(length) * 4);
+        view().setUint32(to + 4, length, true);
+        view().setUint32(to + 8, data, true);
+      }
+      copies.set(ptr, to);
+      if (l.elem || l.refs?.length) todo.push([to, l]);
+      return to;
+    };
+    const result = copy(ptr, layout(type));
+    const fix = (at, l) => {
+      const to = copy(view().getUint32(at, true), l);
+      view().setUint32(at, to, true);
+    };
+    while (todo.length) {
+      const [at, l] = todo.pop();
+      if (l.refs) for (const [i, t] of l.refs) fix(at + i * 4, t);
+      else {
+        const length = view().getUint32(at, true), data = view().getUint32(at + 8, true);
+        for (let i = 0; i < length; i++) fix(data + i * 8, l.elem);
+      }
+    }
+    return result;
+  }
+
   // Loops may free memory too; see regions.go. pin keeps what is there now, because
   // others may refer to it.
   const REGION = 48;
@@ -720,6 +810,7 @@ export async function load(source, { host = {}, formats, log = console.log, minH
     log: (ptr) => log(lift(ptr, "string")),
     num_to_str: (x) => lower(String(x), "string"),
     val_to_str: (ptr, index) => lower(text(lift(ptr, types.texts[index]), types.texts[index]), "string"),
+    to_words: (ptr, index) => lower(words(lift(ptr, types.texts[index]), types.texts[index]), "string"),
     str_to_num: (ptr) => Number(lift(ptr, "string")),
     split: (ptr, by) => lower(lift(ptr, "string").split(lift(by, "string")), "string[]"),
     to_json: (ptr, index) => lower(toJSON(lift(read(ptr, types.texts[index]), types.texts[index]), types.texts[index]), "string"),
@@ -730,6 +821,7 @@ export async function load(source, { host = {}, formats, log = console.log, minH
       if (s.length % 2) throw new Error("hex needs two digits for every byte");
       return Uint8Array.from({ length: s.length / 2 }, (_, i) => parseInt(s.slice(i * 2, i * 2 + 2), 16));
     }),
+    mirror: (ptr, index) => mirror(ptr >>> 0, types.texts[index]),
     float_to_str: (x) => lower(String(short(x, "float")), "string"),
     half_to_str: (x) => lower(String(short(x, "half")), "string"),
     cores: (...args) => (team ??= makeTeam())(...args),
