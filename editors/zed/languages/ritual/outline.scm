@@ -1,0 +1,39 @@
+(function_declaration
+  "ritual" @context
+  name: (_) @name
+  parameters: (parameters
+    "(" @context
+    ")" @context)) @item
+
+(sigil_declaration
+  "sigil" @context
+  name: (_) @name
+  parameters: (_) @context) @item
+
+(enchantment_declaration
+  "enchantment" @context
+  name: (_) @name) @item
+
+(ward_declaration
+  "ward" @context
+  name: (_) @name) @item
+
+(runes_declaration
+  "runes" @context
+  name: (_) @name) @item
+
+(essence_declaration
+  "essence" @context
+  name: (_) @name) @item
+
+(host_declaration
+  "summon" @context
+  "distant"? @context
+  "ritual" @context
+  name: (_) @name) @item
+
+(program
+  (variable_declaration
+    ["mortal" "immortal"] @context
+    (declarator
+      name: (identifier) @name) @item))

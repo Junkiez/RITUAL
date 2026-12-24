@@ -1,0 +1,171 @@
+// Rituals that every program has without summoning them. A program that declares one
+// with the same name uses its own. See anytype.go.
+
+// ---- Learning ----
+
+// Makes all of g smaller if it is longer than "most" as one long vector. Gives its length.
+ritual clip<T>(g: T, most): number {
+  immortal length = Math.sqrt(condense(g, (sum, x) => sum + x * x, 0));
+  ask (length > most) transmute(g, x => x * (most / length));
+  give length;
+}
+
+// Every row gets the mean 0 and the variance 1.
+ritual layerNorm<T>(x: T): T {
+  immortal c = x - $keep(mean(x, -1), x);
+  give c / sqrt($keep(mean(c * c, -1), x) + 0.00001);
+}
+
+// Every row gets the mean square 1.
+ritual rmsNorm<T>(x: T): T { give x / sqrt($keep(mean(x * x, -1), x) + 0.00001); }
+
+ritual $likeness<T>(q: T, k: T): T { give q @ $flip(k) / Math.sqrt(k.shape[k.shape.length - 1]); }
+
+// For each row of q, the rows of v whose rows of k are like it, mixed.
+ritual attention<T>(q: T, k: T, v: T): T { give softmax($likeness(q, k)) @ v; }
+
+// The same, but only where the mask is not 0.
+ritual attention<T, M>(q: T, k: T, v: T, mask: M): T { give softmax(where(mask, $likeness(q, k), -1000000000)) @ v; }
+
+// A mask with which each row only looks at itself and those before.
+ritual past(count): matrix { give matrix[count, count].map((_, i, j) => j <= i ? 1 : 0); }
+
+// Turns every row by an angle that depends on its place, so that attention sees how far
+// apart two rows are. The first row has the place "start".
+ritual rotate<T>(x: T, start): T {
+  immortal all = $stack(x);
+  immortal lead = all.shape[0];
+  immortal time = all.shape[1];
+  immortal half = all.shape[2] / 2;
+  ask (half % 1 !== 0) doom "rotate() needs an even number of columns";
+  immortal angle = matrix[time, half].map((_, i, j) => (start + i) / 10000 ** (j / half));
+  immortal c = cos(angle);
+  immortal s = sin(angle);
+  immortal parts = permute(all.reshape(lead, time, 2, half), 2, 0, 1, 3);
+  immortal a = parts.slice(0, 1);
+  immortal b = parts.slice(1, 2);
+  give $like(permute(join(a * c - b * s, a * s + b * c, 0), 1, 2, 0, 3), x);
+}
+
+// ---- Sorting ----
+
+// Puts a list in the order of its keys. Those with equal keys stay as they are.
+ritual $sort<T, K>(list: T[], keys: K[]): T[] {
+  immortal n = list.length;
+  mortal order = range(n);
+  mortal next = range(n);
+  chant (mortal width = 1; width < n; width *= 2) {
+    chant (mortal from = 0; from < n; from += 2 * width) {
+      immortal middle = Math.min(from + width, n);
+      immortal end = Math.min(from + 2 * width, n);
+      mortal a = from;
+      mortal b = middle;
+      chant (mortal i = from; i < end; i++)
+        next[i] = b >= end || a < middle && !(keys[order[b]] < keys[order[a]]) ? order[a++] : order[b++];
+    }
+    immortal swap = order;
+    order = next;
+    next = swap;
+  }
+  give order.map(i => list[i]);
+}
+
+// list.slice(from, to) for lists of anything but numbers.
+ritual $slice<T>(list: T[], from, to): T[] {
+  immortal start = Math.trunc(Math.min(Math.max(from, 0), list.length));
+  give range(start, Math.trunc(Math.min(Math.max(to, 0), list.length))).map(i => list[i]);
+}
+
+// ---- Tomes ----
+//
+// "slots" says where in keys and values an entry is, plus 1, or has 0 for a free slot. Its
+// length is a power of 2. An entry is in the first free slot from the hash of its key on.
+
+ritual $hash(key: words): number {
+  mortal h = key.length;
+  chant (mortal i = 0; i < key.length; i++) h = h * 31 + key.charCodeAt(i) | 0;
+  h = (h ^ h >>> 15) * 48271 | 0;
+  give h ^ h >>> 13;
+}
+ritual $hash(key: number): number {
+  ask (key !== key) doom "NaN cannot be the key of a tome";
+  mortal h = key ^ key * 65536 ^ key / 4294967296;
+  h = (h ^ h >>> 15) * 48271 | 0;
+  give h ^ h >>> 13;
+}
+
+ritual $find<K, V>(d: tome<K, V>, key: K): number {
+  ask (d.slots.length === 0) give -1;
+  immortal mask = d.slots.length - 1;
+  mortal i = $hash(key) & mask;
+  chant {
+    immortal at = d.slots[i] - 1;
+    ask (at < 0 || d.keys[at] === key) give at;
+    i = i + 1 & mask;
+  }
+}
+
+ritual $enter<K, V>(d: tome<K, V>, key: K, at) {
+  immortal mask = d.slots.length - 1;
+  mortal i = $hash(key) & mask;
+  chant (d.slots[i] > 0) i = i + 1 & mask;
+  d.slots[i] = at + 1;
+}
+
+ritual $put<K, V>(d: tome<K, V>, key: K, value: V): V {
+  immortal at = $find(d, key);
+  ask (at >= 0) { d.values[at] = value; give value; }
+  d.keys.push(key);
+  d.values.push(value);
+  ask (d.keys.length * 2 > d.slots.length) {
+    d.slots = range(Math.max(8, d.slots.length * 2)).map(_ => 0);
+    chant (immortal i, k := d.keys) $enter(d, k, i);
+  } else $enter(d, key, d.keys.length - 1);
+  give value;
+}
+
+ritual $at(key: words): words { give '"' + key + '"'; }
+ritual $at(key: number): words { give "" + key; }
+
+ritual $place<K, V>(d: tome<K, V>, key: K): number {
+  immortal at = $find(d, key);
+  ask (at < 0) doom "this tome has nothing for " + $at(key) + "; use has() or get(key, fallback) if you are not sure";
+  give at;
+}
+ritual $read<K, V>(d: tome<K, V>, key: K): V { give d.values[$place(d, key)]; }
+
+ritual $tome_has<K, V>(d: tome<K, V>, key: K): thuth { give $find(d, key) >= 0; }
+ritual $tome_get<K, V>(d: tome<K, V>, key: K, fallback: V): V {
+  immortal at = $find(d, key);
+  give at < 0 ? fallback : d.values[at];
+}
+ritual $tome_keys<K, V>(d: tome<K, V>): K[] { give d.keys.map(k => k); }
+ritual $tome_values<K, V>(d: tome<K, V>): V[] { give d.values.map(v => v); }
+
+// The last entry takes the place of the one that goes.
+ritual $tome_drop<K, V>(d: tome<K, V>, key: K): thuth {
+  immortal at = $find(d, key);
+  ask (at < 0) give no;
+  immortal mask = d.slots.length - 1;
+  mortal free = $hash(key) & mask;
+  chant (d.slots[free] !== at + 1) free = free + 1 & mask;
+  // Those after it may have wanted its slot.
+  mortal i = free + 1 & mask;
+  chant (d.slots[i] > 0) {
+    immortal home = $hash(d.keys[d.slots[i] - 1]) & mask;
+    ask ((i - home & mask) >= (i - free & mask)) { d.slots[free] = d.slots[i]; free = i; }
+    i = i + 1 & mask;
+  }
+  d.slots[free] = 0;
+  immortal last = d.keys.length - 1;
+  ask (at < last) {
+    mortal s = $hash(d.keys[last]) & mask;
+    chant (d.slots[s] !== last + 1) s = s + 1 & mask;
+    d.slots[s] = at + 1;
+    d.keys[at] = d.keys[last];
+    d.values[at] = d.values[last];
+  }
+  d.keys.pop();
+  d.values.pop();
+  give yes;
+}

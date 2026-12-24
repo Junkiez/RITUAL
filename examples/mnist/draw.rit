@@ -1,0 +1,44 @@
+// Reads the digit that somebody draws on the page, with the weights from mnist.rit.
+//   ritual build examples/mnist/draw.rit
+//   ritual serve examples/mnist
+
+summon { Net, side, create, scores, unpack } from "./net.rit";
+
+essence Reading { empty: thuth, digit, chances: vector, seen: vector }
+
+mortal net = create();
+
+reveal ritual learn(weights: byte[]) falters words { net = unpack(weights); }
+
+ritual at(ink: byte[], size, x, y): number { give x >= 0 && y >= 0 && x < size && y < size ? ink[y * size + x] : 0; }
+
+// The drawing as MNIST has its pictures: the longer side of the digit is 20 dots,
+// and the middle of its ink is in the middle of 28×28.
+ritual fitted(ink: byte[], size): vector {
+  mortal left = size; mortal right = -1; mortal top = size; mortal bottom = -1;
+  mortal total = 0; mortal middleX = 0; mortal middleY = 0;
+  chant (immortal y := range(size)) chant (immortal x := range(size)) {
+    immortal dark = ink[y * size + x];
+    ask (dark > 0) {
+      left = Math.min(left, x); right = Math.max(right, x);
+      top = Math.min(top, y); bottom = Math.max(bottom, y);
+      total += dark; middleX += dark * (x + 0.5); middleY += dark * (y + 0.5);
+    }
+  }
+  ask (total === 0) give float[side * side];
+  immortal step = Math.max(right - left + 1, bottom - top + 1) / 20; // dots of the drawing for one of the picture
+  immortal fine = Math.max(2, Math.ceil(step)); // so many samples in each direction
+  // Where a sample of a dot is in the drawing, from the middle of the ink.
+  immortal away = matrix[side, fine].map((_, dot, sample) => (dot - side / 2 + (sample + 0.5) / fine) * step);
+  immortal across = floor(away + middleX / total);
+  immortal along = floor(away + middleY / total);
+  give matrix[side, side].map((_, i, j) => sum(range(fine * fine)
+    .map(k => at(ink, size, across[j, k % fine], along[i, Math.floor(k / fine)]))) / (fine * fine * 255)).reshape(side * side);
+}
+
+// ink has a byte for each dot of a square drawing: 0 where there is nothing.
+reveal ritual guess(ink: byte[]): Reading {
+  immortal seen = fitted(ink, Math.sqrt(ink.length));
+  immortal chances = softmax(scores(net, seen.reshape(1, side * side))).row(0);
+  give evoke Reading { empty: max(seen) === 0, digit: argmax(chances), chances: chances, seen: seen };
+}

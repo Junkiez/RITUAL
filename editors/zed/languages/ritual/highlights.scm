@@ -1,0 +1,119 @@
+; When several patterns match the same node, the last one wins.
+
+(identifier) @variable
+(property_identifier) @property
+
+(comment) @comment
+(number) @number
+[(true) (false)] @boolean
+[(string) (template_string)] @string
+(escape_sequence) @string.escape
+
+(type) @type.builtin
+(type_identifier) @type
+((type_identifier) @type.builtin
+  (#any-of? @type.builtin "artifact" "float" "half" "byte" "tiny" "vector" "matrix" "cube" "tome"))
+
+; Themes without these finer names use their "keyword" color.
+["ask" "bury" "chant" "clash" "continue" "coven" "do" "else" "evoke" "as" "from" "of" "salvage"] @keyword.control
+["banish" "falter" "give"] @keyword.return
+["essence" "ritual" "runes" "sigil"] @keyword.declaration
+["distant" "falters" "reveal" "summon"] @keyword.modifier
+"immortal" @keyword.immortal
+"mortal" @keyword.mortal
+["enchantment" "unleash" "ward"] @keyword.enchantment
+["curse" "doom"] @keyword.curse
+
+[
+  "=" ":=" "=>" "+=" "-=" "*=" "/=" "%=" "**=" "&=" "|=" "^=" "<<=" ">>=" ">>>="
+  "+" "-" "*" "/" "%" "**" "++" "--"
+  "==" "===" "!=" "!==" "<" "<=" ">" ">=" "<>" "#"
+  "|>" "&&" "||" "!" "&" "|" "^" "~" "<<" ">>" ">>>"
+] @operator
+
+[";" "," "." ":"] @punctuation.delimiter
+["(" ")" "[" "]" "{" "}"] @punctuation.bracket
+
+(binary_expression
+  "@" @operator)
+(ternary_expression
+  ["?" ":"] @operator)
+
+(template_substitution
+  "${" @punctuation.special
+  "}" @punctuation.special) @embedded
+
+; Runes. Phase.Dawn is recognized by its capital letter.
+(runes_declaration
+  name: (identifier) @type)
+(rune (identifier) @constant)
+(member_expression
+  object: (identifier) @type
+  property: (property_identifier) @constant
+  (#match? @type "^[A-Z].*[a-z]"))
+
+; Essences
+(essence_declaration
+  name: (identifier) @type)
+(essence
+  name: (identifier) @type)
+((essence
+  name: (identifier) @type.builtin)
+  (#eq? @type.builtin "artifact"))
+(field
+  name: (identifier) @property)
+
+; Constants and built-in objects
+((identifier) @constant
+  (#match? @constant "^[A-Z][A-Z0-9_]+$"))
+((identifier) @constant.builtin
+  (#any-of? @constant.builtin "NaN" "Infinity"))
+(member_expression
+  object: (identifier) @variable.special
+  (#any-of? @variable.special "Math" "JSON" "TOML" "CSV" "console"))
+(member_expression
+  property: (property_identifier) @constant
+  (#any-of? @constant "PI" "E" "SQRT2" "LN2" "LN10"))
+
+; float[2, 3] makes a matrix.
+(index_expression
+  . (identifier) @type.builtin
+  (#any-of? @type.builtin "float" "half" "byte" "tiny" "vector" "matrix" "cube"))
+
+; Functions
+(parameter
+  name: (identifier) @variable.parameter)
+(function_declaration
+  name: (identifier) @function)
+(host_declaration
+  name: (identifier) @function)
+(enchantment_declaration
+  name: (identifier) @function)
+(ward_declaration
+  name: (identifier) @function)
+(charm
+  "@" @attribute
+  name: (identifier) @attribute)
+(call_expression
+  function: (identifier) @function)
+((call_expression
+  function: (identifier) @function.builtin)
+  (#any-of? @function.builtin "range" "slumber" "tell" "String" "Number" "isNaN"
+    "exp" "log" "sqrt" "tanh" "sigmoid" "relu" "abs" "softmax" "logSoftmax" "sum" "mean" "max" "min" "argmax" "transpose"
+    "sin" "cos" "erf" "floor" "round" "clamp" "gelu" "silu" "softplus" "elu" "leakyRelu" "dropout" "crossEntropy"
+    "equal" "where" "join" "take" "permute" "uniform" "normal" "gradient" "zeros" "descend" "adam"
+    "transmute" "condense" "clip" "attention" "past" "rotate" "layerNorm" "rmsNorm"
+    "floats" "halves" "bytes" "tinies" "numbers" "matrix" "toHex" "fromHex"))
+(call_expression
+  function: (member_expression
+    property: (property_identifier) @function))
+
+; What a pipeline goes through: x |> double |> Math.sqrt
+(pipeline_expression
+  "|>" (identifier) @function)
+(pipeline_expression
+  "|>" (member_expression
+    property: (property_identifier) @function))
+
+; The operator that a sigil declares, also "@".
+(sigil) @operator

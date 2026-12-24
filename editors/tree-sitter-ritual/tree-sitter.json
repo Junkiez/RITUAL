@@ -1,0 +1,6 @@
+{
+  "grammars": [
+    { "name": "ritual", "scope": "source.ritual", "path": ".", "file-types": ["rit"] }
+  ],
+  "metadata": { "version": "0.1.0", "license": "Apache-2.0" }
+}

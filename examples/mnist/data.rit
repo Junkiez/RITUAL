@@ -1,0 +1,37 @@
+// The MNIST files, and how well a network reads them.
+
+summon { gunzip } from "./gunzip.rit";
+summon { Net, dots, scores } from "./net.rit";
+summon ritual read(path: words): byte[] falters words from "./files.js";
+
+reveal essence Data { images: byte[], labels: byte[], count }
+reveal essence Batch { x: matrix, labels: number[] }
+
+ritual file(name: words): byte[] {
+  give gunzip(read(name) salvage (why) { doom why; });
+}
+
+// name is "train" or "t10k". A file of pictures has 16 bytes in front, one of labels 8.
+// Then comes a byte for each dot or label.
+reveal ritual open(name: words): Data {
+  immortal images = file(name + "-images-idx3-ubyte.gz");
+  immortal labels = file(name + "-labels-idx1-ubyte.gz");
+  ask (images[2] !== 8 || images[3] !== 3 || labels[3] !== 1 || images.length - 16 !== (labels.length - 8) * dots) doom name + " is not MNIST";
+  give evoke Data { images: images, labels: labels, count: labels.length - 8 };
+}
+
+ritual plain(d: Data, from, to): Batch {
+  give evoke Batch {
+    x: matrix[to - from, dots].map((_, n, i) => d.images[16 + (from + n) * dots + i] / 255),
+    labels: range(from, to).map(n => d.labels[8 + n]),
+  };
+}
+
+ritual wrong(net: Net, b: Batch): number { give argmax(scores(net, b.x)).filter((best, i) => best !== b.labels[i]).length; }
+
+// How many of the pictures are read wrongly.
+reveal ritual mistakes(net: Net, d: Data, from, to): number {
+  give sum(range(from, to, 500).map(at => wrong(net, plain(d, at, Math.min(at + 500, to)))));
+}
+
+reveal ritual percent(wrong, count): words { give `${wrong} of ${count} wrong, ${Math.round((1 - wrong / count) * 10000) / 100}% right`; }

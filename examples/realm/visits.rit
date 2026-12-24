@@ -1,0 +1,14 @@
+// Counts visits in its own files, with one mark for each.
+essence Request { path: words, from: words }
+essence Response { status, body: words }
+
+summon ritual read(path: words): words falters words;
+summon ritual write(path: words, text: words) falters words;
+
+reveal ritual serve(r: Request): Response {
+  immortal file = `counts${r.path}.txt`;
+  immortal marks = (read(file) salvage "") + "|";
+  write(file, marks) salvage (why) { give evoke Response { status: 500, body: why }; };
+  console.log(`${r.from} asks about ${r.path}`);
+  give evoke Response { status: 200, body: String(marks.length) };
+}

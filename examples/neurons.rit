@@ -1,0 +1,48 @@
+// A small neural network learns to tell which points are inside a circle.
+//   ritual run examples/neurons.rit
+//
+// "@" multiplies matrices, and everything else works on all numbers at once.
+
+essence Net { w1: matrix, b1: vector, w2: matrix, b2: vector }
+
+// The same numbers on every computer, unlike Math.random().
+mortal seed = 7;
+ritual random(): number { seed = (seed * 16807) % 2147483647; give seed / 2147483647 * 2 - 1; }
+
+ritual randomMatrix(rows, columns, size): matrix {
+  immortal m = float[rows, columns];
+  chant (mortal i = 0; i < rows; i++) chant (mortal j = 0; j < columns; j++) m[i, j] = random() * size;
+  give m;
+}
+
+// The sum of every column.
+ritual total(m: matrix): vector { give (float[m.rows] + 1) @ m; }
+
+immortal count = 400;
+immortal points = randomMatrix(count, 2, 1);
+immortal inside = float[count, 1];
+chant (mortal i = 0; i < count; i++) inside[i, 0] = points[i, 0] ** 2 + points[i, 1] ** 2 < 0.5 ? 1 : 0;
+
+immortal net = evoke Net { w1: randomMatrix(2, 16, 1), b1: float[16], w2: randomMatrix(16, 1, 1), b2: float[1] };
+
+ritual guess(x: matrix): matrix { give sigmoid(tanh(x @ net.w1 + net.b1) @ net.w2 + net.b2); }
+
+ritual train(steps, rate) {
+  chant (mortal step = 0; step <= steps; step++) {
+    immortal hidden = tanh(points @ net.w1 + net.b1);
+    immortal out = sigmoid(hidden @ net.w2 + net.b2);
+    immortal wrong = out - inside;
+    ask (step % 500 === 0) tell(`step ${step}: error ${Math.round(mean(abs(wrong)) * 1000) / 1000}`);
+
+    // How every number of the network has to change for a better guess.
+    immortal back = (wrong @ transpose(net.w2)) * (1 - hidden * hidden);
+    net.w2 -= transpose(hidden) @ wrong * (rate / count);
+    net.b2 -= total(wrong) * (rate / count);
+    net.w1 -= transpose(points) @ back * (rate / count);
+    net.b1 -= total(back) * (rate / count);
+  }
+}
+
+train(3000, 3);
+tell("middle:", guess([[0, 0]])[0, 0] > 0.5 ? "inside" : "outside");
+tell("corner:", guess([[0.9, 0.9]])[0, 0] > 0.5 ? "inside" : "outside");

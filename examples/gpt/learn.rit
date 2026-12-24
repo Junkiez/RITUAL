@@ -1,0 +1,54 @@
+// Teaches a small GPT a short tale, and then lets it continue it, piece by piece.
+//   ritual run examples/gpt/learn.rit -cores 4
+
+summon { Net, create, scores } from "./gpt.rit";
+summon { pieces, tokenize } from "./tokens.rit";
+
+immortal tale = "the old witch lit a candle and the shadows began to dance around the room. the raven watched from the window. "
+  + "she whispered a word and the flame turned blue. the shadows bowed and the raven spoke of a door beneath the hill. "
+  + "the witch took the candle and walked to the hill. the door was made of old silver and the moon never shone on it. "
+  + "she whispered the word again and the door opened. the raven flew into the dark and the witch followed the raven. "
+  + "beneath the hill there was a room and in the room there was a table. on the table there was a candle with a blue flame. "
+  + "the witch looked at the window and saw the raven. then she knew that the room beneath the hill was her own. ";
+
+immortal tokens = tokenize(tale, 60);
+tell(`${tale.length} letters are ${tokens.length} tokens of ${pieces.length} kinds, such as:`, pieces.sort(p => -p.length).slice(0, 5));
+
+// ---- Learning ----
+
+immortal time = 24;  // tokens that it sees at once
+immortal batch = 16; // texts for one step
+
+ritual loss(net: Net, seen: number[], next: number[]): number { give crossEntropy(scores(net, seen, batch), next); }
+
+immortal net = create(pieces.length);
+immortal first = zeros(net);
+immortal second = zeros(net);
+immortal steps = 150;
+
+chant (immortal step := range(1, steps + 1)) {
+  immortal starts = uniform(step, batch);
+  immortal places = range(batch * time).map(i => Math.floor(starts[Math.floor(i / time)] * (tokens.length - time)) + i % time);
+  mortal error = 0;
+  immortal g = gradient(error = loss(net, places.map(p => tokens[p]), places.map(p => tokens[p + 1])));
+  clip(g, 1);
+  adam(net, g, first, second, step, 0.004 * Math.min(1, step / 20) * (1 - 0.9 * step / steps));
+  ask (step === 1 || step % 50 === 0) tell(`step ${step}: error ${Math.round(error * 1000) / 1000}`);
+}
+
+// ---- Writing ----
+
+// Picks one of the three most likely tokens. A lower heat makes it more careful.
+ritual pick(row: vector, heat, chance): number {
+  immortal best = range(row.length).sort(i => -row[i]).slice(0, 3);
+  immortal share = softmax(float[3] + [row[best[0]], row[best[1]], row[best[2]]] / heat);
+  give best[chance < share[0] ? 0 : chance < share[0] + share[1] ? 1 : 2];
+}
+
+immortal written = tokens.slice(0, 4);
+immortal chances = uniform(7, 60);
+chant (immortal i := range(60)) {
+  immortal s = scores(net, written.slice(Math.max(0, written.length - time), written.length), 1);
+  written.push(pick(s.row(s.rows - 1), 0.5, chances[i]));
+}
+tell(written.reduce((text, t) => text + pieces[t], ""));

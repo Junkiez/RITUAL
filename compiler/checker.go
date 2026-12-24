@@ -1,0 +1,1144 @@
+package compiler
+
+import (
+	"slices"
+	"sort"
+	"strings"
+)
+
+// Math functions with a native wasm instruction.
+var mathNative = map[string]string{
+	"sqrt": "f64.sqrt", "floor": "f64.floor", "ceil": "f64.ceil", "trunc": "f64.trunc", "abs": "f64.abs",
+	"min": "f64.min", "max": "f64.max",
+}
+
+// Math functions imported from the host's Math object, with their arity.
+var mathHost = map[string]int{
+	"sin": 1, "cos": 1, "tan": 1, "asin": 1, "acos": 1, "atan": 1, "atan2": 2,
+	"exp": 1, "log": 1, "log2": 1, "log10": 1, "pow": 2, "random": 0, "round": 1,
+	"sign": 1, "hypot": 2, "cbrt": 1,
+}
+
+var mathConst = map[string]float64{
+	"PI": 3.141592653589793, "E": 2.718281828459045, "SQRT2": 1.4142135623730951,
+	"LN2": 0.6931471805599453, "LN10": 2.302585092994046,
+}
+
+type scope struct {
+	vars   map[string]*Var
+	parent *scope
+}
+
+type checker struct {
+	prog      *Program
+	funcs     map[string]*Func
+	sigils    map[string]*Func // by operator and types
+	runes     map[string]*Runes
+	essences  map[string]*Essence
+	globals   []*Var
+	mathUsed  map[string]bool
+	formats   map[string]bool // TOML, CSV, HEX and FLOAT, if used
+	tensors   bool            // whether there are vectors or matrices
+	matmul    bool            // whether matrices are multiplied
+	fields    map[Type][]Param
+	gradients []gradientCall
+	fn        *Func
+	scope     *scope
+	loops     int
+	catch     *catch // the closest salvage around, in the same function
+	burying   bool   // inside "bury"
+	buries    []*Bury
+	arms      []*Func
+	instances int // of rituals for any type
+}
+
+// check resolves names and types in place.
+func check(p *Program) *checker {
+	c := &checker{prog: p, fields: fieldsOf(p), funcs: map[string]*Func{}, sigils: map[string]*Func{}, runes: map[string]*Runes{}, essences: map[string]*Essence{}, mathUsed: map[string]bool{}, formats: map[string]bool{}}
+	for _, r := range p.Runes {
+		c.runes[r.Name] = r
+	}
+	for _, r := range p.Essences {
+		if c.essences[r.Name] != nil {
+			fail(r.Pos, "essence '%s' is already declared", r.Name)
+		}
+		c.notNamed(r.Name, r.Pos)
+		c.essences[r.Name] = r
+	}
+	for _, r := range p.Essences {
+		if c.contains(r, r, map[*Essence]bool{}) {
+			fail(r.Pos, "essence '%s' can never be made, because each one needs another one first; use an array: %s[]", r.Name, r.Name)
+		}
+	}
+	c.uniteSummoned(p)
+	for _, f := range p.Funcs {
+		if f.hidden {
+			continue
+		}
+		if f.op != "" {
+			c.declareSigil(f)
+			continue
+		}
+		key := p.key(f.Name, f.Pos)
+		if c.funcs[key] != nil {
+			fail(f.Pos, "ritual '%s' is already declared", f.Name)
+		}
+		c.notNamed(f.Name, f.Pos)
+		if f.Exported && (f.Name[0] == '$' || f.Name == "memory") {
+			fail(f.Pos, "the name '%s' is reserved and cannot be revealed", f.Name)
+		}
+		if p.templates[key] != nil {
+			fail(f.Pos, "ritual '%s' is already declared", f.Name)
+		}
+		c.funcs[key] = f
+	}
+	// Top-level code goes first, so that function bodies see every global.
+	c.fn = p.Main
+	c.push()
+	c.stmts(p.Main.Body)
+	for i := 0; i < len(p.Funcs); i++ { // rituals for any type come up on the way
+		if f := p.Funcs[i]; !f.Declared {
+			c.function(f)
+		}
+	}
+	for _, f := range p.Funcs {
+		if f.Exported || f.Declared {
+			for _, prm := range f.Params {
+				c.noTomes(prm.Type, prm.Pos, "go to JavaScript or come from there")
+			}
+			c.noTomes(f.Result, f.Pos, "go to JavaScript or come from there")
+		}
+		c.noTomes(f.Falters, f.Pos, "be the reason of a falter")
+	}
+	c.findWaiting(p)
+	c.findStopping(p)
+	c.checkGradients()
+	for _, cu := range p.Curses {
+		cu.sources = c.sources(cu.Cond)
+	}
+	return c
+}
+
+func (c *checker) function(f *Func) {
+	if f.charm != "" {
+		defer func() { // the same body may be fine on another ritual, so say which one it is
+			if r := recover(); r != nil {
+				if e, ok := r.(*Error); ok {
+					e.Msg += " (" + f.charm + ")"
+					if f.charmPos != nil {
+						e.Pos = *f.charmPos
+					}
+				}
+				panic(r)
+			}
+		}()
+	}
+	c.fn = f
+	c.push()
+	for _, prm := range f.Params {
+		name := prm.Name
+		if f.inner != nil {
+			name = "#" + name // an enchantment does not see the parameters of the ritual
+		}
+		f.vars = append(f.vars, c.declare(name, prm.Pos, prm.Type, false))
+	}
+	c.stmts(f.Body)
+	c.pop()
+	if f.Result != Void && !terminates(&Block{f.Body}) {
+		fail(f.Pos, "%s must give %s on every path", f.title(), f.Result)
+	}
+}
+
+// notNamed requires that no type has the given name.
+func (c *checker) notNamed(name string, pos Pos) {
+	name = c.prog.typeName(name, pos)
+	if c.runes[name] != nil {
+		fail(pos, "'%s' is already declared as runes", name)
+	}
+	if c.essences[name] != nil {
+		fail(pos, "'%s' is already declared as an essence", name)
+	}
+}
+
+// contains reports whether making an r requires a target, directly or not.
+func (c *checker) contains(r, target *Essence, seen map[*Essence]bool) bool {
+	for _, f := range r.Fields {
+		inner := c.essences[string(f.Type)]
+		if inner == nil || seen[inner] {
+			continue
+		}
+		seen[inner] = true
+		if inner == target || c.contains(inner, target, seen) {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *checker) mathImports() []string {
+	var names []string
+	for n := range c.mathUsed {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	return names
+}
+
+func (c *checker) push() { c.scope = &scope{map[string]*Var{}, c.scope} }
+func (c *checker) pop()  { c.scope = c.scope.parent }
+
+func (c *checker) lookup(name string, pos Pos) *Var {
+	for s := c.scope; s != nil; s = s.parent {
+		if s.parent == nil {
+			name = c.prog.key(name, pos)
+		}
+		if v := s.vars[name]; v != nil {
+			return v
+		}
+	}
+	return nil
+}
+
+func (c *checker) declare(name string, pos Pos, t Type, isConst bool) *Var {
+	key := name
+	if c.scope.parent == nil {
+		key = c.prog.key(name, pos)
+	}
+	if c.scope.vars[key] != nil {
+		fail(pos, "'%s' is already declared in this scope", name)
+	}
+	v := &Var{Name: name, Type: t, Const: isConst, fn: c.fn}
+	if c.scope.parent == nil {
+		if c.funcs[key] != nil || c.prog.templates[key] != nil {
+			fail(pos, "'%s' is already declared as a ritual", name)
+		}
+		c.notNamed(name, pos)
+		v.Global = true
+		v.Index = len(c.globals)
+		c.globals = append(c.globals, v)
+	} else {
+		v.Index = len(c.fn.locals)
+		c.fn.locals = append(c.fn.locals, t)
+	}
+	c.scope.vars[key] = v
+	return v
+}
+
+// ---- Statements ----
+
+func (c *checker) stmts(list []Stmt) {
+	for _, s := range list {
+		b, ok := s.(*Bury)
+		if !ok {
+			c.stmt(s)
+			continue
+		}
+		loops, caught, burying := c.loops, c.catch, c.burying
+		c.loops, c.catch, c.burying = 0, nil, true
+		c.push()
+		c.stmt(b.Body)
+		c.pop()
+		c.loops, c.catch, c.burying = loops, caught, burying
+		c.buries = append(c.buries, b)
+	}
+}
+
+func (c *checker) loopBody(s Stmt) (outer int) {
+	outer = len(c.fn.locals)
+	c.loops++
+	c.push()
+	c.stmt(s)
+	c.pop()
+	c.loops--
+	return outer
+}
+
+func (c *checker) stmt(s Stmt) {
+	switch s := s.(type) {
+	case *VarDecl:
+		for _, d := range s.Decls {
+			t := d.Type
+			switch {
+			case d.Init != nil:
+				it := c.expr(d.Init, t)
+				if t == "" {
+					t = it
+				}
+				c.want(d.Init, t)
+			case s.Const:
+				fail(d.Pos, "immortal '%s' needs a value", d.Name)
+			case t == "" || t.isArray() || t.isGrid() || t.isNamed():
+				fail(d.Pos, "mortal '%s' needs a value (only number, thuth and words have a default)", d.Name)
+			}
+			d.Var = c.declare(d.Name, d.Pos, t, s.Const)
+		}
+	case *ExprStmt:
+		c.any(s.X, "")
+		if call, ok := s.X.(*Call); ok {
+			if m, ok := call.Callee.(*Member); ok && m.Name == "sort" && call.Flow != nil {
+				fail(call.Pos, "sort() gives a new list and leaves the old one as it is; write: list = list.sort()")
+			}
+		}
+	case *Block:
+		c.push()
+		c.stmts(s.Body)
+		c.pop()
+	case *If:
+		c.cond(s.Cond)
+		c.push()
+		c.stmt(s.Then)
+		c.pop()
+		if s.Else != nil {
+			c.push()
+			c.stmt(s.Else)
+			c.pop()
+		}
+	case *While:
+		c.cond(s.Cond)
+		s.outer = c.loopBody(s.Body)
+	case *DoWhile:
+		s.outer = c.loopBody(s.Body)
+		c.cond(s.Cond)
+	case *For:
+		c.push()
+		if s.Init != nil {
+			c.stmt(s.Init)
+		}
+		if s.Cond != nil {
+			c.cond(s.Cond)
+		}
+		if s.Post != nil {
+			c.any(s.Post, "")
+		}
+		s.outer = c.loopBody(s.Body)
+		c.pop()
+	case *ForOf:
+		if c.isFlow(s.X) {
+			c.chantFlow(s)
+			return
+		}
+		t := c.expr(s.X, s.Decl.Type+"[]")
+		if t.isTome() {
+			c.chantTome(s)
+			return
+		}
+		if !t.isArray() {
+			if t.isGrid() {
+				fail(s.X.position(), "chant over the rows: chant (immortal i := range(m.rows)) { immortal row = m.row(i); }")
+			}
+			fail(s.X.position(), "can only chant over an array, got %s", t)
+		}
+		if s.Decl.Type != "" && s.Decl.Type != t.elem() && s.Decl.Type != t.elem().num() {
+			fail(s.Decl.Pos, "the array holds %s, not %s", t.elem(), s.Decl.Type)
+		}
+		c.push()
+		if s.Index != nil {
+			if s.Index.Type != "" && s.Index.Type != Number {
+				fail(s.Index.Pos, "the index is a number, not %s", s.Index.Type)
+			}
+			if s.Index.Name == "_" {
+				s.Index = nil
+			} else {
+				s.Index.Var = c.declare(s.Index.Name, s.Index.Pos, Number, s.Cons)
+			}
+		}
+		s.Decl.Var = c.declare(s.Decl.Name, s.Decl.Pos, t.elem(), s.Cons)
+		s.outer = c.loopBody(s.Body)
+		c.pop()
+	case *Falter:
+		c.falter(s)
+	case *Bury:
+		fail(s.Pos, "bury belongs in a block: { bury ...; }")
+	case *Return:
+		if c.burying {
+			fail(s.Pos, "bury cannot give")
+		}
+		if c.fn.outer != nil {
+			c.giveFromArm(s)
+			return
+		}
+		if s.X == nil {
+			if c.fn.Result != Void {
+				fail(s.Pos, "%s must give %s", c.fn.title(), c.fn.Result)
+			}
+			return
+		}
+		t := c.any(s.X, c.fn.Result)
+		if t == Void && (c.fn.Result != Void || c.fn.inner == nil) { // enchantments fit any ritual
+			fail(s.X.position(), "this ritual gives nothing back")
+		}
+		switch c.fn.kind {
+		case "ward":
+			fail(s.X.position(), "a ward gives nothing back; use doom to stop the ritual")
+		case "curse":
+			fail(s.X.position(), "a curse gives nothing back")
+		}
+		if !c.accept(s.X, c.fn.Result) {
+			hint := ""
+			if !c.fn.explicitResult {
+				hint = "; annotate the result: ritual " + c.fn.Name + "(...): " + string(t)
+			}
+			fail(s.X.position(), "%s should give %s, got %s%s", c.fn.title(), c.fn.Result, t, hint)
+		}
+	case *Curse:
+		c.cond(s.Cond)
+		s.locals = slices.Clone(c.fn.locals)
+	case *Doom:
+		c.expr(s.X, "")
+	case *Branch:
+		if c.loops == 0 && c.fn.kind == "curse" && !s.Continue && !c.burying {
+			s.Lift = true
+		} else if c.loops == 0 {
+			fail(s.Pos, "banish or continue outside of a chant")
+		}
+	}
+}
+
+// terminates reports whether control can never run off the end of s.
+func terminates(s Stmt) bool {
+	switch s := s.(type) {
+	case *Return, *Doom, *Falter:
+		return true
+	case *Block:
+		for _, x := range s.Body {
+			if terminates(x) {
+				return true
+			}
+		}
+	case *If:
+		return s.Else != nil && terminates(s.Then) && terminates(s.Else)
+	case *While:
+		b, ok := s.Cond.(*BoolLit)
+		return ok && b.Val && !hasBreak(s.Body)
+	case *DoWhile:
+		b, ok := s.Cond.(*BoolLit)
+		return ok && b.Val && !hasBreak(s.Body)
+	case *For:
+		return s.Cond == nil && !hasBreak(s.Body)
+	}
+	return false
+}
+
+// ---- Expressions ----
+
+// want requires an already checked expression to have type t.
+func (c *checker) want(e Expr, t Type) {
+	if !c.accept(e, t) {
+		fail(e.position(), "expected %s, got %s", t, e.typ())
+	}
+}
+
+func (c *checker) need(e Expr, t Type) {
+	c.expr(e, t)
+	c.want(e, t)
+}
+
+// cond checks an expression that is only used for its truthiness.
+func (c *checker) cond(e Expr) {
+	if l, ok := e.(*Logical); ok {
+		c.cond(l.L)
+		c.cond(l.R)
+		l.Cond = true
+		l.T = Boolean
+		return
+	}
+	c.truthy(e, c.expr(e, ""))
+}
+
+// truthy rejects runes as conditions, since the first one would count as "no",
+// and essences, which always exist.
+func (c *checker) truthy(e Expr, t Type) {
+	if c.essences[string(t)] != nil {
+		fail(e.position(), "%s is neither yes nor no; ask about one of its fields", t)
+	}
+	if t.isNamed() {
+		fail(e.position(), "%s is neither yes nor no; compare it with ===", t)
+	}
+}
+
+// expr checks an expression that must produce a value. The hint is the type
+// the context would like ("" if unknown); it only matters for empty arrays.
+func (c *checker) expr(e Expr, hint Type) Type {
+	t := c.any(e, hint)
+	if t == Void {
+		fail(e.position(), "this ritual gives nothing back")
+	}
+	return t
+}
+
+func (c *checker) any(e Expr, hint Type) Type {
+	if e.isDone() {
+		return e.typ()
+	}
+	t := c.infer(e, hint)
+	e.setType(t)
+	c.tensors = c.tensors || t.isTensor()
+	if e.from() == Float {
+		c.formats["FLOAT"] = true
+	}
+	if e.from() == Half {
+		c.formats["HALF"] = true
+	}
+	return t
+}
+
+func (c *checker) infer(e Expr, hint Type) Type {
+	switch e := e.(type) {
+	case *NumLit:
+		return Number
+	case *StrLit:
+		return String
+	case *BoolLit:
+		return Boolean
+	case *TemplateLit:
+		for _, x := range e.Parts {
+			c.expr(x, "")
+		}
+		return String
+	case *ArrayLit:
+		if hint.isGrid() {
+			return c.gridLit(e, hint)
+		}
+		var et Type
+		if hint.isArray() {
+			et = hint.elem()
+		}
+		for _, x := range e.Elems {
+			t := c.expr(x, et)
+			if et == "" {
+				et = t
+			}
+			c.want(x, et)
+		}
+		if et == "" {
+			et = Number
+		}
+		return et + "[]"
+	case *Ident:
+		if e.Var = c.lookup(e.Name, e.Pos); e.Var != nil {
+			e.Var = e.Var.in(c.fn)
+			return e.readFrom(e.Var.Type)
+		}
+		if e.Name == "NaN" || e.Name == "Infinity" {
+			return Number
+		}
+		if c.has(e.Name, e.Pos) {
+			fail(e.Pos, "rituals are not values; '%s' can only be called", e.Name)
+		}
+		if r := c.runes[c.prog.typeName(e.Name, e.Pos)]; r != nil {
+			fail(e.Pos, "pick one of the runes, such as %s.%s", r.Name, r.Names[0])
+		}
+		if c.essences[c.prog.typeName(e.Name, e.Pos)] != nil {
+			fail(e.Pos, "'%s' is a kind of essence; make one with: evoke %s { ... }", e.Name, e.Name)
+		}
+		fail(e.Pos, "'%s' is not defined", e.Name)
+	case *EssenceLit:
+		return c.essenceLit(e)
+	case *Lambda:
+		fail(e.Pos, "a function can only be given to map, filter, reduce, some, every, findIndex, sort, transmute or condense; otherwise, write a ritual")
+	case *Pass:
+		f := c.fn
+		for f.outer != nil {
+			f = f.outer
+		}
+		for _, i := range e.Args {
+			e.Vars = append(e.Vars, f.vars[i].in(c.fn))
+		}
+		if e.Fn.Falters != "" {
+			c.mayFalter(e.Pos, e.Fn.Falters, "this")
+		}
+		return e.readFrom(e.Fn.Result)
+	case *Salvage:
+		return c.salvage(e, hint)
+	case *Coven:
+		return c.coven(e)
+	case *CharmArg:
+		return c.charmArg(e, hint)
+	case *Unary:
+		if e.Op == "!" {
+			c.cond(e.X)
+			return Boolean
+		}
+		t := c.expr(e.X, "")
+		if c.overloads(e.Op, t) && unarySigil(e.Op) {
+			e.Call = c.invoke(e.Op, e.Pos, e.X)
+			return e.readFrom(e.Call.Fn.Result)
+		}
+		if isFree(e.Op) {
+			fail(e.Pos, "'%s' only means something for essences that have a sigil for it, not for %s", e.Op, t)
+		}
+		if e.Op == "-" && t.isFloats() {
+			return t
+		}
+		c.want(e.X, Number)
+		return Number
+	case *Binary:
+		var l, r Type
+		if literal(e.L) != "" && isGridOp(e.Op) {
+			r = c.expr(e.R, literal(e.R))
+			l = c.expr(e.L, c.listHint(e.Op, e.L, r, true))
+		} else {
+			l = c.expr(e.L, "")
+			r = c.expr(e.R, c.listHint(e.Op, e.R, l, false))
+		}
+		if c.overloads(e.Op, l, r) {
+			e.Call = c.invoke(e.Op, e.Pos, e.L, e.R)
+			return e.readFrom(e.Call.Fn.Result)
+		}
+		if isGridOp(e.Op) && l != String && r != String {
+			l, r = c.widen(&e.L), c.widen(&e.R)
+		}
+		return c.binary(e.Op, l, r, e.Pos)
+	case *Logical:
+		l := c.expr(e.L, hint)
+		c.truthy(e.L, l)
+		if r := c.expr(e.R, l); l != r {
+			fail(e.Pos, "both sides of '%s' must have the same type here, got %s and %s", e.Op, l, r)
+		}
+		return l
+	case *Ternary:
+		c.cond(e.Cond)
+		t := c.expr(e.Then, hint)
+		if u := c.expr(e.Else, t); t != u {
+			fail(e.Pos, "both branches of '?:' must have the same type, got %s and %s", t, u)
+		}
+		return t
+	case *Assign:
+		if x := c.tomeTarget(e.Target); x != nil {
+			if e.Op == "" {
+				_, value := x.X.typ().entry()
+				c.tomeKey(x.X, x.I, x.More)
+				c.need(e.Value, value)
+				call := c.ask("$put", e.Pos, x.X, x.I, e.Value)
+				e.Swap, e.From = &Flow{Out: call}, call.From
+				return call.T
+			}
+			before, place := c.tomeChange(x)
+			inner := &Assign{exprBase: exprBase{Pos: e.Pos}, Op: e.Op, Target: place, Value: e.Value}
+			t := c.expr(inner, hint)
+			e.Swap, e.From = &Flow{before, inner}, inner.From
+			return t
+		}
+		known := false // whether the value was checked
+		if e.Op != "" {
+			if t := c.expr(e.Target, ""); t.isTensor() { // changes the numbers in it, not the variable
+				hint := Type("")
+				if t.isFloats() {
+					hint = literal(e.Value)
+				}
+				if known = c.overloads(e.Op, c.expr(e.Value, hint)); !known {
+					if v := c.binary(e.Op, t, c.widen(&e.Value), e.Pos); v != t {
+						fail(e.Value.position(), "cannot assign %s to %s", v, t)
+					}
+					return t
+				}
+			}
+		}
+		t := c.target(e.Target)
+		if !known {
+			hint := t
+			if e.Op != "" && c.essences[string(t)] != nil {
+				hint = c.listHint(e.Op, e.Value, t, false)
+			}
+			c.expr(e.Value, hint)
+		}
+		v := e.Value.typ()
+		if c.overloads(e.Op, t, v) {
+			e.Call = c.invoke(e.Op, e.Pos, &Held{exprBase: exprBase{Pos: e.Target.position(), T: t}}, e.Value)
+			v = e.Call.T
+		} else if e.Op != "" {
+			v = c.binary(e.Op, t, v, e.Pos)
+		}
+		if v != t {
+			fail(e.Value.position(), "cannot assign %s to %s", v, t)
+		}
+		e.Target.setAs(e.Target.from())
+		if e.Target.from() != "" {
+			return e.readFrom(e.Target.from())
+		}
+		return t
+	case *Update:
+		if x := c.tomeTarget(e.Target); x != nil {
+			before, place := c.tomeChange(x)
+			inner := &Update{exprBase: exprBase{Pos: e.Pos}, Op: e.Op, Prefix: e.Prefix, Target: place}
+			c.expr(inner, "")
+			e.Swap = &Flow{before, inner}
+			return Number
+		}
+		if t := c.target(e.Target); t != Number {
+			fail(e.Pos, "expected number, got %s", t)
+		}
+		e.Target.setAs(e.Target.from())
+		return Number
+	case *Index:
+		return c.gridIndex(e)
+	case *Member:
+		if r := c.runesNamed(e.X); r != nil {
+			if e.Rune = slices.Index(r.Names, e.Name); e.Rune < 0 {
+				fail(e.Pos, "'%s' has no rune named '%s'", r.Name, e.Name)
+			}
+			return Type(r.Name)
+		}
+		if c.isNamespace(e.X, "Math") {
+			if _, ok := mathConst[e.Name]; ok {
+				return Number
+			}
+			fail(e.Pos, "Math.%s is not a supported constant", e.Name)
+		}
+		if e.Name == "length" && c.isFlow(e.X) {
+			return c.counted(e)
+		}
+		t := c.expr(e.X, "")
+		if t.isTome() && e.Pos.File != c.prog.ready {
+			if e.Name != "length" {
+				fail(e.Pos, "a tome has no property '%s', only length; for an entry, write: tome[\"%s\"]", e.Name, e.Name)
+			}
+			keys := c.fields[t][0]
+			e.X = done(&Member{exprBase: exprBase{Pos: e.Pos, T: keys.Type}, X: e.X, Name: keys.Name, Rune: -1, Field: 0})
+			return Number
+		}
+		if r := c.essences[string(t)]; r != nil {
+			if e.Field = r.field(e.Name); e.Field < 0 {
+				fail(e.Pos, "essence '%s' has no field '%s'", t, e.Name)
+			}
+			return e.readFrom(r.Fields[e.Field].Type)
+		}
+		if t.isGrid() {
+			switch {
+			case e.Name == "shape":
+				return "number[]"
+			case e.Name == "length", t.rank() == 2 && (e.Name == "rows" || e.Name == "columns"):
+				return Number
+			}
+		}
+		if e.Name == "length" && (t == String || t.isArray()) {
+			return Number
+		}
+		fail(e.Pos, "%s has no property '%s'", t, e.Name)
+	case *Call:
+		return c.call(e, hint)
+	}
+	panic("unreachable")
+}
+
+// charmArg allows only values that stay the same, because the wrapper reads
+// them on every call.
+func (c *checker) charmArg(e *CharmArg, hint Type) Type {
+	inner := c.scope
+	for c.scope.parent != nil {
+		c.scope = c.scope.parent
+	}
+	t := c.expr(e.X, hint)
+	c.scope = inner
+	fixed := false
+	switch x := e.X.(type) {
+	case *NumLit, *StrLit, *BoolLit:
+		fixed = true
+	case *Ident:
+		fixed = x.Var == nil || x.Var.Const
+	case *Member:
+		fixed = x.Rune >= 0
+	}
+	if !fixed {
+		fail(e.Pos, "an enchantment only takes fixed values: a number, words, yes, no, a rune or an immortal")
+	}
+	return t
+}
+
+// runesNamed returns the runes that an expression names, if so.
+func (c *checker) runesNamed(e Expr) *Runes {
+	if id, ok := e.(*Ident); ok && c.lookup(id.Name, id.Pos) == nil {
+		return c.runes[c.prog.typeName(id.Name, id.Pos)]
+	}
+	return nil
+}
+
+func (c *checker) essenceLit(e *EssenceLit) Type {
+	r := c.essences[c.prog.typeName(e.Name, e.Pos)]
+	if r == nil {
+		fail(e.Pos, "no essence is named '%s'", e.Name)
+	}
+	given := make([]bool, len(r.Fields))
+	for _, f := range e.Fields {
+		if f.Index = r.field(f.Name); f.Index < 0 {
+			fail(f.Pos, "essence '%s' has no field '%s'", r.Name, f.Name)
+		}
+		if given[f.Index] {
+			fail(f.Pos, "'%s' is given twice", f.Name)
+		}
+		given[f.Index] = true
+		c.need(f.Value, r.Fields[f.Index].Type)
+	}
+	if r.Name == artifact && !given[1] { // the type may be unknown
+		none := &StrLit{exprBase: exprBase{Pos: e.Pos, T: String}}
+		e.Fields = append(e.Fields, &FieldInit{Name: "type", Pos: e.Pos, Value: none, Index: 1})
+		given[1] = true
+	}
+	if i := slices.Index(given, false); i >= 0 {
+		fail(e.Pos, "this %s is missing '%s'", r.Name, r.Fields[i].Name)
+	}
+	return Type(r.Name)
+}
+
+func (c *checker) target(e Expr) Type {
+	t := c.expr(e, "")
+	switch e := e.(type) {
+	case *Ident:
+		if e.Var != nil && e.Var.captured && !e.Var.Const {
+			fail(e.Pos, "an arm works with its own copy of '%s' and cannot change it; use a top-level mortal, or give the new value", e.Name)
+		}
+		if e.Var == nil || e.Var.Const {
+			fail(e.Pos, "cannot change '%s': it is immortal", e.Name)
+		}
+	case *Index:
+		if e.X.typ() == String {
+			fail(e.Pos, "words cannot be changed in place")
+		}
+		if e.Make != "" {
+			fail(e.Pos, "this makes a new %s, so it cannot be changed", e.Make)
+		}
+	case *Member:
+		if e.Field < 0 {
+			fail(e.Pos, "'%s' cannot be changed", e.Name)
+		}
+	}
+	return t
+}
+
+func (c *checker) binary(op string, l, r Type, pos Pos) Type {
+	if isFree(op) {
+		fail(pos, "'%s' only means something for essences that have a sigil for it, not for %s and %s", op, l, r)
+	}
+	switch op {
+	case "+":
+		if l == String || r == String {
+			return String
+		}
+	case "===", "!==":
+		if l == r {
+			return Boolean
+		}
+		fail(pos, "cannot compare %s with %s", l, r)
+	case "<", ">", "<=", ">=":
+		if l.isNumbers() || r.isNumbers() {
+			return c.gridBinary(op, l, r, pos)
+		}
+		if l == r && (l == Number || l == String) {
+			return Boolean
+		}
+		fail(pos, "cannot compare %s with %s", l, r)
+	}
+	if op == "@" || l.isNumbers() || r.isNumbers() {
+		return c.gridBinary(op, l, r, pos)
+	}
+	if l != Number || r != Number {
+		fail(pos, "operator '%s' cannot be applied to %s and %s", op, l, r)
+	}
+	if op == "**" {
+		c.mathUsed["pow"] = true
+	}
+	return Number
+}
+
+// warnRelic notes that a ritual marked with @relic is used, unless by another one.
+func (c *checker) warnRelic(f *Func, pos Pos) {
+	user := c.fn
+	for user.outer != nil {
+		user = user.outer
+	}
+	if f.relic == nil || user.relic != nil {
+		return
+	}
+	text := "'" + f.Name + "' is a relic"
+	if *f.relic != "" {
+		text += ": " + *f.relic
+	}
+	w := &Error{Pos: pos, Msg: text}
+	if pos.File < len(c.prog.files) {
+		w.File = c.prog.files[pos.File].path
+	}
+	if !slices.Contains(c.prog.warnings, w.Error()) { // enchantments are checked for every use
+		c.prog.warnings = append(c.prog.warnings, w.Error())
+	}
+}
+
+// isNamespace recognizes objects such as Math, JSON and console, unless shadowed.
+func (c *checker) isNamespace(e Expr, name string) bool {
+	id, ok := e.(*Ident)
+	return ok && id.Name == name && c.lookup(name, id.Pos) == nil
+}
+
+func (c *checker) args(e *Call, types ...Type) {
+	c.argRange(e, len(types), types...)
+}
+
+func (c *checker) argRange(e *Call, min int, types ...Type) {
+	if len(e.Args) < min || len(e.Args) > len(types) {
+		fail(e.Pos, "wrong number of arguments: expected %d, got %d", len(types), len(e.Args))
+	}
+	for i, a := range e.Args {
+		c.need(a, types[i])
+	}
+}
+
+// format checks JSON.parse, CSV.stringify and so on.
+func (c *checker) format(e *Call, format, name string, hint Type) Type {
+	e.Builtin = format + "." + name
+	defer func() {
+		t := hint
+		if name == "stringify" && len(e.Args) > 0 {
+			t = e.Args[0].typ()
+		}
+		c.noTomes(t, e.Pos, "become "+format)
+	}()
+	text, called := String, e.Builtin
+	if format == "SAFETENSORS" {
+		text, called = "byte[]", map[string]string{"parse": "Safetensors.unpack", "stringify": "Safetensors.pack"}[name]
+	}
+	if name != "parse" && name != "stringify" {
+		fail(e.Pos, "%s is not supported", e.Builtin)
+	}
+	if format != "JSON" {
+		c.formats[format] = true
+	}
+	switch {
+	case format == "CSV" && len(e.Args) == 2:
+		by, ok := e.Args[1].(*StrLit)
+		if !ok || len(by.Val) != 1 || !strings.ContainsRune(",;|:\t", rune(by.Val[0])) {
+			fail(e.Args[1].position(), "the separator must be one of \",\", \";\", \"|\", \":\" and \"\\t\"")
+		}
+		c.need(by, String)
+	case len(e.Args) != 1:
+		fail(e.Pos, "%s() takes exactly one argument", called)
+	}
+	if name == "stringify" {
+		c.formatType(e.Args[0].position(), format, c.expr(e.Args[0], ""))
+		return text
+	}
+	if hint == "" || hint == Void {
+		fail(e.Pos, "say what this should become: immortal x: SomeType = %s(...)", called)
+	}
+	c.formatType(e.Pos, format, hint)
+	c.need(e.Args[0], text)
+	c.mayFalter(e.Pos, String, called+"()")
+	return hint
+}
+
+// formatType rejects types that a format cannot express.
+func (c *checker) formatType(pos Pos, format string, t Type) {
+	plain := func(t Type) bool {
+		return t.num() == Number || t == String || t == Boolean || c.runes[string(t)] != nil
+	}
+	switch format {
+	case "SAFETENSORS":
+		if inner := strings.TrimSuffix(string(t), "[]"); c.essences[inner] == nil {
+			fail(pos, "safetensors hold an essence with names for the matrices, not %s", t)
+		}
+		c.tensors, c.formats["FLOAT"] = true, true // for byte[] and for numbers in general
+	case "TOML":
+		if c.essences[string(t)] == nil {
+			fail(pos, "TOML always holds an essence, not %s", t)
+		}
+	case "CSV":
+		if t.isGrid() && t.rank() == 2 {
+			return
+		}
+		row := t.elem()
+		r := c.essences[string(row)]
+		if !t.isArray() || r == nil && !(row.isArray() && plain(row.elem())) {
+			fail(pos, "CSV holds an array of essences, or rows such as words[][], not %s", t)
+		}
+		if r != nil {
+			for _, f := range r.Fields {
+				if !plain(f.Type) {
+					fail(pos, "'%s' does not fit in a cell of CSV: it is %s", f.Name, f.Type)
+				}
+			}
+		}
+	}
+}
+
+// call checks a call. The hint is the type that is wanted, or ""; only
+// JSON.parse and the like depend on it.
+func (c *checker) call(e *Call, hint Type) Type {
+	c.unpipe(e)
+	if id, ok := e.Callee.(*Ident); ok && id.Name == " tome" {
+		return c.tomeLit(e, hint)
+	}
+	switch callee := e.Callee.(type) {
+	case *Lambda:
+		return c.pipeInto(e, callee, hint)
+	case *Ident:
+		if v := c.lookup(callee.Name, callee.Pos); v != nil {
+			fail(e.Pos, "'%s' is not a ritual", callee.Name)
+		}
+		if f := c.funcs[c.prog.key(callee.Name, callee.Pos)]; f != nil {
+			e.Fn = f
+			c.warnRelic(f, callee.Pos)
+			var types []Type
+			for _, p := range f.Params {
+				types = append(types, p.Type)
+			}
+			c.args(e, types...)
+			if f.Falters != "" {
+				c.mayFalter(e.Pos, f.Falters, "'"+f.Name+"'")
+			}
+			return e.readFrom(f.Result)
+		}
+		if list := c.templates(callee.Name, callee.Pos); list != nil {
+			return c.templated(e, list, 0)
+		}
+		if t, ok := c.flow(e, hint); ok {
+			return t
+		}
+		if callee.Name == "transmute" || callee.Name == "condense" {
+			return c.formula(e, callee.Name)
+		}
+		if callee.Pos.File == c.prog.ready && c.prog.ready > 0 {
+			switch callee.Name {
+			case "$flip", "$stack", "$like", "$keep":
+				return c.shaped(e, callee.Name)
+			}
+		}
+		if callee.Name == "slumber" {
+			e.Builtin = "slumber"
+			c.args(e, Number)
+			return Void
+		}
+		if callee.Name == "String" {
+			if len(e.Args) != 1 {
+				fail(e.Pos, "String() takes exactly one argument")
+			}
+			e.Builtin = "String"
+			c.expr(e.Args[0], "")
+			return String
+		}
+		if callee.Name == "tell" {
+			e.Builtin = "tell"
+			for i, a := range e.Args {
+				if t := c.expr(a, ""); t != artifact && c.essences[string(t)] != nil && !holdsTome(t, c.fields, map[Type]bool{}) {
+					c.formats["TOML"] = true
+					e.Args[i] = &Call{exprBase: exprBase{Pos: a.position(), T: String}, Args: []Expr{a}, Builtin: "$toml"}
+				}
+			}
+			return Void
+		}
+		if callee.Name == "Number" {
+			e.Builtin = "Number"
+			c.args(e, String)
+			return Number
+		}
+		if callee.Name == "isNaN" {
+			e.Builtin = "isNaN"
+			c.args(e, Number)
+			return Boolean
+		}
+		if t := c.learningCall(e, callee.Name); t != "" {
+			c.tensors = true // for memory in loops
+			return t
+		}
+		if t := c.gridCall(e, callee.Name); t != "" {
+			return t
+		}
+		if list := c.readyMade(callee.Name); list != nil && (callee.Name[0] != '$' || callee.Pos.File == c.prog.ready) {
+			return c.templated(e, list, 0)
+		}
+		fail(e.Pos, "no ritual is named '%s'", callee.Name)
+	case *Member:
+		name := callee.Name
+		if c.isNamespace(callee.X, "console") {
+			if name != "log" {
+				fail(e.Pos, "console.%s is not supported", name)
+			}
+			e.Builtin = "console.log"
+			for _, a := range e.Args {
+				c.expr(a, "")
+			}
+			return Void
+		}
+		if c.isNamespace(callee.X, "Safetensors") {
+			switch name {
+			case "pack":
+				return c.format(e, "SAFETENSORS", "stringify", hint)
+			case "unpack":
+				return c.format(e, "SAFETENSORS", "parse", hint)
+			}
+			fail(e.Pos, "Safetensors has pack(essence) and unpack(bytes), but no %s", name)
+		}
+		for _, format := range []string{"JSON", "TOML", "CSV"} {
+			if c.isNamespace(callee.X, format) {
+				return c.format(e, format, name, hint)
+			}
+		}
+		if c.isNamespace(callee.X, "Math") {
+			e.Builtin = "Math." + name
+			if name == "min" || name == "max" {
+				if len(e.Args) == 0 {
+					fail(e.Pos, "Math.%s needs at least one argument", name)
+				}
+				for _, a := range e.Args {
+					c.need(a, Number)
+				}
+				return Number
+			}
+			arity, host := mathHost[name]
+			if !host {
+				if mathNative[name] == "" {
+					fail(e.Pos, "Math.%s is not supported", name)
+				}
+				arity = 1
+			} else {
+				c.mathUsed[name] = true
+			}
+			types := make([]Type, arity)
+			for i := range types {
+				types[i] = Number
+			}
+			c.args(e, types...)
+			return Number
+		}
+		if t, ok := c.flow(e, hint); ok {
+			return t
+		}
+		t := c.expr(callee.X, "")
+		switch {
+		case t.isTome():
+			return c.tomeCall(e, callee)
+		case t.isArray() && name == "slice" && !t.isNumbers():
+			if len(e.Args) != 2 {
+				fail(e.Pos, "slice() is used like this: list.slice(from, to)")
+			}
+			c.need(e.Args[0], Number)
+			c.need(e.Args[1], Number)
+			e.Flow = &Flow{Out: c.ask("$slice", e.Pos, callee.X, e.Args[0], e.Args[1])}
+			return t
+		case t.isArray() && name == "sort":
+			return c.sorted(e, callee.X)
+		case t == String && name == "charCodeAt":
+			e.Builtin = "string.charCodeAt"
+			c.args(e, Number)
+			return Number
+		case t == String && name == "substring":
+			e.Builtin = "string.substring"
+			c.argRange(e, 1, Number, Number)
+			return String
+		case t == String && name == "split":
+			e.Builtin = "string.split"
+			c.args(e, String)
+			return String + "[]"
+		case t.isArray() && name == "push":
+			e.Builtin = "array.push"
+			c.args(e, t.elem())
+			return Number
+		case t.isArray() && name == "pop":
+			e.Builtin = "array.pop"
+			c.args(e)
+			return t.elem().num()
+		case t.isNumbers():
+			return c.gridMethod(e, t, name)
+		}
+		fail(e.Pos, "%s has no method '%s'", t, name)
+	}
+	fail(e.Pos, "this is not a ritual")
+	return ""
+}

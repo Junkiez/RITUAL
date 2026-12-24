@@ -1,0 +1,101 @@
+// Learns to read handwritten digits: the MNIST dataset, 28×28 dots each.
+//   ritual run examples/mnist/mnist.rit -files examples/mnist/data -cores 4
+// or, which takes about half the time:
+//   ritual build examples/mnist/mnist.rit
+//   node examples/mnist/mnist.js
+// It saves the weights as data/mnist.safetensors. check.rit measures them.
+
+summon { Net, side, dots, create, scores } from "./net.rit";
+summon { Data, Batch, open, mistakes, percent } from "./data.rit";
+summon ritual write(path: words, bytes: byte[]) falters words from "./files.js";
+
+immortal epochs = 30;
+immortal aside = 0;     // training pictures to keep aside, to compare settings: 5000
+immortal rate = 0.002;
+immortal strength = 1;  // how much the pictures are varied
+immortal size = 128;    // pictures for one step
+
+ritual loss(net: Net, b: Batch): number { give crossEntropy(scores(net, b.x), b.labels); }
+
+// How a picture is moved, turned and stretched, so that the net never sees the same one twice.
+essence Change { start, right, down, a, b, c, e }
+
+ritual change(place, chance: vector): Change {
+  immortal angle = chance[0] * 0.25 * strength;
+  immortal wide = 1 + chance[1] * 0.15 * strength;
+  immortal high = 1 + chance[2] * 0.15 * strength;
+  immortal slant = chance[3] * 0.2 * strength;
+  immortal middle = (side - 1) / 2;
+  give evoke Change {
+    start: 16 + place * dots,
+    right: middle + chance[4] * 2 * strength,
+    down: middle + chance[5] * 2 * strength,
+    a: Math.cos(angle) * wide,
+    b: Math.sin(angle) * high + slant,
+    c: -Math.sin(angle) * wide,
+    e: Math.cos(angle) * high,
+  };
+}
+
+// The dot at (i, j) of a changed picture. It comes from somewhere between four others.
+ritual dot(images: byte[], to: Change, i, j): number {
+  immortal x = j - (side - 1) / 2;
+  immortal y = i - (side - 1) / 2;
+  immortal u = to.right + to.a * x + to.b * y;
+  immortal v = to.down + to.c * x + to.e * y;
+  immortal left = Math.floor(u);
+  immortal top = Math.floor(v);
+  ask (left < 0 || top < 0 || left >= side - 1 || top >= side - 1) give 0;
+  immortal at = to.start + top * side + left;
+  immortal p = u - left;
+  immortal q = v - top;
+  give ((images[at] * (1 - p) + images[at + 1] * p) * (1 - q)
+    + (images[at + side] * (1 - p) + images[at + side + 1] * p) * q) / 255;
+}
+
+ritual varied(d: Data, places: number[], seed): Batch {
+  immortal chance = uniform(seed, places.length, 6) * 2 - 1;
+  immortal changes = places.map((place, n) => change(place, chance.row(n)));
+  give evoke Batch {
+    x: cube[places.length, side, side].map((_, n, i, j) => dot(d.images, changes[n], i, j)).reshape(places.length, dots),
+    labels: places.map(place => d.labels[8 + place]),
+  };
+}
+
+// The numbers from 0 to count in a random order.
+ritual shuffled(count, seed): number[] {
+  immortal order = range(count);
+  immortal chance = uniform(seed, count);
+  chant (immortal i := range(count - 1, 0, -1)) {
+    immortal j = Math.floor(chance[i] * (i + 1));
+    immortal other = order[i];
+    order[i] = order[j];
+    order[j] = other;
+  }
+  give order;
+}
+
+immortal train = open("train");
+immortal count = train.count - aside;
+immortal net = create();
+immortal first = zeros(net);
+immortal second = zeros(net);
+immortal steps = Math.floor(count / size);
+
+// Improves the net with some pictures. The result is how wrong it was.
+ritual learn(step, places: number[]): number {
+  immortal batch = varied(train, places, step + 0.5);
+  mortal error = 0;
+  immortal g = gradient(error = loss(net, batch));
+  immortal now = rate * (0.5 + 0.5 * Math.cos(Math.PI * step / (steps * epochs))) * Math.min(1, step / 300);
+  adam(net, g, first, second, step, now, 0.9, 0.999, 0.00000001, 0.01);
+  give error;
+}
+
+chant (immortal epoch := range(epochs)) {
+  immortal order = shuffled(count, epoch + 1);
+  immortal error = sum(range(steps).map(k => learn(epoch * steps + k + 1, order.slice(k * size, (k + 1) * size)))) / steps;
+  immortal checked = aside === 0 ? "" : ", kept aside: " + percent(mistakes(net, train, count, train.count), aside);
+  tell(`epoch ${epoch + 1}: error ${Math.round(error * 10000) / 10000}${checked}`);
+}
+write("mnist.safetensors", Safetensors.pack(net)) salvage (why) { doom why; };

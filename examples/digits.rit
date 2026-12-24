@@ -1,0 +1,77 @@
+// Learns to read digits. It draws its own examples: digits of 5×7 dots that are
+// moved around, faded and covered with noise. Run it with: ritual run examples/digits.rit
+
+immortal shapes = [
+  "01110100011001110101110011000101110", // 0
+  "00100011000010000100001000010001110",
+  "01110100010000100010001000100011111",
+  "11111000100010000010000011000101110",
+  "00010001100101010010111110001000010",
+  "11111100001111000001000011000101110",
+  "00110010001000011110100011000101110",
+  "11111000010001000100010000100001000",
+  "01110100011000101110100011000101110",
+  "01110100011000101111000010001001100", // 9
+];
+immortal side = 12;
+
+essence Layer { weight: matrix, bias: vector }
+essence Net { hidden: Layer, last: Layer }
+essence Batch { x: matrix, labels: number[] }
+
+ritual layer(seed, from, to): Layer {
+  give evoke Layer { weight: normal(seed, from, to) / Math.sqrt(from), bias: float[to] };
+}
+
+ritual pass(l: Layer, x: matrix): matrix { give x @ l.weight + l.bias; }
+
+// The scores of each digit, for all pictures at once.
+ritual scores(net: Net, x: matrix): matrix { give pass(net.last, gelu(pass(net.hidden, x))); }
+
+ritual loss(net: Net, b: Batch): float { give crossEntropy(scores(net, b.x), b.labels); }
+
+// count pictures, always the same ones for a seed.
+ritual draw(seed, count): Batch {
+  immortal x = normal(seed, count, side * side) * 0.25;
+  immortal chance = uniform(seed + 0.5, count, 4);
+  immortal labels: number[] = [];
+  chant (mortal n = 0; n < count; n++) {
+    immortal digit = Math.floor(chance[n, 0] * 10);
+    immortal left = Math.floor(chance[n, 1] * (side - 4));
+    immortal top = Math.floor(chance[n, 2] * (side - 6));
+    immortal ink = 0.6 + 0.4 * chance[n, 3];
+    chant (mortal i = 0; i < 35; i++) {
+      ask (shapes[digit][i] === "1") x[n, (top + Math.floor(i / 5)) * side + left + i % 5] += ink;
+    }
+    labels.push(digit);
+  }
+  give evoke Batch { x: x, labels: labels };
+}
+
+// How many of the pictures are read correctly.
+ritual correct(net: Net, b: Batch): number {
+  immortal best = argmax(scores(net, b.x));
+  mortal n = 0;
+  chant (mortal i = 0; i < best.length; i++) { ask (best[i] === b.labels[i]) n++; }
+  give n;
+}
+
+immortal net = evoke Net { hidden: layer(1, side * side, 160), last: layer(2, 160, 10) };
+immortal first = zeros(net);
+immortal second = zeros(net);
+immortal unseen = draw(0, 1000); // the net never learns from these
+tell("before:", correct(net, unseen), "of 1000");
+
+chant (mortal step = 1; step <= 1500; step++) {
+  immortal batch = draw(step, 64);
+  mortal error = 0;
+  immortal g = gradient(error = loss(net, batch));
+  adam(net, g, first, second, step, 0.006 * (1 - step / (1500 + 1)));
+  ask (step % 500 === 0) tell("step", step, "error", Math.round(error * 1000) / 1000);
+}
+tell("after:", correct(net, unseen), "of 1000");
+
+// The weights can be saved, and used by other programs that read safetensors.
+immortal file = Safetensors.pack(net);
+immortal again: Net = Safetensors.unpack(file) salvage (why) { doom why; };
+tell("loaded from", file.length, "bytes:", correct(again, unseen), "of 1000");

@@ -1,0 +1,4 @@
+# Written by "go run ./editors/zed/setup" and by Zed when it installs the extension.
+.grammar-repo/
+zed/extension.toml
+zed/grammars/

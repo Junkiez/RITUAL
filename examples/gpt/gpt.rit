@@ -1,0 +1,44 @@
+// The network of a small GPT, with rotary positions and gates as in Llama.
+// learn.rit teaches it a tale.
+
+immortal size = 64; // numbers for each token
+immortal heads = 4;
+
+essence Block { query: matrix, key: matrix, value: matrix, out: matrix, gate: matrix, up: matrix, down: matrix }
+reveal essence Net { table: matrix, blocks: Block[] }
+
+ritual weights(seed, from, to): matrix { give normal(seed, from, to) / Math.sqrt(from); }
+ritual block(seed): Block {
+  give evoke Block {
+    query: weights(seed, size, size), key: weights(seed + 1, size, size), value: weights(seed + 2, size, size), out: weights(seed + 3, size, size) / 2,
+    gate: weights(seed + 4, size, size * 3), up: weights(seed + 5, size, size * 3), down: weights(seed + 6, size * 3, size) / 2,
+  };
+}
+
+// kinds is how many different tokens there are.
+reveal ritual create(kinds): Net { give evoke Net { table: normal(1, kinds, size) / 10, blocks: [block(10), block(20)] }; }
+
+ritual split(x: cube): float[,,,] { give permute(x.reshape(x.shape[0], x.shape[1], heads, size / heads), 0, 2, 1, 3); }
+
+// Every token looks at itself and those before.
+ritual look(x: cube, b: Block): cube {
+  immortal q = x @ b.query |> split |> rotate(0);
+  immortal k = x @ b.key |> split |> rotate(0);
+  immortal seen = attention(q, k, split(x @ b.value), past(x.shape[1]));
+  give permute(seen, 0, 2, 1, 3).reshape(x.shape[0], x.shape[1], size) @ b.out;
+}
+
+// Then each one thinks for itself. For another activation, write a ritual and put its name here.
+ritual think(x: cube, b: Block): cube { give (silu(x @ b.gate) * (x @ b.up)) @ b.down; }
+
+ritual through(x: cube, b: Block): cube {
+  immortal y = x + (x |> rmsNorm |> look(b));
+  give y + (y |> rmsNorm |> think(b));
+}
+
+// The tokens of several equally long texts go in, one text after the other. Out comes a
+// row for each token, with a score for every kind that may come next.
+reveal ritual scores(net: Net, tokens: number[], texts): matrix {
+  immortal x = take(net.table, tokens).reshape(texts, tokens.length / texts, size);
+  give rmsNorm(net.blocks.reduce((x, b) => through(x, b), x)).reshape(tokens.length, size) @ transpose(net.table);
+}

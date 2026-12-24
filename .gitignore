@@ -1,0 +1,24 @@
+# Programs and libraries
+*.exe
+*.test
+*.dll
+*.so
+*.dylib
+/ritual
+
+# Written by "ritual build"
+/web/app.*
+/examples/**/*.wasm
+/examples/**/*.d.ts
+/examples/mnist/check.js
+/examples/mnist/draw.js
+/examples/mnist/mnist.js
+
+# The MNIST pictures; see "MNIST" in the README
+/examples/mnist/data/*.gz
+
+# Found by fuzzing
+/compiler/testdata/fuzz/
+
+# Settings of this computer
+/.claude/

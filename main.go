@@ -1,0 +1,210 @@
+// Command ritual compiles a small JS-like language to WebAssembly.
+package main
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"log"
+	"mime"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"ritual/compiler"
+	"ritual/gpu"
+	"ritual/host"
+	"ritual/realm"
+)
+
+const usage = `usage:
+  ritual build <file.rit> [-o out.wasm] [-gpu off|auto|on]
+                                          compile to out.wasm, out.js and out.d.ts
+  ritual run <file.rit> [-cores n] [-gpu off|auto|on] [-files folder] [-readonly]
+                                          run it here, without a browser; it sees no files but those in the folder
+  ritual realm <realm.json>               run isolated services; see examples/realm
+  ritual serve [dir] [-addr host:port]    serve a directory (default: web, localhost:8080)
+
+-gpu says whether big matrices may be multiplied on the graphics card: off (default),
+auto (where it is faster) or on (always, and it is an error if there is none)`
+
+func main() {
+	if len(os.Args) < 2 {
+		exit(usage)
+	}
+	switch os.Args[1] {
+	case "build":
+		in, flags := parseArgs(os.Args[2:], "-o", "-gpu")
+		out, mode := flags["-o"], gpuMode(flags)
+		if in == "" {
+			exit(usage)
+		}
+		if out == "" {
+			out = strings.TrimSuffix(in, filepath.Ext(in)) + ".wasm"
+		}
+		build(in, out, mode)
+	case "run":
+		file, flags := parseArgs(os.Args[2:], "-cores", "-gpu", "-files", "-readonly")
+		cores, err := strconv.Atoi(cmp.Or(flags["-cores"], "1"))
+		folder, readOnly := flags["-files"], flags["-readonly"] != ""
+		if file == "" || err != nil || cores < 1 || readOnly && folder == "" {
+			exit(usage)
+		}
+		run(file, cores, gpuMode(flags), folder, readOnly)
+	case "realm":
+		if len(os.Args) != 3 {
+			exit(usage)
+		}
+		runRealm(os.Args[2])
+	case "serve":
+		dir, flags := parseArgs(os.Args[2:], "-addr")
+		addr := flags["-addr"]
+		if dir == "" {
+			dir = "web"
+		}
+		if addr == "" {
+			addr = "localhost:8080"
+		}
+		serve(dir, addr)
+	default:
+		exit(usage)
+	}
+}
+
+// parseArgs accepts one positional argument and the given flags, in any order.
+// Each has a value, except for -readonly.
+func parseArgs(args []string, allowed ...string) (pos string, flags map[string]string) {
+	flags = map[string]string{}
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; {
+		case slices.Contains(allowed, a) && a == "-readonly":
+			flags[a] = "yes"
+		case slices.Contains(allowed, a) && i+1 < len(args):
+			i++
+			flags[a] = args[i]
+		case pos == "" && !strings.HasPrefix(a, "-"):
+			pos = a
+		default:
+			exit(usage)
+		}
+	}
+	return pos, flags
+}
+
+func gpuMode(flags map[string]string) string {
+	mode := cmp.Or(flags["-gpu"], "off")
+	if mode != "off" && mode != "auto" && mode != "on" {
+		exit(usage)
+	}
+	return mode
+}
+
+func run(file string, cores int, mode, folder string, readOnly bool) {
+	wasm, warnings, err := compiler.CompileFile(file)
+	if err != nil {
+		exit(err.Error())
+	}
+	warn(warnings)
+	opts := host.Options{Cores: cores, AlwaysAccelerate: mode == "on"}
+	if mode != "off" {
+		opts.Accelerator = gpu.Default
+	}
+	if mode == "on" {
+		if err := gpu.Default.Open(); err != nil {
+			exit(err.Error())
+		}
+	}
+	if folder != "" { // the same virtual files as in a realm
+		files, err := realm.Dir(folder)
+		if err != nil {
+			exit(err.Error())
+		}
+		if readOnly {
+			files = realm.ReadOnly(files)
+		}
+		opts.Funcs = realm.FileRituals(files)
+	}
+	program, err := host.Load(context.Background(), wasm, opts)
+	if err != nil {
+		if folder == "" && strings.Contains(err.Error(), "was not given") {
+			err = fmt.Errorf("%w\nread, write, erase and list come with: -files folder", err)
+		}
+		exit(err.Error())
+	}
+	program.Close()
+}
+
+func runRealm(file string) {
+	r, addr, handler, err := realm.Open(context.Background(), file)
+	if err != nil {
+		exit(err.Error())
+	}
+	defer r.Close()
+	fmt.Printf("the realm of %s is open on http://%s\n", file, addr)
+	server := &http.Server{Addr: addr, Handler: handler, ReadTimeout: 30 * time.Second, IdleTimeout: 2 * time.Minute}
+	log.Fatal(server.ListenAndServe())
+}
+
+func warn(warnings []string) {
+	for _, w := range warnings {
+		fmt.Fprintln(os.Stderr, "warning: "+w)
+	}
+}
+
+func build(in, out, mode string) {
+	base, ok := strings.CutSuffix(out, ".wasm")
+	if !ok {
+		exit("the output file must end in .wasm")
+	}
+	res, err := compiler.BuildFile(in, filepath.Base(out))
+	if err != nil {
+		exit(err.Error())
+	}
+	res = res.WithGPU(mode)
+	warn(res.Warnings)
+	// Check both before writing anything, so that a refusal changes nothing.
+	keepHandwritten(base + ".js")
+	keepHandwritten(base + ".d.ts")
+	write(out, res.Wasm)
+	write(base+".js", res.JS)
+	write(base+".d.ts", res.Types)
+}
+
+// keepHandwritten exits rather than let a build replace a file it did not generate.
+func keepHandwritten(file string) {
+	old, err := os.ReadFile(file)
+	if err == nil && !strings.HasPrefix(string(old), compiler.GeneratedHeader) {
+		exit(file + " exists and was not generated by ritual; choose another name with -o")
+	}
+}
+
+func write(file string, data []byte) {
+	if err := os.WriteFile(file, data, 0o644); err != nil {
+		exit(err.Error())
+	}
+	fmt.Printf("%s: %d bytes\n", file, len(data))
+}
+
+func serve(dir, addr string) {
+	// Set explicitly: on Windows the registry can override these with wrong values.
+	mime.AddExtensionType(".js", "text/javascript")
+	mime.AddExtensionType(".wasm", "application/wasm")
+	files := http.FileServer(http.Dir(dir))
+	fmt.Printf("serving %s on http://%s\n", dir, addr)
+	log.Fatal(http.ListenAndServe(addr, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store") // always pick up fresh builds
+		// Browsers only let isolated pages use several cores for one program.
+		w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
+		w.Header().Set("Cross-Origin-Embedder-Policy", "credentialless")
+		files.ServeHTTP(w, r)
+	})))
+}
+
+func exit(msg string) {
+	fmt.Fprintln(os.Stderr, msg)
+	os.Exit(1)
+}

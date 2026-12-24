@@ -1,0 +1,9 @@
+{
+  "listen": "localhost:8090",
+  "services": {
+    "greeter": { "source": "greeter.rit", "public": true, "calls": ["visits", "omens"], "timeoutMs": 2000 },
+    "scales": { "source": "scales.rit", "public": true },
+    "visits": { "source": "visits.rit", "files": "memory" },
+    "omens": { "source": "omens.rit", "memoryMB": 8 }
+  }
+}

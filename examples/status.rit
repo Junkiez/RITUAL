@@ -1,0 +1,23 @@
+// A timer that reports while other rituals calculate without a pause.
+//
+//   ritual run examples/status.rit
+
+mortal running = 3;
+mortal steps = 0;
+
+ritual work(id): number {
+  bury { running--; }
+  mortal sum = 0;
+  chant (mortal i = 1; i <= 4e7; i++) { sum += i % id; steps++; }
+  give sum;
+}
+
+ritual status() {
+  chant (running > 0) {
+    tell("status:", running, "running,", Math.round(steps / 1e6), "million steps");
+    slumber(200);
+  }
+}
+
+coven { status(); work(2); work(3); work(5); }
+tell("all done");

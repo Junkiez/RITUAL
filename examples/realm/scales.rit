@@ -1,0 +1,40 @@
+// Weighs offerings. The essences say what a request has to look like. Go turns the
+// query and the body into them, and refuses requests that do not fit.
+essence Offering { what: words, weight }
+essence Gift { name: words, offerings: Offering[] }
+essence Weights { weights: number[] }
+
+essence Verdict { name: words, total, accepted: thuth }
+essence Answer { status, body: Verdict } // sent as JSON
+essence Problem { status, body: words }
+
+ritual judge(name: words, total): Answer falters Problem {
+  ask (total < 0) falter evoke Problem { status: 422, body: "nobody can offer less than nothing" };
+  give evoke Answer { status: 200, body: evoke Verdict { name, total, accepted: total >= 5 } };
+}
+
+ritual sum(offerings: Offering[]): number {
+  mortal total = 0;
+  chant (immortal o of offerings) total += o.weight;
+  give total;
+}
+
+// GET /scales/?weights=3,4.5
+essence ByQuery { query: Weights }
+reveal ritual get(r: ByQuery): Answer falters Problem {
+  mortal total = 0;
+  chant (immortal w of r.query.weights) total += w;
+  give judge("a stranger", total);
+}
+
+// POST { "name": "Mira", "offerings": [{ "what": "silver", "weight": 3 }] }, or the same as TOML
+essence ByGift { body: Gift }
+reveal ritual post(r: ByGift): Answer falters Problem {
+  give judge(r.body.name, sum(r.body.offerings));
+}
+
+// PUT a table, as CSV with the type text/csv, or as JSON
+essence ByTable { body: Offering[] }
+reveal ritual put(r: ByTable): Answer falters Problem {
+  give judge("a merchant", sum(r.body));
+}

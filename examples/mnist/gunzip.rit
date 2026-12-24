@@ -1,0 +1,116 @@
+// Unpacks .gz files (RFC 1951 and 1952).
+
+essence Bits { data: byte[], at, hold, have } // hold has the next bits, the first one lowest
+
+ritual fill(b: Bits) {
+  chant (b.have <= 16) {
+    ask (b.at < b.data.length) b.hold = b.hold | b.data[b.at] << b.have;
+    b.at++;
+    b.have += 8;
+  }
+}
+
+// The next n bits as a number, up to 16.
+ritual bits(b: Bits, n): number {
+  fill(b);
+  immortal value = b.hold & (1 << n) - 1;
+  b.hold = b.hold >>> n;
+  b.have -= n;
+  give value;
+}
+
+// For every 15 bits that may follow: the symbol they start with, times 16, plus its length.
+ritual table(lengths: number[], from, to): number[] {
+  immortal out = range(32768).map(_ => -1);
+  mortal code = 0;
+  chant (immortal length := range(1, 16)) {
+    chant (immortal s := range(from, to)) ask (lengths[s] === length) {
+      immortal turned = range(length).reduce((bits, i) => bits | (code >> i & 1) << length - 1 - i, 0);
+      chant (immortal i := range(turned, 32768, 1 << length)) out[i] = (s - from) * 16 + length;
+      code++;
+    }
+    code *= 2;
+  }
+  give out;
+}
+
+ritual symbol(b: Bits, t: number[]): number {
+  fill(b);
+  immortal found = t[b.hold & 32767];
+  ask (found < 0) doom "this .gz file is damaged";
+  immortal length = found & 15;
+  b.hold = b.hold >>> length;
+  b.have -= length;
+  give found >> 4;
+}
+
+immortal order = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+
+reveal ritual gunzip(data: byte[]): byte[] {
+  ask (data.length < 18 || data[0] !== 0x1f || data[1] !== 0x8b || data[2] !== 8) doom "this is not a .gz file";
+  immortal b = evoke Bits { data: data, at: 10, hold: 0, have: 0 };
+  immortal flags = data[3];
+  ask (flags & 4) b.at += 2 + data[10] + data[11] * 256;
+  chant (mortal i = 8; i <= 16; i += 8) ask (flags & i) { // the name of the file, and a comment
+    chant (data[b.at] !== 0) b.at++;
+    b.at++;
+  }
+  ask (flags & 2) b.at += 2;
+
+  // The size is at the end of the file.
+  immortal end = data.length;
+  immortal size = data[end - 4] + data[end - 3] * 256 + data[end - 2] * 65536 + data[end - 1] * 16777216;
+  immortal out = byte[size];
+  mortal n = 0;
+  mortal last = no;
+  chant (!last) {
+    last = bits(b, 1) === 1;
+    immortal kind = bits(b, 2);
+    ask (kind === 0) { // as it is
+      b.at -= Math.floor(b.have / 8);
+      b.hold = 0;
+      b.have = 0;
+      immortal count = data[b.at] + data[b.at + 1] * 256;
+      b.at += 4;
+      chant (immortal _ := range(count)) out[n++] = data[b.at++];
+      continue;
+    }
+    ask (kind === 3) doom "this .gz file is damaged";
+    mortal lengths: number[] = [];
+    mortal literals = 288;
+    ask (kind === 1) {
+      lengths = range(288 + 30).map(i => i < 144 ? 8 : i < 256 ? 9 : i < 280 ? 7 : i < 288 ? 8 : 5);
+    } else {
+      literals = bits(b, 5) + 257;
+      immortal distances = bits(b, 5) + 1;
+      immortal count = bits(b, 4) + 4;
+      immortal first = range(19).map(_ => 0);
+      chant (immortal i := range(count)) first[order[i]] = bits(b, 3);
+      immortal t = table(first, 0, 19);
+      chant (lengths.length < literals + distances) {
+        immortal s = symbol(b, t);
+        ask (s < 16) { lengths.push(s); continue; }
+        immortal again = s === 16 ? lengths[lengths.length - 1] : 0;
+        immortal times = s === 16 ? 3 + bits(b, 2) : s === 17 ? 3 + bits(b, 3) : 11 + bits(b, 7);
+        chant (immortal _ := range(times)) lengths.push(again);
+      }
+    }
+    immortal values = table(lengths, 0, literals);
+    immortal far = table(lengths, literals, lengths.length);
+    chant {
+      immortal s = symbol(b, values);
+      ask (s === 256) banish;
+      ask (s < 256) { out[n++] = s; continue; }
+      // Something that was there before: how long, and how far back.
+      immortal e = s < 265 || s === 285 ? 0 : (s - 261) >> 2;
+      immortal length = s === 285 ? 258 : s < 265 ? s - 254 : ((s - 265 & 3) + 4 << e) + 3 + bits(b, e);
+      immortal d = symbol(b, far);
+      immortal f = d < 4 ? 0 : (d >> 1) - 1;
+      immortal back = d < 4 ? d + 1 : ((d & 1) + 2 << f) + 1 + bits(b, f);
+      ask (back > n || n + length > size) doom "this .gz file is damaged";
+      chant (immortal _ := range(length)) { out[n] = out[n - back]; n++; }
+    }
+  }
+  ask (n !== size) doom "this .gz file is damaged";
+  give out;
+}

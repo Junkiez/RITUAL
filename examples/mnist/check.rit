@@ -1,0 +1,11 @@
+// Measures the saved weights on the official test pictures, which training never sees.
+//   ritual run examples/mnist/check.rit -files examples/mnist/data
+
+summon { unpack } from "./net.rit";
+summon { open, mistakes, percent } from "./data.rit";
+summon ritual read(path: words): byte[] falters words from "./files.js";
+
+immortal file = read("mnist.safetensors") salvage (why) { doom why + "; train first, with mnist.rit"; };
+immortal net = unpack(file) salvage (why) { doom why; };
+immortal test = open("t10k");
+tell("test pictures: " + percent(mistakes(net, test, 0, test.count), test.count));

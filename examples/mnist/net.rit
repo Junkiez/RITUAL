@@ -1,0 +1,22 @@
+// The network that reads digits: 28×28 dots in, the scores of ten digits out.
+
+reveal immortal side = 28;
+reveal immortal dots = side * side;
+
+essence Layer { weight: matrix, bias: vector }
+reveal essence Net { layers: Layer[] }
+
+ritual layer(seed, from, to): Layer {
+  give evoke Layer { weight: normal(seed, from, to) / Math.sqrt(from), bias: float[to] };
+}
+
+reveal ritual create(): Net { give evoke Net { layers: [layer(1, dots, 512), layer(2, 512, 256), layer(3, 256, 10)] }; }
+
+ritual through(x: matrix, layer: Layer): matrix { give x @ layer.weight + layer.bias; }
+
+// The scores of the ten digits for each picture, one in every row.
+reveal ritual scores(net: Net, input: matrix): matrix {
+  give net.layers.reduce((x, layer, i) => through(i === 0 ? x : gelu(x), layer), input);
+}
+
+reveal ritual unpack(file: byte[]): Net falters words { give Safetensors.unpack(file); }

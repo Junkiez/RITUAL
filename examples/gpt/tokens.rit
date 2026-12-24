@@ -1,0 +1,38 @@
+// Turns text into numbers.
+//
+// Every letter is a piece. Then the two pieces that most often follow each other become
+// a new one, again and again.
+
+reveal immortal pieces: words[] = [];               // number -> piece
+immortal numberOf: tome<words, number> = {}; // piece -> number
+
+ritual numbered(piece: words): number {
+  ask (!numberOf.has(piece)) { numberOf[piece] = pieces.length; pieces.push(piece); }
+  give numberOf[piece];
+}
+
+ritual joined(tokens: number[], a, b, both): number[] {
+  immortal out: number[] = [];
+  chant (mortal i = 0; i < tokens.length; i++) {
+    ask (i + 1 < tokens.length && tokens[i] === a && tokens[i + 1] === b) { out.push(both); i++; }
+    else out.push(tokens[i]);
+  }
+  give out;
+}
+
+// Finds "count" new pieces in the text, and gives its tokens.
+reveal ritual tokenize(text: words, count): number[] {
+  mortal tokens = range(text.length).map(i => numbered(text[i]));
+  chant (immortal _ := range(count)) {
+    immortal times: tome<number, number> = {};
+    chant (immortal i := range(tokens.length - 1)) {
+      immortal pair = tokens[i] * 1000 + tokens[i + 1];
+      times[pair] = times.get(pair, 0) + 1;
+    }
+    immortal best = times.keys().sort(pair => -times[pair])[0];
+    immortal a = Math.floor(best / 1000);
+    immortal b = best % 1000;
+    tokens = joined(tokens, a, b, numbered(pieces[a] + pieces[b]));
+  }
+  give tokens;
+}

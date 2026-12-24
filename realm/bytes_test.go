@@ -1,0 +1,81 @@
+package realm
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"ritual/compiler"
+)
+
+func TestBytesAndMatrices(t *testing.T) {
+	src := `
+	essence Raw { path: words, body: byte[] }
+	essence Blob { status: number, body: byte[] }
+	essence Points { x: matrix, scale: float }
+	essence In { body: Points }
+	essence Out { status: number, body: matrix }
+	summon ritual read(p: words): byte[] falters words;
+	summon ritual write(p: words, data: byte[]) falters words;
+	reveal ritual post(r: Raw): Blob {
+		write("raw", r.body) salvage (why) { doom why; };
+		immortal back = read("raw") salvage (why) { doom why; };
+		back.push(0xFF);
+		give evoke Blob { status: 200, body: back };
+	}
+	reveal ritual put(r: In): Out { give evoke Out { status: 200, body: r.body.x @ transpose(r.body.x) * r.body.scale }; }`
+	wasm, err := compiler.Compile(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, _ := Memory(nil, 1<<20)
+	r := open(t, Service{Name: "ml", Wasm: wasm, Files: files, Cores: 2})
+	res, err := r.Send(context.Background(), "ml", Request{Method: "POST", Body: "\x00\xfe\x01"})
+	if err != nil || res.Body != "\x00\xfe\x01\xff" || res.Type != "application/octet-stream" {
+		t.Errorf("%q %v", res, err)
+	}
+	res, err = r.Send(context.Background(), "ml", Request{Method: "PUT", Body: `{"x":[[1,2],[3,4.5]],"scale":0.1}`})
+	if err != nil || res.Body != `[[0.5,1.2],[1.2,2.925]]` {
+		t.Errorf("%q %v", res, err)
+	}
+	res, _ = r.Send(context.Background(), "ml", Request{Method: "PUT", Body: `{"x":[[1,2],[3]],"scale":0.1}`})
+	if res.Status != 400 || !strings.Contains(res.Body, "x: all rows must be as long as the first") {
+		t.Errorf("%q", res)
+	}
+
+	wasm, _ = compiler.Compile(common + `summon ritual read(p: words): number falters words; reveal ritual serve(r: Request): Response { give ok("" + (read("a") salvage 1)); }`)
+	r2 := New()
+	defer r2.Close()
+	if err := r2.Add(context.Background(), Service{Name: "bad", Wasm: wasm, Files: files}); err == nil || !strings.Contains(err.Error(), "it gives words, byte[] or an artifact, not number") {
+		t.Error(err)
+	}
+}
+
+func TestAccelerators(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "a.rit"), []byte(common+`reveal ritual serve(r: Request): Response { give ok("hi"); }`), 0o644)
+	for settings, want := range map[string]string{
+		`"cores": 2, "accelerator": "auto"`: "", `"accelerator": "off"`: "",
+		`"accelerator": "webgpu"`: "maybe", `"accelerator": "metal"`: "not supported yet", `"accelerator": "magic"`: "there is no accelerator", `"cores": -1`: "cannot be -1",
+	} {
+		file := filepath.Join(dir, "realm.json")
+		os.WriteFile(file, []byte(`{"services": {"a": {"source": "a.rit", `+settings+`}}}`), 0o644)
+		r, _, _, err := Open(context.Background(), file)
+		if want == "maybe" { // depends on this computer
+			if err == nil {
+				r.Close()
+			} else if !strings.Contains(err.Error(), "no graphics card: ") {
+				t.Errorf("%s: %v", settings, err)
+			}
+			continue
+		}
+		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+			t.Errorf("%s: %v", settings, err)
+		}
+		if err == nil {
+			r.Close()
+		}
+	}
+}

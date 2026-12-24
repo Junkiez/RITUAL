@@ -1,0 +1,23 @@
+immortal places = [30, 10, 20];
+chant (immortal i, v := places) tell(i, v);
+chant (immortal i, v := range(5, 8)) tell(i, v);
+chant (immortal v := range(10, 0, -4)) tell(v);
+chant (mortal v of ["a", "b"]) { v = v + "!"; tell(v); }
+mortal by = -2; chant (immortal i, v := range(5, 0, by)) tell(i, v); by = 0; tell(range(3, by, by));
+tell(range(5), range(0, 1, 0.25), range(3).map(n => n * n), range(-3).length);
+tell(places.map((p, i) => p + i).filter(p => p > 11).map((p, i) => `${i}:${p}`));
+tell(range(10).filter(n => n % 2 === 1).length, sum(range(101)), places.reduce((a, b) => Math.max(a, b), 0), places.reduce(Math.max, 0));
+tell(places.some(p => p === 20), places.every(p => p > 10), places.findIndex(p => p === 20), places.findIndex(p => p === 21));
+ritual double(x): number { give x * 2; } ritual both(x, i): number { give x * i; }
+tell(places.map(double), places.map(both), places.map(Math.sqrt).map(Math.floor), ["1", "x"].map(Number), [1, 2].map(String));
+essence P { name: words, age }
+immortal people = [evoke P { name: "Ann", age: 30 }, evoke P { name: "Bob", age: 5 }];
+tell(people.filter(p => p.age > 10).map(p => p.name), people.map(p => evoke P { name: p.name + "2", age: p.age + 1 })[1].name);
+tell(matrix[2, 3].map((_, i, j) => i * 10 + j), matrix[2, 2].map((x, i) => i).map(x => x + 0.5));
+immortal v = float[3].map((_, i) => i / 2); tell(v, v.map(x => x * 2), sum(v.map(x => x + 1)));
+immortal b = byte[4].map((_, i) => 254 + i); tell(b, b.map(x => x / 255), b.filter(x => x > 1));
+immortal w: vector = b.map(x => x / 2); tell(w + 1);
+chant (immortal i, p := places.filter(p => p > 10)) { ask (i === 1) banish; tell("kept", i, p); }
+chant (immortal n := range(6)) { ask (n % 2) continue; tell(n); }
+tell(range(3).map(i => range(i).map(j => i * j)).map(r => r.length), range(2).map(i => range(2).map(j => [i, j])));
+tell(["x", "y"].reduce((all, p, i) => all + p + i, ""), 1 + range(4).reduce((a, b) => a + b, 0) * 2);

@@ -1,0 +1,25 @@
+// The only service that the outside can reach. It has no files of its own, and
+// may only talk to "visits" and "omens".
+essence Request { method: words, path: words, body: words }
+essence Response { status, body: words }
+
+summon distant ritual send(to: words, r: Request): Response falters words;
+
+ritual fetch(service: words, path: words): words falters words {
+  immortal r = send(service, evoke Request { method: "GET", path, body: "" });
+  ask (r.status !== 200) falter `${service} says ${r.status}`;
+  give r.body;
+}
+
+reveal ritual serve(r: Request): Response {
+  ask (r.path === "/forbidden") {
+    // Not in its list of calls, so this always falters.
+    immortal secret = fetch("https://example.com", "/") salvage (why) { give evoke Response { status: 403, body: why }; };
+    give evoke Response { status: 200, body: secret };
+  }
+  coven { // both at once
+    immortal count = fetch("visits", r.path) salvage "?";
+    immortal omen = fetch("omens", "/") salvage "The omens are silent.";
+  }
+  give evoke Response { status: 200, body: `Visit ${count} to ${r.path}. ${omen}` };
+}

@@ -1,0 +1,9 @@
+essence Request { path: words }
+essence Response { status, body: words }
+
+immortal omens = ["The moon is full.", "A raven circles.", "The candles burn low."];
+
+reveal ritual serve(r: Request): Response {
+  slumber(100); // reading them takes a moment
+  give evoke Response { status: 200, body: omens[Math.floor(Math.random() * omens.length)] };
+}

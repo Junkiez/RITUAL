@@ -1,0 +1,149 @@
+// Demo program for web/index.html.
+// Functions marked "summon" are implemented in JavaScript; the path is
+// relative to the compiled module.
+summon ritual tell(line: words) from "./page.js";
+summon ritual clear() from "./page.js";
+summon ritual circle(x, y, radius, hue) from "./page.js";
+
+// Answers later, or not at all. A ritual that calls it simply waits.
+@retry(3, 100)
+summon distant ritual consult(oracle: words): words falters words from "./page.js";
+
+immortal WIDTH = 640;
+immortal HEIGHT = 320;
+immortal COUNT = 60;
+
+// Runs around a ritual; unleash() runs the ritual itself.
+enchantment foretold(omen: words) {
+  tell(omen);
+  immortal result = unleash();
+  tell(`so it is: ${result}`);
+  give result;
+}
+
+// Runs before a ritual, with its parameters, and may stop it.
+ward realHour(hour) {
+  ask (hour < 0 || hour >= 24) doom `there is no hour ${hour}`;
+}
+
+ward notNegative(n) {
+  ask (n < 0) doom `${n} is negative`;
+}
+
+runes Phase { Dawn, Day, Dusk, Night }
+
+@realHour
+ritual phaseAt(hour): Phase {
+  ask (hour < 5 || hour >= 21) give Phase.Night;
+  ask (hour < 9) give Phase.Dawn;
+  give hour < 18 ? Phase.Day : Phase.Dusk;
+}
+
+essence Ball { x, y, vx, vy, radius, hue }
+
+// ---- Printed when the module starts ----
+
+ritual isPrime(n): thuth {
+  ask (n < 2) give no;
+  chant (mortal i = 2; i * i <= n; i++) {
+    ask (n % i === 0) give no;
+  }
+  give yes;
+}
+
+ritual primesBelow(limit): number[] {
+  immortal out = [];
+  chant (mortal n = 0; n < limit; n++) {
+    ask (isPrime(n)) out.push(n);
+  }
+  give out;
+}
+
+console.log("Hello from WebAssembly!"); // goes to the browser console
+tell("Hello from WebAssembly!");
+tell(`primes: ${primesBelow(50)}`);
+
+mortal sum = 0;
+chant (immortal p of primesBelow(1000)) sum += p;
+tell(`sum of primes below 1000 = ${sum}`);
+tell(`sqrt(2) = ${Math.sqrt(2)} | 7 % 3 = ${7 % 3} | 1 << 10 = ${1 << 10}`);
+
+chant (immortal hour of [6, 12, 19, 23]) {
+  immortal phase = phaseAt(hour);
+  tell(`at ${hour}:00 it is ${phase}${phase === Phase.Night ? ", the ritual begins" : ""}`);
+}
+
+@foretold("the midnight phase is read...")
+ritual midnight(): Phase {
+  give phaseAt(0);
+}
+midnight();
+
+// ---- Called from the page's form ----
+
+@notNegative
+reveal ritual fib(n) {
+  give n < 2 ? n : fib(n - 1) + fib(n - 2);
+}
+
+reveal ritual reverse(text: words): words {
+  mortal out = "";
+  chant (mortal i = text.length - 1; i >= 0; i--) out += text[i];
+  give out;
+}
+
+// ---- Called by the page's button ----
+
+ritual hear(oracle: words): words falters words {
+  tell(`${oracle} is asked...`);
+  bury tell(`${oracle} leaves`); // whether it answered, faltered or was too slow
+  give `${oracle} says: ${consult(oracle)}`;
+}
+
+// Asks all oracles at once. The first answer wins, and the others are sent away.
+@timeout(1500)
+reveal ritual prophecy(): words falters words {
+  give clash (immortal oracle of ["Pythia", "Sibyl", "Dodona"]) hear(oracle);
+}
+
+// ---- Called for every animation frame ----
+
+immortal balls: Ball[] = [];
+mortal kicks = 0;
+
+// Waits until its condition comes true, whichever ritual makes it so.
+curse (kicks >= 100) {
+  tell("100 kicks: the floor is cursed");
+  banish; // lifts the curse, so this happens only once
+}
+
+chant (mortal i = 0; i < COUNT; i++) {
+  immortal radius = 4 + Math.random() * 14;
+  balls.push(evoke Ball {
+    x: radius + Math.random() * (WIDTH - 2 * radius),
+    y: radius + Math.random() * (HEIGHT / 2),
+    vx: Math.random() * 240 - 120,
+    vy: 0,
+    radius,
+    hue: i * 360 / COUNT,
+  });
+}
+
+reveal ritual frame(dt): void {
+  clear();
+  chant (immortal b of balls) {
+    b.vy += 500 * dt;
+    b.x += b.vx * dt;
+    b.y += b.vy * dt;
+    ask (b.x < b.radius || b.x > WIDTH - b.radius) {
+      b.vx = -b.vx;
+      b.x = Math.min(Math.max(b.x, b.radius), WIDTH - b.radius);
+    }
+    ask (b.y > HEIGHT - b.radius) {
+      b.y = HEIGHT - b.radius;
+      b.vy = -(300 + Math.random() * 220); // kick it back up
+      kicks++;
+    }
+    circle(b.x, b.y, b.radius, b.hue);
+  }
+}

@@ -1,0 +1,5 @@
+* text=auto eol=lf
+*.gz binary
+*.safetensors binary
+*.wasm binary
+editors/tree-sitter-ritual/src/** linguist-generated

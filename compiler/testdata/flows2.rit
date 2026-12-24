@@ -1,0 +1,23 @@
+ritual slow(x): number { slumber(1); give x * 10; }
+ritual risky(x): number falters words { ask (x > 2) falter "too big"; give x; }
+ritual main() {
+  tell(range(4).map(slow), range(3).map(slow).filter(x => slow(x) > 50).length, sum(range(3).map(slow)), [1, 5].some(x => slow(x) === 50));
+  chant (immortal i, v := range(3).map(slow)) { slumber(1); ask (i === 0) continue; tell("waited", i, v); }
+  tell(range(5).map(risky) salvage (why) { tell(why); give; });
+}
+main();
+tell(range(5).map(x => risky(x) salvage -1), range(2).map(risky) salvage []);
+chant (immortal i, v := ["p", "q"]) { slumber(1); tell(i, v); }
+mortal list = [1, 2]; mortal limit = 5;
+curse (list.some(x => x > limit)) { tell("cursed"); }
+list.push(3); list.push(9); limit = 20; limit = 1;
+essence Net { w: vector }
+ritual loss(n: Net): number { give n.w.reduce((all, w, i) => all + w * w * (i + 1), 0) + sum(range(3).map(i => n.w[i])) ; }
+tell(gradient(loss(evoke Net { w: [1, 2, 3] })).w);
+ritual loss2(n: Net): number { mortal t = 0; chant (immortal i, w := n.w) t += w * i; give t; }
+tell(gradient(loss2(evoke Net { w: [1, 2, 3] })).w);
+immortal arms = coven (immortal x of range(4)) { slumber(1); give range(x).map(y => y + x); };
+tell(arms);
+mortal kept: words[] = [];
+chant (immortal n := range(20000)) { immortal s = range(20).map(i => `${i + n}`); ask (n % 5000 === 0) kept.push(s[3]); }
+tell(kept, range(2000).map(n => range(100).map(i => i * n)).map(r => r[99]).reduce((a, b) => a + b, 0));
