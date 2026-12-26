@@ -47,7 +47,7 @@ func build(file, src, wasmFile string, killable bool) (out Output, err error) {
 	prog.weave()
 	c := check(prog)
 	wasm := generate(prog, c, killable)
-	return Output{wasm, jsModule(prog, wasmFile, c.formats["TOML"] || c.formats["CSV"], c.formats["SAFETENSORS"], c.matmul), typings(prog), prog.warnings}, nil
+	return Output{wasm, jsModule(prog, wasmFile, c.formats["TOML"] || c.formats["CSV"], c.formats["SAFETENSORS"], c.matmul || c.shaded, c.beholds), typings(prog, c.beholds), prog.warnings}, nil
 }
 
 type generator struct {
@@ -70,8 +70,9 @@ type generator struct {
 	w        *waiter   // for a ritual that waits
 	ids      map[*Func]int
 	killable bool
-	waits    bool // whether any ritual does
-	shift    int  // where the variables start among the wasm locals
+	waits    bool         // whether any ritual does
+	shift    int          // where the variables start among the wasm locals
+	counters map[*Var]int // the integers of loops that count; see counters.go
 
 	kernels        []string // functions of kernels.go that the program needs
 	nextFn         int      // index of the next function
@@ -90,9 +91,12 @@ type generator struct {
 	adKinds         []string // kernels that go through records
 	tapeAt, nodesAt int
 	fields          map[Type][]Param // of archetypes
+	doors           []*Func          // rituals that the host calls with small vectors; see lanes.go
 
-	prog *Program
-	tags map[Type]int // see spirits.go
+	prog   *Program
+	tags   map[Type]int // see spirits.go
+	chants []chantJSON  // that the graphics card can do
+	cards  *cards       // see cards.go; nil if there are none
 }
 
 // loop holds the block depths that break and continue jump to, or the labels
@@ -104,6 +108,7 @@ type loop struct {
 }
 
 func generate(p *Program, c *checker, killable bool) []byte {
+	findWhole(p.Main)
 	g := &generator{killable: killable, index: map[string]int{}, user: map[*Func]int{}, strings: map[string]int{},
 		runes: map[Type]*Runes{}, archetypes: map[Type]bool{}, tables: map[Type]int{}, texts: []string{}, ids: map[*Func]int{},
 		declares: map[*Func]int{}, fields: c.fields, prog: p, tags: p.tags}
@@ -126,6 +131,13 @@ func generate(p *Program, c *checker, killable bool) []byte {
 	}
 	for _, r := range runtimeImports {
 		g.index[r.name] = addImport("env", r.name, r.signature())
+	}
+	if c.shaded {
+		g.index["gpu"] = addImport("env", "gpu", signature{valTypes("ii"), valTypes("i")})
+		g.index["settle"] = addImport("env", "settle", signature{params: valTypes("ii")})
+	}
+	if c.beholds {
+		g.index["behold"] = addImport("env", "behold", signature{params: valTypes("ii")})
 	}
 	if c.matmul {
 		g.index["cores"] = addImport("env", "cores", signature{valTypes("iiiiii"), valTypes("i")})
@@ -181,6 +193,7 @@ func generate(p *Program, c *checker, killable bool) []byte {
 	g.index["resume"] = next
 	g.nextFn = next + 1
 	g.globals, g.regions = c.globals, (c.tensors || regionsAlways) && !regionsNever
+	g.startCards(c.scripts, defined)
 
 	g.mod.globals = []byte{valI32} // heap top
 	for _, v := range c.globals {
@@ -202,13 +215,19 @@ func generate(p *Program, c *checker, killable bool) []byte {
 		}
 	}
 	g.resumeAny(defined)
+	exports := map[*Func]int{}
+	for _, f := range p.Funcs {
+		if f.Exported {
+			exports[f] = g.exported(f)
+		}
+	}
 	g.compileKernels()
 
 	g.mod.exports = []wasmExport{{"$alloc", g.index["alloc"]}, {"$main", g.user[p.Main]}, {"$calm", g.user[calm]}, {"$run", g.index["run"]}, {"$cancel", g.index["cancel"]}, {"$deadline", g.index["set_deadline"]}}
 	g.mod.shared = []int{0}
 	type frameJSON struct { // see "Memory" in loader.js
-		Vars    int      `json:"vars"`
-		Refs    [][2]any `json:"refs"` // index and type of variables that are pointers
+		Vars    int      `json:"vars"` // how many times 8 bytes they take
+		Refs    [][2]any `json:"refs"` // place and type of variables that are pointers
 		Result  string   `json:"result"`
 		Falters string   `json:"falters"`
 	}
@@ -216,11 +235,11 @@ func generate(p *Program, c *checker, killable bool) []byte {
 	for f, id := range g.ids {
 		frame := frameJSON{Result: f.Result.js(), Falters: f.Falters.js()}
 		if id > 0 {
-			frame.Vars = len(f.locals)
-			for i, t := range f.locals {
+			for _, t := range f.locals {
 				if g.isPointer(t) {
-					frame.Refs = append(frame.Refs, [2]any{i, t.js()})
+					frame.Refs = append(frame.Refs, [2]any{frame.Vars, t.js()})
 				}
+				frame.Vars += t.slots()
 			}
 		}
 		if f.waits {
@@ -252,7 +271,12 @@ func generate(p *Program, c *checker, killable bool) []byte {
 		Texts      []string               `json:"texts"`
 		Globals    [][2]any               `json:"globals"`
 		Frames     map[int]frameJSON      `json:"frames"`
-	}{g.killable, p.Main.waits, map[string]sigJSON{}, map[string]sigJSON{}, map[string][]string{}, map[string][][2]string{}, p.kinds, nil, g.texts, globals, frames}
+		Chants     []chantJSON            `json:"chants,omitempty"` // see shaders.go
+		Cards      *cardsJSON             `json:"cards,omitempty"`  // see cards.go
+	}{g.killable, p.Main.waits, map[string]sigJSON{}, map[string]sigJSON{}, map[string][]string{}, map[string][][2]string{}, p.kinds, nil, g.texts, globals, frames, g.chants, nil}
+	if g.cards != nil {
+		meta.Cards = &cardsJSON{g.cards.at, g.cards.kinds}
+	}
 	for _, s := range p.Spirits {
 		meta.Spirits = append(meta.Spirits, s.Name)
 	}
@@ -270,7 +294,7 @@ func generate(p *Program, c *checker, killable bool) []byte {
 			s.Params = append(s.Params, prm.Type.js())
 		}
 		if f.Exported {
-			g.mod.exports = append(g.mod.exports, wasmExport{f.Name, g.user[f]})
+			g.mod.exports = append(g.mod.exports, wasmExport{f.Name, exports[f]})
 			meta.Exports[f.Name] = s
 		} else if f.Declared {
 			meta.Imports[f.Name] = s
@@ -283,16 +307,20 @@ func generate(p *Program, c *checker, killable bool) []byte {
 
 func (g *generator) isPointer(t Type) bool {
 	t = t.base()
-	return t == String || t.isArray() || t.isGrid() || t == frameType || g.archetypes[t]
+	return t == String || t.isArray() || t.isGrid() || t == Mat4 || t == frameType || g.archetypes[t]
 }
 
 func (f *Func) signature() signature {
 	var s signature
+	kind := valType
+	if f.Declared {
+		kind = boxType
+	}
 	for _, p := range f.Params {
-		s.params += string([]byte{valType(p.Type)})
+		s.params += string([]byte{kind(p.Type)})
 	}
 	if f.Result != Void {
-		s.results = string([]byte{valType(f.Result)})
+		s.results = string([]byte{kind(f.Result)})
 	}
 	return s
 }
@@ -304,6 +332,8 @@ func (g *generator) function(f *Func) {
 
 func (g *generator) compile(f *Func) wasmFunc {
 	g.code, g.fn, g.free, g.regs, g.declared = code{}, f, map[Type][]int{}, nil, len(f.locals)
+	g.counters = map[*Var]int{}
+	g.forget()
 	if g.taping {
 		g.tapeStart()
 	}
@@ -316,6 +346,12 @@ func (g *generator) compile(f *Func) wasmFunc {
 	}
 	var locals []byte
 	for _, t := range f.locals[len(f.Params):] {
+		switch t { // see isSlim
+		case Int:
+			t = Boolean
+		case Float:
+			t = single
+		}
 		locals = append(locals, valType(t))
 	}
 	return wasmFunc{f.Name, f.signature(), locals, g.buf}
@@ -325,11 +361,22 @@ func (g *generator) compile(f *Func) wasmFunc {
 
 func (g *generator) call(name string) { g.op("call", g.index[name]) }
 
+// pool returns the type that stands for all with the same kind of local.
+func (t Type) pool() Type {
+	switch {
+	case t.num() == Number:
+		return Number
+	case t == single:
+		return t
+	case t.isVec():
+		return "float4"
+	}
+	return Boolean // all i32
+}
+
 // temp reserves a scratch local; release makes it available again.
 func (g *generator) temp(t Type) int {
-	if t = t.num(); t != Number {
-		t = Boolean // all i32
-	}
+	t = t.pool()
 	if l := g.free[t]; len(l) > 0 {
 		g.free[t] = l[:len(l)-1]
 		return l[len(l)-1]
@@ -339,9 +386,7 @@ func (g *generator) temp(t Type) int {
 }
 
 func (g *generator) release(t Type, i int) {
-	if t = t.num(); t != Number {
-		t = Boolean
-	}
+	t = t.pool()
 	g.free[t] = append(g.free[t], i)
 }
 
@@ -397,9 +442,23 @@ func (g *generator) getVar(v *Var) {
 	} else {
 		g.op("local.get", v.Index+g.shift)
 	}
+	if g.isSlim(v) {
+		if v.Type == Int {
+			g.op("f64.convert_i32_s")
+		} else {
+			g.op("f64.promote_f32")
+		}
+	}
 }
 
 func (g *generator) setVar(v *Var) {
+	if g.isSlim(v) {
+		if v.Type == Int {
+			g.toInt(true)
+		} else {
+			g.demote()
+		}
+	}
 	if v.Global {
 		g.op("global.set", v.Index+1)
 	} else {
@@ -414,17 +473,31 @@ func (g *generator) notifyVar(v *Var) {
 }
 
 func (g *generator) load(t Type, offset int) {
-	if t.num() == Number {
+	switch {
+	case t.num() == Number:
 		g.op("f64.load", offset)
-	} else {
+	case t == single:
+		g.op("f32.load", offset)
+	case t.lanes() == 2:
+		g.op("v128.load64_zero", offset)
+	case t.isVec():
+		g.op("v128.load", offset)
+	default:
 		g.op("i32.load", offset)
 	}
 }
 
 func (g *generator) store(t Type, offset int) {
-	if t.num() == Number {
+	switch {
+	case t.num() == Number:
 		g.op("f64.store", offset)
-	} else {
+	case t == single:
+		g.op("f32.store", offset)
+	case t.lanes() == 2:
+		g.op("v128.store64_lane", 0, offset)
+	case t.isVec():
+		g.op("v128.store", offset)
+	default:
 		g.op("i32.store", offset)
 	}
 }
@@ -461,6 +534,7 @@ func (g *generator) toString(t Type, how string) {
 		g.op("i32.shl")
 		g.op("i32.load", g.runeTable(t))
 	default:
+		g.boxed(t)
 		g.typeIndex(t)
 		g.call(how)
 	}
@@ -500,6 +574,14 @@ func (g *generator) truthy(t Type) {
 // ---- Statements ----
 
 func (g *generator) stmt(s Stmt) {
+	if g.cards != nil {
+		g.guarded(s)
+	} else {
+		g.statement(s)
+	}
+}
+
+func (g *generator) statement(s Stmt) {
 	if g.w != nil && mayWait(s) {
 		g.stmtWaiting(s)
 		return
@@ -527,6 +609,11 @@ func (g *generator) stmt(s Stmt) {
 				g.setVar(d.Var)
 			}
 			g.notifyVar(d.Var)
+			if id, ok := d.Init.(*Ident); ok && isCopy(d) {
+				if local, ok := g.counters[id.Var]; ok { // counts() made sure that nothing changes the copy
+					g.counters[d.Var] = local
+				}
+			}
 		}
 	case *ExprStmt:
 		g.effect(s.X)
@@ -535,11 +622,12 @@ func (g *generator) stmt(s Stmt) {
 	case *If:
 		g.cond(s.Cond)
 		g.op("if")
-		g.stmt(s.Then)
-		if s.Else != nil {
-			g.op("else")
-			g.stmt(s.Else)
-		}
+		g.either(func() { g.stmt(s.Then) }, func() {
+			if s.Else != nil {
+				g.op("else")
+				g.stmt(s.Else)
+			}
+		})
 		g.op("end")
 	case *While:
 		g.loop(func() { g.cond(s.Cond) }, s.Body, nil, g.openRegion(s.outer, s.Cond, s.Body))
@@ -563,14 +651,7 @@ func (g *generator) stmt(s Stmt) {
 		if s.Init != nil {
 			g.stmt(s.Init)
 		}
-		var cond, post func()
-		if s.Cond != nil {
-			cond = func() { g.cond(s.Cond) }
-		}
-		if s.Post != nil {
-			post = func() { g.effect(s.Post) }
-		}
-		g.loop(cond, s.Body, post, g.openRegion(s.outer, s.Cond, s.Post, s.Body))
+		g.onCard(s, s.card, func() { g.countLoop(s) })
 	case *ForOf:
 		if s.As != nil {
 			g.stmt(s.As)
@@ -579,20 +660,25 @@ func (g *generator) stmt(s Stmt) {
 		arr, i := g.temp(Boolean), g.temp(Boolean)
 		g.expr(s.X)
 		g.op("local.set", arr)
-		g.op("i32.const", 0)
-		g.op("local.set", i)
-		// The length is re-read on every step, as in JS.
-		g.loop(func() {
-			g.op("local.get", i)
-			g.op("local.get", arr)
-			g.op("i32.load")
-			g.op("i32.lt_u")
-		}, &forOfBody{s, arr, i}, func() {
-			g.op("local.get", i)
-			g.op("i32.const", 1)
-			g.op("i32.add")
+		if s.card != nil {
+			s.card.over.get = func() { g.op("local.get", arr) }
+		}
+		g.onCard(s, s.card, func() {
+			g.op("i32.const", 0)
 			g.op("local.set", i)
-		}, g.openRegion(s.outer, s.Body))
+			// The length is re-read on every step, as in JS.
+			g.loop(func() {
+				g.op("local.get", i)
+				g.op("local.get", arr)
+				g.op("i32.load")
+				g.op("i32.lt_u")
+			}, &forOfBody{s, arr, i}, func() {
+				g.op("local.get", i)
+				g.op("i32.const", 1)
+				g.op("i32.add")
+				g.op("local.set", i)
+			}, g.openRegion(s.outer, s.Body))
+		})
 		g.release(Boolean, arr)
 		g.release(Boolean, i)
 	case *forOfBody:
@@ -607,6 +693,13 @@ func (g *generator) stmt(s Stmt) {
 			g.op("local.tee", addr)
 			g.loadElem(t)
 			g.elemCell(t, s.arr, addr)
+			g.keepCell(s.Decl.Var)
+			g.release(Boolean, addr)
+		} else if g.taping && t.elem().isVec() {
+			addr := g.temp(Boolean)
+			g.op("local.tee", addr)
+			g.loadElem(t)
+			g.vecCells("ad_vfield", t.elem(), addr)
 			g.keepCell(s.Decl.Var)
 			g.release(Boolean, addr)
 		} else {
@@ -635,6 +728,7 @@ func (g *generator) stmt(s Stmt) {
 	case *Curse:
 		g.curseBecomes(s, curseWaiting)
 		g.op("call", g.user[s.check])
+		g.ranCurse()
 	case *curseCheck:
 		g.curseCheck(s.Curse)
 	case *curseCalm:
@@ -674,6 +768,28 @@ func (g *generator) stmt(s Stmt) {
 	default:
 		panic("unknown statement")
 	}
+}
+
+// countLoop is a chant with a counter that has its first value.
+func (g *generator) countLoop(s *For) {
+	v, counter, by := g.startCounter(s)
+	var cond, post func()
+	if s.Cond != nil {
+		cond = func() { g.cond(s.Cond) }
+	}
+	if s.Post != nil {
+		post = func() {
+			g.effect(s.Post)
+			if v != nil {
+				g.op("local.get", counter)
+				g.op("i32.const", by)
+				g.op("i32.add")
+				g.op("local.set", counter)
+			}
+		}
+	}
+	g.loop(cond, s.Body, post, g.openRegion(s.outer, s.Cond, s.Post, s.Body))
+	g.endCounter(v, counter)
 }
 
 // forOfBody fetches the current element before running the loop body.
@@ -745,8 +861,16 @@ func (g *generator) cond(e Expr) {
 
 // expr pushes the value of e, rounded if it will be stored as a float or byte.
 func (g *generator) expr(e Expr) {
-	if n, ok := e.(*NumLit); ok && n.As == Float {
+	if n, ok := e.(*NumLit); ok && n.As == Float && !g.taping {
 		g.f64(float64(float32(n.Val)))
+		return
+	}
+	if e.as() == Int {
+		g.whole(e)
+		g.op("f64.convert_i32_s")
+		if g.taping {
+			g.noCell()
+		}
 		return
 	}
 	g.value(e)
@@ -767,6 +891,14 @@ func (g *generator) value(e Expr) {
 		g.flow(f)
 	} else if g.taping && e.typ().num() == Number {
 		g.number(e)
+		switch e.(type) {
+		case *Binary, *Call:
+			if e.from() == Float {
+				g.narrow(Float)
+			}
+		}
+	} else if g.taping && e.typ().isVec() {
+		g.vector(e)
 	} else {
 		g.plain(e)
 	}
@@ -791,6 +923,10 @@ func (g *generator) plain(e Expr) {
 	case *TemplateLit:
 		g.concat(e.Parts, "", "to_words")
 	case *ArrayLit:
+		if e.T.isVec() {
+			g.packing(e.Elems, nil)
+			return
+		}
 		arr := g.temp(Boolean)
 		if e.Dims != nil {
 			for _, n := range e.Dims {
@@ -806,7 +942,7 @@ func (g *generator) plain(e Expr) {
 			g.op("local.get", arr)
 			g.op("i32.load", 8)
 			g.value(x)
-			if g.taping && x.typ() == Number {
+			if g.taping && x.typ().celled() {
 				g.callKernel("ad_still")
 			}
 			g.storeElem(e.T, i<<e.T.elem().shift())
@@ -823,7 +959,7 @@ func (g *generator) plain(e Expr) {
 		if g.taping {
 			g.tapeCall(e.Fn, len(e.Vars), func(i int) {
 				g.getVar(e.Vars[i])
-				if e.Vars[i].Type.num() == Number {
+				if e.Vars[i].Type.celled() {
 					g.setCell(g.cellOf(e.Vars[i]))
 				}
 			})
@@ -831,8 +967,11 @@ func (g *generator) plain(e Expr) {
 		}
 		for _, v := range e.Vars {
 			g.getVar(v)
+			if e.Fn.Declared {
+				g.boxed(v.Type)
+			}
 		}
-		g.op("call", g.user[e.Fn])
+		g.callUser(e.Fn)
 		g.checkFault(e.Fn)
 	case *Salvage:
 		g.salvage(e)
@@ -843,18 +982,24 @@ func (g *generator) plain(e Expr) {
 		g.makeArchetype(e.T, len(e.Fields))
 		g.op("local.set", archetype)
 		for _, f := range e.Fields {
+			place := g.fieldAt(e.T, f.Index)
 			g.op("local.get", archetype)
 			g.expr(f.Value)
-			g.store(f.Value.typ(), f.Index*8)
+			g.store(f.Value.typ(), place)
 			if g.taping && f.Value.typ() == Number {
 				g.op("local.get", archetype)
-				g.op("i32.const", f.Index*8)
+				g.op("i32.const", place)
 				g.op("i32.add")
 				g.callKernel("ad_store")
+			} else if g.taping && f.Value.typ().isVec() {
+				g.op("local.get", archetype)
+				g.op("i32.const", place)
+				g.op("i32.add")
+				g.callKernel("ad_vstore:%d", f.Value.typ().lanes())
 			}
 			g.filled(f.Value, func() {
 				g.op("local.get", archetype)
-				g.op("i32.const", f.Index*8)
+				g.op("i32.const", place)
 				g.op("i32.add")
 			})
 		}
@@ -879,19 +1024,33 @@ func (g *generator) plain(e Expr) {
 			g.op("i32.eqz")
 		case "-":
 			g.expr(e.X)
-			if e.T.isTensor() {
+			if e.T.isVec() {
+				g.op("f32x4.neg")
+			} else if e.T.isTensor() || e.T == Mat4 {
 				reuse := 0
 				if isFresh(e.X) {
 					reuse = 1
 				}
 				g.op("i32.const", reuse)
 				g.callKernel("un:neg:%d", e.T.rank())
+			} else if e.From == Int {
+				x := g.temp(Boolean)
+				g.toInt(true)
+				g.op("local.set", x)
+				g.op("i32.const", 0)
+				g.op("local.get", x)
+				g.op("i32.sub")
+				g.op("f64.convert_i32_s")
+				g.release(Boolean, x)
+			} else if e.From == Float {
+				g.demote()
+				g.op("f32.neg")
+				g.op("f64.promote_f32")
 			} else {
 				g.op("f64.neg")
 			}
 		case "~":
-			g.expr(e.X)
-			g.call("to_int")
+			g.whole(e.X)
 			g.op("i32.const", -1)
 			g.op("i32.xor")
 			g.op("f64.convert_i32_s")
@@ -909,10 +1068,40 @@ func (g *generator) plain(e Expr) {
 			g.call("concat")
 			return
 		}
+		t := e.From
+		if signOps[e.Op] != "" {
+			t = shared32(e.L, e.R)
+		}
+		if (t == Int || t == Float && numericOps[e.Op] != "") && e.L.typ() == Number && e.R.typ() == Number {
+			g.push32(e.L, t)
+			g.binary32(e.Op, t, e.R)
+			return
+		}
+		if bitwiseOps[e.Op] != "" && e.T == Number {
+			g.whole(e.L)
+			g.whole(e.R)
+			g.op(bitwiseOps[e.Op])
+			if e.Op == ">>>" {
+				g.op("f64.convert_i32_u")
+			} else {
+				g.op("f64.convert_i32_s")
+			}
+			return
+		}
 		g.binary(e.Op, e.L.typ(), e.R.typ(), func() { g.expr(e.L) }, func() { g.expr(e.R) })
 	case *Logical:
 		g.logical(e)
 	case *Ternary:
+		if e.From == Int && !g.taping {
+			g.cond(e.Cond)
+			g.op("if", valI32)
+			g.whole(e.Then)
+			g.op("else")
+			g.whole(e.Else)
+			g.op("end")
+			g.op("f64.convert_i32_s")
+			return
+		}
 		g.cond(e.Cond)
 		g.op("if", int(valType(e.T)))
 		g.expr(e.Then)
@@ -947,7 +1136,12 @@ func (g *generator) plain(e Expr) {
 		}
 		if e.Field >= 0 {
 			g.expr(e.X)
-			g.load(e.T, e.Field*8)
+			g.load(e.T, g.placeOf(e))
+			return
+		}
+		if e.Lanes != nil {
+			g.expr(e.X)
+			g.swizzle(e.Lanes)
 			return
 		}
 		if v, ok := mathConst[e.Name]; ok {
@@ -1032,11 +1226,15 @@ func (g *generator) binary(op string, l, r Type, left, right func()) {
 		g.call("concat")
 		return
 	}
+	if l.isFixed() || r.isFixed() {
+		g.smallBinary(op, l, r, left, right)
+		return
+	}
 	left()
 	if ins := bitwiseOps[op]; ins != "" {
-		g.call("to_int")
+		g.toInt(false)
 		right()
-		g.call("to_int")
+		g.toInt(false)
 		g.op(ins)
 		if op == ">>>" {
 			g.op("f64.convert_i32_u")
@@ -1075,11 +1273,17 @@ func (g *generator) compound(e *Assign, old func()) {
 		g.call("concat")
 		return
 	}
-	if g.taping && e.T.num() == Number && mathDerivatives[strings.ReplaceAll(e.Op, "**", "pow")].x != "" {
+	if g.taping && e.T.num() == Number && shared32(e.Target, e.Value) != Int && mathDerivatives[strings.ReplaceAll(e.Op, "**", "pow")].x != "" {
 		g.arithOp(e.Op, old, func() { g.expr(e.Value) })
 		return
 	}
-	g.binary(e.Op, e.Target.typ(), e.Value.typ(), old, func() { g.expr(e.Value) })
+	if t := shared32(e.Target, e.Value); e.T == Number && (t == Int && e.Op != "/" && (numericOps[e.Op] != "" || bitwiseOps[e.Op] != "" && e.Op != ">>>" || e.Op == "%") ||
+		t == Float && numericOps[e.Op] != "") {
+		old()
+		g.binary32(e.Op, t, e.Value)
+	} else {
+		g.binary(e.Op, e.Target.typ(), e.Value.typ(), old, func() { g.expr(e.Value) })
+	}
 	if g.taping && e.T.num() == Number {
 		g.noCell()
 	}
@@ -1117,17 +1321,25 @@ func (g *generator) assign(e *Assign, want bool) {
 		return
 	}
 	round := func() { // the value may not be meant for this place yet
-		if e.Op != "" || e.Value.from() != e.Target.as() {
+		if e.Op != "" || e.Value.from() != e.Target.as() && !(e.Target.as() == Int && e.Value.from().isWhole()) {
 			g.narrow(e.Target.as())
 		}
 	}
-	if id, ok := e.Target.(*Ident); ok {
+	target, lane := e.Target, -1
+	if m, ok := target.(*Member); ok && m.Lanes != nil {
+		target, lane = m.X, m.Lanes[0]
+		if id, ok := target.(*Ident); ok {
+			g.setLane(e, id.Var, lane, round, want)
+			return
+		}
+	}
+	if id, ok := target.(*Ident); ok {
 		if e.Op == "" {
 			g.expr(e.Value)
 		} else {
 			g.compound(e, func() {
 				g.getVar(id.Var)
-				if g.taping && !id.Var.Global && id.Var.Type.num() == Number {
+				if g.taping && !id.Var.Global && id.Var.Type.celled() {
 					g.setCell(g.cellOf(id.Var))
 				} else if g.taping {
 					g.noCell()
@@ -1143,8 +1355,14 @@ func (g *generator) assign(e *Assign, want bool) {
 		g.notifyVar(id.Var)
 		return
 	}
-	if m, ok := e.Target.(*Member); ok {
-		archetype, val := g.temp(Boolean), g.temp(m.T)
+	if m, ok := target.(*Member); ok {
+		place, t := g.placeOf(m), m.T
+		load, store := func() { g.load(t, place) }, func() { g.store(t, place) }
+		if lane >= 0 {
+			place, t = place+4*lane, Number
+			load, store = func() { g.laneAt(place) }, func() { g.storeElem("float[]", place) }
+		}
+		archetype, val := g.temp(Boolean), g.temp(t)
 		g.expr(m.X)
 		g.op("local.tee", archetype)
 		if e.Op == "" {
@@ -1152,12 +1370,16 @@ func (g *generator) assign(e *Assign, want bool) {
 		} else {
 			g.compound(e, func() {
 				g.op("local.get", archetype)
-				g.load(m.T, m.Field*8)
-				if g.taping && m.T == Number {
+				load()
+				if g.taping && t.celled() {
 					g.op("local.get", archetype)
-					g.op("i32.const", m.Field*8)
+					g.op("i32.const", place)
 					g.op("i32.add")
-					g.callKernel("ad_field")
+					if t.isVec() {
+						g.callKernel("ad_vfield:%d", t.lanes())
+					} else {
+						g.callKernel("ad_field")
+					}
 				}
 			})
 		}
@@ -1165,35 +1387,63 @@ func (g *generator) assign(e *Assign, want bool) {
 		if want {
 			g.op("local.tee", val)
 		}
-		g.store(m.T, m.Field*8)
-		if g.taping && m.T == Number {
+		store()
+		if g.taping && t.celled() {
 			g.op("local.get", archetype)
-			g.op("i32.const", m.Field*8)
+			g.op("i32.const", place)
 			g.op("i32.add")
-			g.callKernel("ad_store")
+			if t.isVec() {
+				g.callKernel("ad_vstore:%d", t.lanes())
+			} else {
+				g.callKernel("ad_store")
+			}
 		}
 		if want {
 			g.op("local.get", val)
 		}
 		g.escapes(m.T, func() {
 			g.op("local.get", archetype)
-			g.op("i32.const", m.Field*8)
+			g.op("i32.const", place)
 			g.op("i32.add")
 		})
 		g.notifyField(m)
 		g.release(Boolean, archetype)
-		g.release(m.T, val)
+		g.release(t, val)
 		return
 	}
-	ix := e.Target.(*Index)
-	t := ix.X.typ()
-	arr, val := g.temp(t), g.temp(ix.T)
+	ix := target.(*Index)
+	t, kind := ix.X.typ(), ix.T
+	load, store := func() { g.loadElem(t) }, func() { g.storeElem(t, 0) }
+	if lane >= 0 {
+		kind = Number
+		load, store = func() { g.laneAt(4 * lane) }, func() { g.storeElem("float[]", 4*lane) }
+	}
+	small := Type("") // the value does not need more bits than its place
+	if !want && !g.taping && lane < 0 && (t.elem() == Float || t.elem().isWhole()) {
+		small, kind = t.elem(), Boolean
+		if small == Float {
+			kind = single
+		}
+	}
+	arr, val := g.temp(t), g.temp(kind)
 	g.expr(ix.X)
 	g.op("local.set", arr)
 	var at []int
-	for _, x := range append([]Expr{ix.I}, ix.More...) {
-		i := g.temp(Number)
-		g.expr(x)
+	indices := append([]Expr{ix.I}, ix.More...)
+	if _, _, ok := g.counterOf(ix); ok {
+		indices = nil
+	}
+	at32 := Number
+	if g.hasWhole(ix) {
+		at32 = Boolean
+	}
+	for _, x := range indices {
+		i := g.temp(at32)
+		if at32 == Boolean {
+			g.whole(x)
+		} else {
+			g.expr(x)
+		}
 		g.op("local.set", i)
 		at = append(at, i)
 	}
@@ -1204,12 +1454,18 @@ func (g *generator) assign(e *Assign, want bool) {
 		}
 		g.address(ix, writes)
 	}
-	if e.Op == "" {
+	if e.Op == "" && small == Float {
+		g.single(e.Value)
+		g.op("f64.promote_f32")
+	} else if e.Op == "" && small != "" {
+		g.whole(e.Value)
+		g.op("f64.convert_i32_s")
+	} else if e.Op == "" {
 		g.expr(e.Value)
 	} else {
 		g.compound(e, func() {
 			address(false)
-			g.loadElem(t)
+			load()
 			if g.taping {
 				g.noCell() // address(true) makes sure of that
 			}
@@ -1218,12 +1474,21 @@ func (g *generator) assign(e *Assign, want bool) {
 	if g.taping && ix.T == Number && t.elem() != Float {
 		g.callKernel("ad_still")
 	}
+	if g.taping && ix.T.isVec() {
+		g.op("local.get", arr)
+		g.callKernel("ad_touch")
+	}
 	if want {
 		round() // otherwise storing it does
 	}
+	if small == Float {
+		g.demote()
+	} else if small != "" {
+		g.toInt(false)
+	}
 	g.op("local.set", val)
 	// Only now compute the address: evaluating the value may have moved the data.
-	address(true)
+	address(lane < 0)
 	if g.regions && g.isPointer(ix.T) {
 		slot := g.temp(Boolean)
 		g.op("local.tee", slot)
@@ -1231,9 +1496,12 @@ func (g *generator) assign(e *Assign, want bool) {
 		g.storeElem(t, 0)
 		g.escapes(ix.T, func() { g.op("local.get", slot) })
 		g.release(Boolean, slot)
+	} else if small != "" {
+		g.op("local.get", val)
+		g.op(map[Type]string{Float: "f32.store", Int: "i32.store", Byte: "i32.store8", Tiny: "i32.store8"}[small])
 	} else {
 		g.op("local.get", val)
-		g.storeElem(t, 0)
+		store()
 	}
 	if want {
 		g.op("local.get", val)
@@ -1241,13 +1509,78 @@ func (g *generator) assign(e *Assign, want bool) {
 	g.notify(arraySource(t))
 	g.release(t, arr)
 	for _, i := range at {
-		g.release(Number, i)
+		g.release(at32, i)
 	}
-	g.release(ix.T, val)
+	g.release(kind, val)
+}
+
+// laneAt reads a lane of a small vector in memory.
+func (g *generator) laneAt(offset int) {
+	g.op("f32.load", offset)
+	g.op("f64.promote_f32")
+}
+
+// laneCell sets the cell of a lane of a variable.
+func (g *generator) laneCell(v *Var, lane int) {
+	if v.Global {
+		g.noCell()
+		return
+	}
+	g.op("local.get", g.cellOf(v))
+	g.callKernel("ad_lane:%d", lane)
+}
+
+// setLane assigns to a lane of a variable.
+func (g *generator) setLane(e *Assign, v *Var, lane int, round func(), want bool) {
+	val := g.temp(Number)
+	if e.Op == "" {
+		g.expr(e.Value)
+	} else {
+		g.compound(e, func() {
+			g.getVar(v)
+			g.getLane(lane)
+			if g.taping {
+				g.laneCell(v, lane)
+			}
+		})
+	}
+	round()
+	g.op("local.set", val)
+	if g.taping {
+		cell := g.temp(Boolean)
+		g.loadCell(cell)
+		if v.Global {
+			g.op("i32.const", 0)
+		} else {
+			g.op("local.get", g.cellOf(v))
+		}
+		g.op("local.get", cell)
+		g.callKernel("ad_with:%d", lane)
+		g.keepCell(v)
+		g.setCell(cell)
+		g.release(Boolean, cell)
+	}
+	g.getVar(v)
+	g.op("local.get", val)
+	g.demote()
+	g.op("f32x4.replace_lane", lane)
+	g.setVar(v)
+	if want {
+		g.op("local.get", val)
+	}
+	g.release(Number, val)
+	g.notifyVar(v)
 }
 
 func (g *generator) update(e *Update, want bool) {
 	step := func() {
+		if e.Target.as() == Int {
+			g.toInt(true)
+			g.op("i32.const", 1)
+			g.op(map[string]string{"+": "i32.add", "-": "i32.sub"}[e.Op])
+			g.op("f64.convert_i32_s")
+			return
+		}
 		g.f64(1)
 		g.op(numericOps[e.Op])
 		g.narrow(e.Target.as())
@@ -1265,20 +1598,36 @@ func (g *generator) update(e *Update, want bool) {
 		g.notifyVar(id.Var)
 		return
 	}
+	target, lane := e.Target, -1
+	if m, ok := target.(*Member); ok && m.Lanes != nil {
+		target, lane = m.X, m.Lanes[0]
+		if id, ok := target.(*Ident); ok {
+			one := &Assign{exprBase: e.exprBase, Op: e.Op, Target: e.Target, Value: numLit(1)}
+			if want && !e.Prefix {
+				g.getVar(id.Var)
+				g.getLane(lane)
+			}
+			g.setLane(one, id.Var, lane, func() { g.narrow(Float) }, want && e.Prefix)
+			if g.taping && want {
+				g.laneCell(id.Var, lane)
+			}
+			return
+		}
+	}
 	addr, old := g.temp(Boolean), g.temp(Number)
 	var changed source
 	of := Type("number[]") // how the number is stored
-	if m, ok := e.Target.(*Member); ok {
+	if m, ok := target.(*Member); ok {
 		changed = fieldSource(m.X.typ(), m.Name)
 		g.expr(m.X)
-		g.op("i32.const", m.Field*8)
+		g.op("i32.const", g.placeOf(m))
 		g.op("i32.add")
 	} else {
-		ix := e.Target.(*Index)
+		ix := target.(*Index)
 		of = ix.X.typ()
 		changed = arraySource(of)
 		g.expr(ix.X)
-		if g.taping && of.elem() == Float {
+		if g.taping && (of.elem() == Float || of.elem().isVec()) {
 			arr := g.temp(Boolean)
 			g.op("local.tee", arr)
 			g.noCell()
@@ -1288,6 +1637,11 @@ func (g *generator) update(e *Update, want bool) {
 		}
 		g.indices(ix)
 		g.address(ix, false)
+	}
+	if lane >= 0 {
+		of = "float[]"
+		g.op("i32.const", 4*lane)
+		g.op("i32.add")
 	}
 	g.op("local.tee", addr)
 	g.op("local.get", addr)
@@ -1352,7 +1706,7 @@ func (g *generator) callExpr(e *Call) {
 	}
 	if e.Fn != nil && g.taping {
 		g.tapeCall(e.Fn, len(e.Args), func(i int) { g.expr(e.Args[i]) })
-		if e.Fn.Declared && e.T.num() == Number {
+		if e.Fn.Declared && e.T.celled() {
 			g.noCell()
 		}
 		return
@@ -1360,12 +1714,19 @@ func (g *generator) callExpr(e *Call) {
 	if e.Fn != nil {
 		for _, a := range e.Args {
 			g.expr(a)
+			if e.Fn.Declared {
+				g.boxed(a.typ())
+			}
 		}
-		g.op("call", g.user[e.Fn])
+		g.callUser(e.Fn)
 		g.checkFault(e.Fn)
 		return
 	}
 	if name, ok := strings.CutPrefix(e.Builtin, "Math."); ok {
+		if e.From != "" && (!g.taping || e.From == Int) {
+			g.math32(e, name)
+			return
+		}
 		for i, a := range e.Args {
 			g.expr(a)
 			if i > 0 && mathNative[name] != "" { // variadic min and max
@@ -1383,9 +1744,38 @@ func (g *generator) callExpr(e *Call) {
 		g.gridCall(e)
 		return
 	}
+	if strings.HasPrefix(e.Builtin, "lane.") {
+		g.laneCall(e)
+		return
+	}
 	switch e.Builtin {
+	case "pack":
+		switch {
+		case e.T.isVec():
+			g.packing(e.Args, nil)
+		case len(e.Args) == 1:
+			g.expr(e.Args[0])
+			if e.Args[0].typ() != Mat4 {
+				g.callKernel("check4")
+				g.callKernel("copy:2:2")
+			}
+		case g.taping:
+			g.tapeRows(e.Args)
+		default:
+			for _, a := range e.Args {
+				g.expr(a)
+			}
+			g.callKernel("rows4")
+		}
+		return
 	case "$room":
 		g.room(e)
+		return
+	case "$behold": // the host looks where the list is
+		g.expr(e.Args[0])
+		g.expr(e.Args[1])
+		g.op("i32.trunc_sat_f64_s")
+		g.call("behold")
 		return
 	case "gradient", "zeros", "descend", "adam":
 		g.learningCall(e)
@@ -1440,7 +1830,7 @@ func (g *generator) callExpr(e *Call) {
 		val, slot := g.temp(t), g.temp(Boolean)
 		g.expr(e.Args[0])
 		g.op("local.set", val)
-		g.op("i32.const", 8)
+		g.op("i32.const", 8*t.slots())
 		g.call("alloc")
 		g.op("local.tee", slot)
 		g.op("local.get", val)
@@ -1511,6 +1901,10 @@ func (g *generator) callExpr(e *Call) {
 		if g.taping && t == Number && recv.typ().elem() != Float {
 			g.callKernel("ad_still")
 		}
+		if g.taping && t.isVec() {
+			g.op("local.get", arr)
+			g.callKernel("ad_touch")
+		}
 		g.op("local.get", arr)
 		g.arr("slot", recv.typ())
 		if g.regions && g.isPointer(t) {
@@ -1532,6 +1926,14 @@ func (g *generator) callExpr(e *Call) {
 		g.release(t, val)
 	case "array.pop":
 		g.expr(recv)
+		if g.taping && recv.typ().elem().isVec() {
+			arr := g.temp(Boolean)
+			g.op("local.tee", arr)
+			g.noCell()
+			g.op("local.get", arr)
+			g.callKernel("ad_touch")
+			g.release(Boolean, arr)
+		}
 		g.arr("pop", recv.typ())
 		g.loadElem(recv.typ())
 		g.notify(arraySource(recv.typ()))

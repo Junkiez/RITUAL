@@ -13,33 +13,68 @@ import (
 )
 
 // Grid is a matrix of a program, or something with more directions. It holds
-// Floats for float[,] and half[,], Bytes for byte[,] and Tinies for tiny[,], row by
+// Floats for float[,] and half[,], Ints for int[,], Bytes for byte[,] and Tinies for tiny[,], row by
 // row. A slice of rows, such as [][]float32, can be used instead of one.
 type Grid struct {
 	Shape  []int
 	Floats []float32
+	Ints   []int32
 	Bytes  []byte
 	Tinies []int8
 }
 
-func isGrid(t string) bool   { return strings.HasSuffix(t, ",]") }
+// A small vector is a list of floats outside. In the program it has no header, and is
+// right inside what has it; its bits here are its address. See compiler/lanes.go.
+const mat4 = "float4x4"
+
+func isVec(t string) bool { return t == "float2" || t == "float3" || t == "float4" }
+
+// sizeOf is what a value takes in an archetype or array, in bytes.
+func sizeOf(t string) uint32 {
+	if t == "float3" || t == "float4" {
+		return 16
+	}
+	return 8
+}
+
+// checkSize makes sure that a small vector has the right one.
+func checkSize(n int, t string) error {
+	if isVec(t) && n != int(t[5]-'0') {
+		return fmt.Errorf("a %s has %c numbers, got %d", t, t[5], n)
+	}
+	return nil
+}
+
+func isGrid(t string) bool   { return strings.HasSuffix(t, ",]") || t == mat4 }
 func isNumber(t string) bool { return t == "number" || isSmall(t) }
-func isSmall(t string) bool  { return t == "float" || t == "half" || t == "byte" || t == "tiny" }
+func isSmall(t string) bool {
+	return t == "float" || t == "half" || t == "int" || t == "byte" || t == "tiny"
+}
 
 // base returns what a list or grid holds in the end.
-func base(t string) string { return t[:max(strings.IndexByte(t, '['), 0)] }
+func base(t string) string {
+	if t == mat4 {
+		return "float"
+	}
+	return t[:max(strings.IndexByte(t, '['), 0)]
+}
 
 // isPacked reports whether t is an array or grid of floats, bytes or the like.
-func isPacked(t string) bool { return isSmall(base(t)) && strings.Count(t, "[") == 1 }
+func isPacked(t string) bool { return isSmall(base(t)) && strings.Count(t, "[") == 1 || t == mat4 }
 
-func rank(t string) int { return 1 + strings.Count(t, ",") }
+func rank(t string) int {
+	if t == mat4 {
+		return 2
+	}
+	return 1 + strings.Count(t, ",")
+}
 
 // elemSize is the size in bytes of what an array or grid of type t holds.
 func elemSize(t string) int {
 	switch {
 	case !isPacked(t):
-		return 8
-	case base(t) == "float":
+		return int(sizeOf(elem(t)))
+	case base(t) == "float", base(t) == "int":
 		return 4
 	case base(t) == "half":
 		return 2
@@ -76,6 +111,8 @@ func fit(x float64, t string) float64 {
 		return float64(float32(x))
 	case "half":
 		return float64(fromHalf(toHalf(float32(x))))
+	case "int":
+		return float64(toInt(x))
 	case "byte":
 		return float64(toByte(x))
 	case "tiny":
@@ -87,6 +124,9 @@ func fit(x float64, t string) float64 {
 // checkSmall says why a number from outside is no t, if so.
 func checkSmall(x float64, t string) error {
 	whole := x == math.Trunc(x)
+	if t == "int" && !(whole && x >= math.MinInt32 && x <= math.MaxInt32) {
+		return errors.New("expected an int (-2147483648 to 2147483647)")
+	}
 	if t == "byte" && !(whole && x >= 0 && x <= 255) {
 		return errors.New("expected a byte (0 to 255)")
 	}
@@ -102,6 +142,14 @@ func toByte(x float64) byte {
 		return 0
 	}
 	return byte(int64(math.Mod(math.Trunc(x), 256)))
+}
+
+// toInt does that for an int.
+func toInt(x float64) int32 {
+	if math.IsNaN(x) || math.IsInf(x, 0) {
+		return 0
+	}
+	return int32(int64(math.Mod(math.Trunc(x), 1<<32)))
 }
 
 // short leaves out the digits of a float or half that only come from rounding.
@@ -137,6 +185,8 @@ func listOf(v any) (list, bool) {
 		return list{len(v), func(i int) any { return v[i] }}, true
 	case []float32:
 		return list{len(v), func(i int) any { return float64(v[i]) }}, true
+	case []int32:
+		return list{len(v), func(i int) any { return float64(v[i]) }}, true
 	case []byte:
 		return list{len(v), func(i int) any { return float64(v[i]) }}, true
 	case []int8:
@@ -155,6 +205,8 @@ func listOf(v any) (list, bool) {
 			switch {
 			case v.Bytes != nil:
 				row.Bytes = v.Bytes[from:to]
+			case v.Ints != nil:
+				row.Ints = v.Ints[from:to]
 			case v.Tinies != nil:
 				row.Tinies = v.Tinies[from:to]
 			default:
@@ -174,6 +226,8 @@ func (g *Grid) data() any {
 	switch {
 	case g.Bytes != nil:
 		return g.Bytes
+	case g.Ints != nil:
+		return g.Ints
 	case g.Tinies != nil:
 		return g.Tinies
 	}
@@ -200,6 +254,11 @@ func (l *lifter) packed(ptr uint32, t string) any {
 		g.Floats = make([]float32, n)
 		for i := range g.Floats {
 			g.Floats[i] = fromHalf(binary.LittleEndian.Uint16(raw[2*i:]))
+		}
+	case "int":
+		g.Ints = make([]int32, n)
+		for i := range g.Ints {
+			g.Ints[i] = int32(binary.LittleEndian.Uint32(raw[4*i:]))
 		}
 	case "byte":
 		g.Bytes = append(make([]byte, 0, n), raw...)
@@ -265,6 +324,8 @@ func numbers(v reflect.Value, shape []int, add func(float64)) error {
 // count returns how many numbers of a kind there are.
 func (g *Grid) count(kind string) int {
 	switch kind {
+	case "int":
+		return len(g.Ints)
 	case "byte":
 		return len(g.Bytes)
 	case "tiny":
@@ -275,6 +336,14 @@ func (g *Grid) count(kind string) int {
 
 // toGrid makes a grid, or for a plain array one with a single size, of a Go value.
 func toGrid(v reflect.Value, t string) (*Grid, error) {
+	g, err := anyGrid(v, t)
+	if err == nil && t == mat4 && !slices.Equal(g.Shape, []int{4, 4}) {
+		return nil, errors.New("a float4x4 has 4 rows with 4 numbers each")
+	}
+	return g, err
+}
+
+func anyGrid(v reflect.Value, t string) (*Grid, error) {
 	g := &Grid{}
 	kind := base(t)
 	isFloat := kind == "float" || kind == "half"
@@ -282,6 +351,10 @@ func toGrid(v reflect.Value, t string) (*Grid, error) {
 	case []float32:
 		if isFloat && rank(t) == 1 {
 			return &Grid{Shape: []int{len(x)}, Floats: x}, nil
+		}
+	case []int32:
+		if kind == "int" && rank(t) == 1 {
+			return &Grid{Shape: []int{len(x)}, Ints: x}, nil
 		}
 	case []byte:
 		if kind == "byte" && rank(t) == 1 {
@@ -322,6 +395,8 @@ func toGrid(v reflect.Value, t string) (*Grid, error) {
 		switch {
 		case isFloat:
 			g.Floats = append(g.Floats, float32(x))
+		case kind == "int":
+			g.Ints = append(g.Ints, toInt(x))
 		case kind == "byte":
 			g.Bytes = append(g.Bytes, toByte(x))
 		default:
@@ -362,6 +437,10 @@ func (l *lowerer) packed(v reflect.Value, t string) (uint64, error) {
 	if n > 0 {
 		mem := l.p.memory()[data:]
 		switch base(t) {
+		case "int":
+			for i, x := range g.Ints {
+				binary.LittleEndian.PutUint32(mem[4*i:], uint32(x))
+			}
 		case "byte":
 			copy(mem, g.Bytes)
 		case "tiny":

@@ -14,7 +14,8 @@ ritual ofFlow(f: Flow): Node[] {
 
 ritual instead(n: Node): Flow? {
   divine (n) {
-    NumLit, StrLit, BoolLit, VoidLit, TemplateLit, ArrayLit, ArchetypeLit, Ident, Unary, Binary, Logical, Ternary, Lambda, Pass, Salvage, Coven, CharmArg, Held => give void;
+    NumLit, StrLit, BoolLit, VoidLit, TemplateLit, ArrayLit, Ident, Unary, Binary, Logical, Ternary, Lambda, Pass, Salvage, Coven, CharmArg, Held => give void;
+    ArchetypeLit x => give x.swap;
     Assign x => give x.swap;
     Update x => give x.swap;
     Index x => give x.swap;

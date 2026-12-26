@@ -2,9 +2,9 @@
 
 summon { Kind, Pos, Problem } from "./lexer.rit";
 summon {
-  Archetype, Bury, Expr, Func, Ident, Program, Runes, Spirit, Stmt, Var, VarDecl, Lambda, assign, binary, declarator, ident, numLit, update
+  Archetype, Bury, Expr, Func, Ident, Program, Runes, Shader, Spirit, Stmt, Var, VarDecl, Lambda, assign, binary, declarator, ident, numLit, update
 } from "./tree.rit";
-summon { artifact, base, elem, isArray, isGrid, isMaybe, isSmall, isTome, nothing, num } from "./types.rit";
+summon { artifact, base, elem, isArray, isFixed, isGrid, isMaybe, isSmall, isTome, isVec, nothing, num, slots } from "./types.rit";
 summon { bad, key, typeNamed } from "./program.rit";
 summon { nodesOf } from "./walk.rit";
 
@@ -30,6 +30,10 @@ reveal archetype Checker {
   burying: thuth,
   matmul: thuth,               // whether several cores may help
   gradients: Gradient[],
+  gpu: Stmt[],                 // chants with @gpu
+  shaded: thuth,               // whether one of them can go to the graphics card
+  scripts: Shader[],           // their shaders
+  beholds: thuth,              // whether it shows pictures
   arms: Func[], buries: Bury[],
   instances,                   // of rituals for any type
   known: Fact[],               // the last one about a variable counts
@@ -74,7 +78,7 @@ reveal ritual enter(c: Checker, name: words, pos: Pos, t: words, fixed: thuth): 
   ask (c.scope.vars.has(k)) falter bad(pos, `'${name}' is already declared in this scope`);
   ask (outermost && (c.funcs.has(k) || c.prog.templates.has(k))) falter bad(pos, `'${name}' is already declared as a ritual`);
   ask (outermost) notNamed(c, name, pos);
-  immortal v = evoke Var { name, t, fixed, global: outermost, index: outermost ? c.globals.length : c.fn.locals.length, fn: outermost ? void : c.fn, captured: no };
+  immortal v = evoke Var { name, t, fixed, global: outermost, index: outermost ? c.globals.length : c.fn.locals.length, fn: outermost ? void : c.fn, captured: no, whole: 0, value: NaN, start: void };
   ask (outermost) c.globals.push(v);
   else c.fn.locals.push(t);
   c.scope.vars[k] = v;
@@ -86,7 +90,7 @@ reveal ritual enter(c: Checker, name: words, pos: Pos, t: words, fixed: thuth): 
 // A local variable without a name.
 reveal ritual hidden(c: Checker, t: words): Var {
   c.fn.locals.push(t);
-  give evoke Var { name: " ", t, fixed: no, global: no, index: c.fn.locals.length - 1, fn: c.fn, captured: no };
+  give evoke Var { name: " ", t, fixed: no, global: no, index: c.fn.locals.length - 1, fn: c.fn, captured: no, whole: 0, value: NaN, start: void };
 }
 
 // Notes that a value comes from a place of type t, and gives the type to work with.
@@ -133,7 +137,7 @@ reveal ritual isNumbers(t: words): thuth { give isGrid(t) || isArray(t) && num(e
 
 // Whether t was declared with "runes", "archetype" or "spirit".
 reveal ritual isDeclared(t: words): thuth {
-  give !isArray(t) && !isGrid(t) && t !== "number" && !isSmall(t) && t !== "thuth" && t !== "words" && t !== "void";
+  give !isArray(t) && !isGrid(t) && !isFixed(t) && t !== "number" && !isSmall(t) && t !== "thuth" && t !== "words" && t !== "void";
 }
 
 reveal ritual fieldOf(r: Archetype, name: words): number { give r.fields.findIndex(f => f.name === name); }
@@ -167,7 +171,7 @@ reveal ritual joined(c: Checker, t: words, u: words, hint: words): words {
   ask (hint !== "" && becomes(c, t, hint) && becomes(c, u, hint)) give hint;
   ask (t === nothing || u === nothing) {
     immortal one = t === nothing ? u : t;
-    give num(one) === "number" || one === "thuth" || c.runes.has(one) ? "" : base(one) + "?";
+    give num(one) === "number" || one === "thuth" || isFixed(one) || c.runes.has(one) ? "" : base(one) + "?";
   }
   give becomes(c, t, u) ? u : becomes(c, u, t) ? t : "";
 }
@@ -264,7 +268,17 @@ reveal ritual shared(c: Checker, s: Spirit, name: words, pos: Pos): number falte
     ask (r.fields[i].t !== first.fields[place].t) falter bad(pos, `the field '${name}' is ${first.fields[place].t} in ${one}, but ${r.fields[i].t} in ${o.name}`);
     ask (i !== place) falter bad(pos, `the field '${name}' has to be at the same place in all of them, but it is number ${place + 1} in ${one} and number ${i + 1} in ${o.name}`);
   }
+  chant (immortal o of s.of) ask (slotAt(c.archetypes[o.t], place) !== slotAt(first, place)) {
+    falter bad(pos, `the field '${name}' has to be at the same place in all of them, but what comes before it takes more room in one of ${one} and ${o.name}; put it first`);
+  }
   give place;
+}
+
+// Where a field of an archetype is, in units of 8 bytes.
+reveal ritual slotAt(r: Archetype, i): number {
+  mortal n = 0;
+  chant (mortal k = 0; k < i; k++) n += slots(r.fields[k].t);
+  give n;
 }
 
 // ---- What is known ----
@@ -354,7 +368,7 @@ ritual lookInside(out: tome<words, thuth>, l: Lambda) {
 
 // Whether a t has floats, which a gradient is about. The others, such as numbers, are settings.
 reveal ritual learns(c: Checker, t: words, seen: tome<words, thuth>): thuth {
-  ask (t === "float" || isFloats(t)) give yes;
+  ask (t === "float" || isFloats(t) || isFixed(t)) give yes;
   ask (isNumbers(t)) give no;
   ask (isArray(t)) give learns(c, elem(t), seen);
   ask (seen.has(t)) give no;

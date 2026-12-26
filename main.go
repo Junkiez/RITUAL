@@ -2,9 +2,12 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"fmt"
+	"image"
+	"image/png"
 	"log"
 	"mime"
 	"net/http"
@@ -18,19 +21,22 @@ import (
 	"ritual/compiler"
 	"ritual/gpu"
 	"ritual/host"
+	"ritual/lsp"
 	"ritual/realm"
 )
 
 const usage = `usage:
   ritual build <file.rit> [-o out.wasm] [-gpu off|auto|on]
                                           compile to out.wasm, out.js and out.d.ts
-  ritual run <file.rit> [-cores n] [-gpu off|auto|on] [-files folder] [-readonly]
-                                          run it here, without a browser; it sees no files but those in the folder
+  ritual run <file.rit> [-cores n] [-gpu off|auto|on] [-files folder] [-readonly] [-picture out.png]
+                                          run it here, without a browser; it sees no files but those in the folder,
+                                          and the last picture that it shows goes to out.png
   ritual realm <realm.json>               run isolated services; see examples/realm
   ritual serve [dir] [-addr host:port]    serve a directory (default: web, localhost:8080)
+  ritual lsp                              talk to an editor, which starts this itself
 
--gpu says whether big matrices may be multiplied on the graphics card: off (default),
-auto (where it is faster) or on (always, and it is an error if there is none)`
+-gpu says whether the graphics card may multiply big matrices and do chants with @gpu:
+off (default), auto (where it is faster) or on (always, and it is an error if there is none)`
 
 func main() {
 	if len(os.Args) < 2 {
@@ -48,13 +54,14 @@ func main() {
 		}
 		build(in, out, mode)
 	case "run":
-		file, flags := parseArgs(os.Args[2:], "-cores", "-gpu", "-files", "-readonly")
+		file, flags := parseArgs(os.Args[2:], "-cores", "-gpu", "-files", "-readonly", "-picture")
 		cores, err := strconv.Atoi(cmp.Or(flags["-cores"], "1"))
 		folder, readOnly := flags["-files"], flags["-readonly"] != ""
-		if file == "" || err != nil || cores < 1 || readOnly && folder == "" {
+		picture := flags["-picture"]
+		if file == "" || err != nil || cores < 1 || readOnly && folder == "" || picture != "" && !strings.HasSuffix(picture, ".png") {
 			exit(usage)
 		}
-		run(file, cores, gpuMode(flags), folder, readOnly)
+		run(file, cores, gpuMode(flags), folder, readOnly, picture)
 	case "realm":
 		if len(os.Args) != 3 {
 			exit(usage)
@@ -70,6 +77,10 @@ func main() {
 			addr = "localhost:8080"
 		}
 		serve(dir, addr)
+	case "lsp": // some editors add options such as --stdio
+		if err := lsp.Serve(os.Stdin, os.Stdout); err != nil {
+			exit(err.Error())
+		}
 	default:
 		exit(usage)
 	}
@@ -103,13 +114,13 @@ func gpuMode(flags map[string]string) string {
 	return mode
 }
 
-func run(file string, cores int, mode, folder string, readOnly bool) {
+func run(file string, cores int, mode, folder string, readOnly bool, picture string) {
 	wasm, warnings, err := compiler.CompileFile(file)
 	if err != nil {
 		exit(err.Error())
 	}
 	warn(warnings)
-	opts := host.Options{Cores: cores, AlwaysAccelerate: mode == "on"}
+	opts := host.Options{Cores: cores, AlwaysAccelerate: mode == "on", Warn: func(message string) { fmt.Fprintln(os.Stderr, "warning:", message) }}
 	if mode != "off" {
 		opts.Accelerator = gpu.Default
 	}
@@ -128,6 +139,8 @@ func run(file string, cores int, mode, folder string, readOnly bool) {
 		}
 		opts.Funcs = realm.FileRituals(files)
 	}
+	var last *image.RGBA
+	opts.Behold = func(p *image.RGBA) { last = p }
 	program, err := host.Load(context.Background(), wasm, opts)
 	if err != nil {
 		if folder == "" && strings.Contains(err.Error(), "was not given") {
@@ -136,6 +149,15 @@ func run(file string, cores int, mode, folder string, readOnly bool) {
 		exit(err.Error())
 	}
 	program.Close()
+	if last != nil && picture == "" {
+		fmt.Fprintln(os.Stderr, "warning: this shows a picture; to keep the last one, use -picture out.png")
+	} else if last != nil {
+		var b bytes.Buffer
+		if err := png.Encode(&b, last); err != nil {
+			exit(err.Error())
+		}
+		write(picture, b.Bytes())
+	}
 }
 
 func runRealm(file string) {

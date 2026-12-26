@@ -1,9 +1,10 @@
 // Loops that free memory, like the first part of compiler/regions.go.
 
 summon { Expr, Node, Stmt, Var } from "./tree.rit";
-summon { isArray, isGrid } from "./types.rit";
+summon { isArray, isGrid, mat4 } from "./types.rit";
 summon { nodesIn } from "./walk.rit";
 summon { Generator, Region, callKernel, constant, freed, getVar, isMovable, isPointer, moveLayout, op, opWith, pointer, reserve, setVar } from "./emit.rit";
+summon { settleAll } from "./cards.rit";
 
 // Addresses that such loops use.
 reveal immortal regionHead = 48;
@@ -11,7 +12,7 @@ reveal immortal regionLog = 52; // number of entries in the log: [address of a p
 reveal immortal logSize = 64;
 reveal immortal slack = "#65536"; // bytes that a loop allocates before it frees any
 
-ritual makesPointer(t: words): thuth { give t === "words" || isArray(t) || isGrid(t); }
+ritual makesPointer(t: words): thuth { give t === "words" || isArray(t) || isGrid(t) || t === mat4; }
 
 // Whether running these parts may use memory.
 ritual allocates(e: Expr?, post: Expr?, body: Stmt): thuth {
@@ -19,7 +20,7 @@ ritual allocates(e: Expr?, post: Expr?, body: Stmt): thuth {
 }
 ritual allocatesIn(all: Node[]): thuth {
   chant (immortal n of all) divine (n) {
-    Call x => { ask (x.flow === void && (x.fn !== void || !x.builtin.startsWith("Math."))) give yes; }
+    Call x => { ask (x.flow === void && (x.fn !== void || !x.builtin.startsWith("Math.") && !x.builtin.startsWith("lane."))) give yes; }
     Pass, ArrayLit, ArchetypeLit, TemplateLit, Coven => give yes;
     Index x => { ask (x.make !== "" || x.x.t === "words") give yes; }
     Assign x => { ask (makesPointer(x.t) || x.target.t === "words") give yes; }
@@ -59,6 +60,7 @@ reveal ritual sweep(g: Generator, r: Region?) {
     op(g, "i32.gt_u");
     op(g, "if");
   }
+  settleAll(g);
   immortal vars: number[] = [];
   chant (immortal i := range(r.outer)) ask (isMovable(g.fn.locals[i])) vars.push(i);
   // What was declared in the loop is over, and may refer to garbage soon.

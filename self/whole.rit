@@ -1,0 +1,81 @@
+// Calculating with 32 bits: which numbers are ints or floats. See compiler/whole.go; what
+// emits code is in generator.rit.
+
+summon { Expr } from "./tree.rit";
+
+reveal immortal mathConst: tome<words, number> = {
+  "PI": 3.141592653589793, "E": 2.718281828459045, "SQRT2": 1.4142135623730951, "LN2": 0.6931471805599453, "LN10": 2.302585092994046
+};
+
+reveal ritual isWhole(t: words): thuth { give t === "int" || t === "byte" || t === "tiny"; }
+
+// The value of a written number, or of what is made of them; NaN for anything else.
+reveal ritual constantOf(e: Expr): number {
+  ask (e.swap !== void) give NaN;
+  divine (e) {
+    NumLit x => give x.val;
+    Ident x => { ask (immortal v := x.v) give v.value; }
+    Member x => {
+      immortal of_ = x.x;
+      ask (of_ is Ident && of_.name === "Math" && of_.v === void) give mathConst.get(x.name, NaN);
+    }
+    Unary x => {
+      immortal v = constantOf(x.x);
+      ask (x.call === void && x.op === "-") give -v;
+      ask (x.call === void && x.op === "+") give v;
+    }
+    Binary x => {
+      ask (x.call !== void) give NaN;
+      immortal l = constantOf(x.l);
+      immortal r = constantOf(x.r);
+      divine (x.op) {
+        "+" => give l + r;
+        "-" => give l - r;
+        "*" => give l * r;
+        "/" => give r === 0 ? NaN : l / r;
+        else => { }
+      }
+    }
+    else => { }
+  }
+  give NaN;
+}
+
+reveal ritual isWholeNumber(v): thuth { give v >= -2147483648 && v < 2147483648 && v === Math.floor(v); }
+
+// Recognizes x.length, m.rows and m.columns.
+reveal ritual isLength(e: Expr): thuth {
+  ask (!(e is Member)) give no;
+  give e.t === "number" && e.flow === void && e.swap === void && e.rune < 0 && e.field < 0 && e.lanes.length === 0 &&
+    (e.name === "length" || e.name === "rows" || e.name === "columns");
+}
+
+// Whether e can be an operand where the result is a t, which is "int" or "float".
+reveal ritual fits(e: Expr, t: words): thuth {
+  ask (e.t !== "number") give no;
+  ask (t === "float" && (e.from === "float" || e.from === "half") || e.from === "byte" || e.from === "tiny" || e.from === t) give yes;
+  immortal v = constantOf(e);
+  give t === "int" ? isWholeNumber(v) || isLength(e) : !isNaN(v);
+}
+
+// Gives "int" or "float" if that is what all of these are together, or "".
+reveal ritual shared32(parts: Expr[]): words {
+  chant (immortal t of ["int", "float"]) {
+    ask (parts.some(e => e.t === "number" && e.from === t) && parts.every(e => fits(e, t))) give t;
+  }
+  give "";
+}
+// The same, which also rounds the written numbers.
+reveal ritual round32(parts: Expr[]): words {
+  immortal t = shared32(parts);
+  ask (t === "float") chant (immortal e of parts) ask (!isNaN(constantOf(e))) e.to = "float";
+  give t;
+}
+// What an operator gives: "int", "float" or "" for a number or another type.
+reveal ritual result32(op: words, l: Expr, r: Expr): words {
+  immortal t = round32([l, r]);
+  ask (op === "+" || op === "-" || op === "*" || op === "%") give t;
+  ask (op === "/" && t === "float") give t;
+  ask (t === "int" && (op === "&" || op === "|" || op === "^" || op === "<<" || op === ">>")) give t;
+  give "";
+}

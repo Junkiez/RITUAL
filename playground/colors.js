@@ -1,5 +1,6 @@
 // Which parts of a program have which color, close to editors/zed/languages/ritual/highlights.scm
 // but without a parser: a word is judged by those next to it. The colors are in play.css.
+// editors/intellij/src/ritual/Colors.java is the same in Java; change both.
 
 const kinds = new Map(Object.entries({
   control: "ask bury chant clash continue coven divine do else is evoke as from of salvage",
@@ -12,7 +13,7 @@ const kinds = new Map(Object.entries({
   curse: "curse doom",
   boolean: "yes no",
   builtin: "void NaN Infinity",
-  "type builtin": "number thuth words float half byte tiny vector matrix cube tome artifact",
+  "type builtin": "number thuth words int float half byte tiny vector matrix cube float2 float3 float4 float4x4 tome artifact vision",
   special: "Math console",
 }).flatMap(([kind, words]) => words.split(" ").map((w) => [w, kind])));
 
@@ -94,7 +95,7 @@ function judge(name, before, earlier, after, inside) {
   const kind = kinds.get(name);
   if (before === "ritual" || after === "(" && (name === "reveal" || name === "String" || name === "Number" || kind === "type builtin")) return "function";
   // These may be names as well.
-  const variable = name === "from" ? !/["'}]/.test(before[0]) && !/["']/.test(after) : /^(half|float|byte|tiny)$/.test(name) && !/^(:|<|,|\|)$/.test(before) && !/^[[]/.test(after);
+  const variable = name === "from" ? !/["'}]/.test(before[0]) && !/["']/.test(after) : /^(half|int|float|byte|tiny)$/.test(name) && !/^(:|<|,|\|)$/.test(before) && !/^[[]/.test(after);
   if (kind && !variable) return kind;
   if (after === "=>" && /^[^\p{L}_$]|^$/u.test(before) && !/^[A-Z]/.test(name)) return "parameter";
   if (/^[A-Z]([^]*[a-z]|$)/.test(name)) return "type";

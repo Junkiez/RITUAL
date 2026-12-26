@@ -7,7 +7,6 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"ritual/compiler"
 	"ritual/gpu/shader"
@@ -37,7 +36,7 @@ func main() {
 	// To run programs, and for the modules of those that somebody exports.
 	for _, name := range []string{"loader.js", "formats.js", "safetensors.js", "webgpu.js"} {
 		text := string(check(os.ReadFile(filepath.Join("compiler", name))))
-		write(name, []byte(strings.Replace(text, `"$SHADER"`, string(check(json.Marshal(shader.Multiply))), 1)))
+		write(name, []byte(shader.Fill(text)))
 	}
 	// The compiler's own source, so that it can compile itself there.
 	files := []source{{Path: "self/compiler.rit"}}

@@ -113,6 +113,14 @@ func (c *checker) ask(name string, pos Pos, args ...Expr) *Call {
 	return e
 }
 
+// onVision makes a method of a vision a call of a ready-made ritual.
+func (c *checker) onVision(e *Call, m *Member, name string) Type {
+	call := c.ask(name, e.Pos, append([]Expr{m.X}, e.Args...)...)
+	call.Callee = &Ident{exprBase: exprBase{Pos: m.Pos}, Name: m.Name}
+	e.Callee, e.Args, e.Fn = call.Callee, call.Args, call.Fn
+	return call.T
+}
+
 func (c *checker) tomeKey(d, key Expr, more []Expr) {
 	k, _ := d.typ().entry()
 	if len(more) > 0 {

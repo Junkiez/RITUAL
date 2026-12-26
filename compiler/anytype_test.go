@@ -89,6 +89,7 @@ func TestFormulas(t *testing.T) {
 
 func TestTomes(t *testing.T) {
 	expect(t, "", []struct{ src, want string }{
+		{`immortal d: tome<words, number> = {}; tell(d.length);`, "0"}, // without anything else that is ready-made
 		{`mortal d: tome<words, number> = {}; d["a"] = d.get("a", 0) + 1; d["a"] += 2; tell(d["a"]++, d, d.length, d.has("b"));`, `3 { "a": 4 } 1 false`},
 		{`immortal d = { "x": [1], "y": [2, 3] }; d["x"].push(5); tell(d, d.keys(), d.values().length);`, `{ "x": [1, 5], "y": [2, 3] } x,y 2`},
 		{`immortal d = { 1.5: "a", 0: "b", [-0]: "c" }; tell(d, d[1.5]); tell(d.drop(1.5), d.drop(1.5), d);`, "{ 1.5: \"a\", 0: \"c\" } a\ntrue false { 0: \"c\" }"},

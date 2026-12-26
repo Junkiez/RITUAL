@@ -151,7 +151,7 @@ func (c *checker) sources(cond Expr) map[source]bool {
 				changes()
 			case n.Builtin == "Math.random":
 				reject("a curse cannot watch Math.random()")
-			case !strings.Contains(n.Builtin, ".") || n.Builtin == "console.log" || strings.HasSuffix(n.Builtin, ".imprint") || strings.HasPrefix(n.Builtin, "grid."):
+			case !strings.Contains(n.Builtin, ".") || n.Builtin == "console.log" || strings.HasSuffix(n.Builtin, ".imprint") || strings.HasPrefix(n.Builtin, "grid.") || strings.HasPrefix(n.Builtin, "lane."):
 				if m, ok := n.Callee.(*Member); ok && m.X.typ() != "" {
 					deep(m.X.typ())
 				}
@@ -174,6 +174,9 @@ func isHidden(e Expr) bool {
 }
 
 func isLocal(target Expr) bool {
+	if m, ok := target.(*Member); ok && m.Lanes != nil {
+		target = m.X
+	}
 	id, ok := target.(*Ident)
 	return ok && !id.Var.Global
 }
@@ -201,6 +204,7 @@ func (g *generator) notify(s source) {
 		if cu.sources[s] {
 			if !g.fn.stops {
 				g.op("call", g.user[cu.check])
+				g.ranCurse()
 				continue
 			}
 			// Curses are not stopped: suspend the deadline.
@@ -210,6 +214,7 @@ func (g *generator) notify(s source) {
 			g.noDeadline()
 			g.op("call", g.user[cu.check])
 			g.op("f64.store", deadline)
+			g.ranCurse()
 		}
 	}
 }
@@ -247,6 +252,7 @@ func (g *generator) curseCheck(cu *Curse) {
 	g.op("if")
 	g.curseBecomes(cu, curseRunning)
 	g.op("call", g.user[cu.Fn])
+	g.ranCurse()
 	g.curseIs(cu, curseRunning) // otherwise it was lifted
 	g.op("if")
 	g.cond(cu.Cond) // the curse may have undone its own cause

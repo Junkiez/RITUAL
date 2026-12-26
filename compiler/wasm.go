@@ -33,13 +33,20 @@ func wasmName(b []byte, s string) []byte { return append(uleb(b, uint64(len(s)))
 const (
 	valI32  = 0x7f
 	valI64  = 0x7e
+	valF32  = 0x7d
 	valF64  = 0x7c
 	valV128 = 0x7b
 )
 
 func valType(t Type) byte {
+	if t == single {
+		return valF32
+	}
 	if t.num() == Number {
 		return valF64
+	}
+	if t.isVec() {
+		return valV128
 	}
 	return valI32 // booleans, and pointers to strings and arrays
 }
@@ -57,7 +64,7 @@ const (
 	immMem             // memory access; the immediate is the offset
 	immRaw             // fixed trailing bytes
 	immLane            // one byte
-	immMemLane         // memory access without offset, and a lane
+	immMemLane         // memory access, a lane and the offset
 )
 
 type opcode struct {
@@ -82,7 +89,7 @@ var opcodes = map[string]opcode{
 	"i32.load8_u": {[]byte{0x2d}, immMem, []byte{0}}, "i32.store8": {[]byte{0x3a}, immMem, []byte{0}}, "f32.const": {[]byte{0x43}, immFloat, nil},
 	"v128.load": {[]byte{0xfd, 0}, immMem, []byte{2}}, "v128.store": {[]byte{0xfd, 11}, immMem, []byte{2}},
 	"v128.load32_splat": {[]byte{0xfd, 9}, immMem, []byte{2}}, "v128.load32_zero": {[]byte{0xfd, 0x5c}, immMem, []byte{2}},
-	"v128.store32_lane":   {[]byte{0xfd, 0x5a}, immMemLane, []byte{2, 0}},
+	"v128.store32_lane":   {[]byte{0xfd, 0x5a}, immMemLane, []byte{2}},
 	"f32x4.extract_lane":  {[]byte{0xfd, 0x1f}, immLane, nil},
 	"f64x2.extract_lane":  {[]byte{0xfd, 0x21}, immLane, nil},
 	"f64x2.replace_lane":  {[]byte{0xfd, 0x22}, immLane, nil},
@@ -91,8 +98,16 @@ var opcodes = map[string]opcode{
 	"i64.trunc_sat_f64_s": {[]byte{0xfc, 6}, immNone, nil},
 	"i32.load8_s":         {[]byte{0x2c}, immMem, []byte{0}},
 	"v128.load16x4_u":     {[]byte{0xfd, 4}, immMem, []byte{1}},
-	"v128.store64_lane":   {[]byte{0xfd, 0x5b}, immMemLane, []byte{3, 0}},
+	"v128.store64_lane":   {[]byte{0xfd, 0x5b}, immMemLane, []byte{3}},
 	"i32x4.extract_lane":  {[]byte{0xfd, 0x1b}, immLane, nil},
+	"f32x4.replace_lane":  {[]byte{0xfd, 0x20}, immLane, nil},
+	"v128.load64_zero":    {[]byte{0xfd, 0x5d}, immMem, []byte{2}},
+	"i8x16.shuffle":       {[]byte{0xfd, 0x0d}, immNone, nil}, // the 16 places follow; see lanes.go
+	"v128.zero":           {[]byte{0xfd, 0x0c}, immRaw, make([]byte, 16)},
+	"f32x4.zip_low":       {[]byte{0xfd, 0x0d}, immRaw, []byte{0, 1, 2, 3, 16, 17, 18, 19, 4, 5, 6, 7, 20, 21, 22, 23}},
+	"f32x4.zip_high":      {[]byte{0xfd, 0x0d}, immRaw, []byte{8, 9, 10, 11, 24, 25, 26, 27, 12, 13, 14, 15, 28, 29, 30, 31}},
+	"i64x2.lows":          {[]byte{0xfd, 0x0d}, immRaw, []byte{0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23}},
+	"i64x2.highs":         {[]byte{0xfd, 0x0d}, immRaw, []byte{8, 9, 10, 11, 12, 13, 14, 15, 24, 25, 26, 27, 28, 29, 30, 31}},
 }
 
 func init() {
@@ -107,7 +122,10 @@ func init() {
 		"f32.demote_f64": 0xb6, "f64.promote_f32": 0xbb,
 		"f64.abs": 0x99, "f64.neg": 0x9a, "f64.ceil": 0x9b, "f64.floor": 0x9c, "f64.trunc": 0x9d, "f64.sqrt": 0x9f,
 		"f64.add": 0xa0, "f64.sub": 0xa1, "f64.mul": 0xa2, "f64.div": 0xa3, "f64.min": 0xa4, "f64.max": 0xa5,
-		"f64.copysign": 0xa6, "i32.wrap_i64": 0xa7, "f32.add": 0x92,
+		"f64.copysign": 0xa6, "i32.wrap_i64": 0xa7, "i32.div_s": 0x6d, "i32.rem_s": 0x6f,
+		"f32.eq": 0x5b, "f32.ne": 0x5c, "f32.lt": 0x5d, "f32.gt": 0x5e, "f32.le": 0x5f, "f32.ge": 0x60,
+		"f32.abs": 0x8b, "f32.neg": 0x8c, "f32.ceil": 0x8d, "f32.floor": 0x8e, "f32.trunc": 0x8f, "f32.sqrt": 0x91,
+		"f32.add": 0x92, "f32.sub": 0x93, "f32.mul": 0x94, "f32.div": 0x95, "f32.min": 0x96, "f32.max": 0x97,
 		"f64.convert_i32_s": 0xb7, "f64.convert_i32_u": 0xb8, "f64.convert_i64_s": 0xb9,
 	} {
 		opcodes[name] = opcode{code: []byte{code}}
@@ -117,7 +135,7 @@ func init() {
 		"i16x8.narrow_i32x4_u": 0x86, "i16x8.extend_low_i8x16_s": 0x87, "i16x8.extend_low_i8x16_u": 0x89,
 		"i32x4.extend_low_i16x8_s": 0xa7, "i32x4.extend_low_i16x8_u": 0xa9,
 		"v128.and": 0x4e, "v128.or": 0x50, "v128.bitselect": 0x52, "f64x2.promote_low_f32x4": 0x5f, "f32x4.floor": 0x68,
-		"i32x4.shl": 0xab, "i32x4.shr_s": 0xac, "i32x4.shr_u": 0xad, "i32x4.add": 0xae, "i32x4.sub": 0xb1,
+		"i32x4.bitmask": 0xa4, "i32x4.shl": 0xab, "i32x4.shr_s": 0xac, "i32x4.shr_u": 0xad, "i32x4.add": 0xae, "i32x4.sub": 0xb1,
 		"f32x4.abs": 0xe0, "f32x4.neg": 0xe1, "f32x4.sqrt": 0xe3, "f32x4.add": 0xe4, "f32x4.sub": 0xe5, "f32x4.mul": 0xe6,
 		"f32x4.div": 0xe7, "f32x4.min": 0xe8, "f32x4.max": 0xe9, "f64x2.add": 0xf0, "f64x2.splat": 0x14,
 		"i32x4.trunc_sat_f32x4_s": 0xf8, "f32x4.convert_i32x4_s": 0xfa,
@@ -130,6 +148,18 @@ func init() {
 type code struct {
 	buf   []byte
 	depth int // number of open blocks
+
+	converts   string // the last instruction that made a number of 32 bits, see undo
+	start, end int    // where it is
+}
+
+// undo takes back a conversion if it is the last instruction, and reports whether it did.
+func (c *code) undo(name string) bool {
+	if c.converts != name || c.end != len(c.buf) {
+		return false
+	}
+	c.buf, c.converts = c.buf[:c.start], ""
+	return true
 }
 
 func (c *code) op(name string, imm ...int) {
@@ -138,6 +168,10 @@ func (c *code) op(name string, imm ...int) {
 		panic("unknown instruction " + name)
 	}
 	c.buf = append(c.buf, o.code...)
+	switch name {
+	case "f64.convert_i32_s", "f64.convert_i32_u", "f64.promote_f32":
+		c.converts, c.start, c.end = name, len(c.buf)-1, len(c.buf)
+	}
 	arg := func(def int) int {
 		if len(imm) > 0 {
 			return imm[0]
@@ -159,7 +193,11 @@ func (c *code) op(name string, imm ...int) {
 	case immLane:
 		c.buf = append(c.buf, byte(imm[0]))
 	case immMemLane:
-		c.buf = append(append(c.buf, o.raw...), byte(imm[0]))
+		offset := 0
+		if len(imm) > 1 {
+			offset = imm[1]
+		}
+		c.buf = append(uleb(append(c.buf, o.raw...), uint64(offset)), byte(imm[0]))
 	case immFloat:
 		panic("use code.f64")
 	}
@@ -171,6 +209,11 @@ func (c *code) op(name string, imm ...int) {
 func (c *code) f64(v float64) {
 	c.buf = append(c.buf, opcodes["f64.const"].code...)
 	c.buf = binary.LittleEndian.AppendUint64(c.buf, math.Float64bits(v))
+}
+
+func (c *code) f32(v float32) {
+	c.buf = append(c.buf, opcodes["f32.const"].code...)
+	c.buf = binary.LittleEndian.AppendUint32(c.buf, math.Float32bits(v))
 }
 
 // asm assembles whitespace-separated instructions; "$name" is a function
@@ -308,6 +351,8 @@ func (m *module) encode() []byte {
 		var init code
 		if g == valF64 {
 			init.f64(0)
+		} else if g == valV128 {
+			init.op("v128.zero")
 		} else if i == 0 {
 			init.op("i32.const", m.heap)
 		} else {

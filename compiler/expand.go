@@ -101,13 +101,41 @@ func (c *checker) eachFloat(name string, pos Pos, t Type, values []string, aroun
 	i, n := "$i"+itoa(len(around)), "$n"+itoa(len(around))
 	loop := fmt.Sprintf("immortal %s = %s.length; chant (mortal %s = 0; %s < %s; %s++) ", n, values[0], i, i, n, i)
 	at := func(v string) string { return v + "[" + i + "]" }
+	lanes := func(place func(v string) string, t Type) string { // each number of a small vector
+		out := ""
+		for _, lane := range "xyzw"[:t.lanes()] {
+			var places []string
+			for _, v := range values {
+				places = append(places, place(v)+"."+string(lane))
+			}
+			out += inner(places) + " "
+		}
+		return out
+	}
+	// A float4x4 cannot change, so transmute makes a new one.
+	fixed := func(place func(v string) string) string {
+		code, parts := "{ ", make([]string, len(values))
+		for i, v := range values {
+			parts[i] = "$m" + itoa(len(around)) + "_" + itoa(i)
+			code += "immortal " + parts[i] + " = " + place(v) + ".copy(); "
+		}
+		code += c.eachFloat(name, pos, "float[,]", parts, append(around[:len(around):len(around)], "float[,]"), inner)
+		if name == "transmute" {
+			code += " " + place(values[0]) + " = float4x4(" + parts[0] + ");"
+		}
+		return code + " }"
+	}
 	switch {
+	case t.isArray() && t.elem() == Mat4:
+		return "{ " + same + loop + fixed(at) + " }"
 	case t.isFloats():
 		var places []string
 		for _, v := range values {
 			places = append(places, at(v))
 		}
 		return "{ " + same + loop + inner(places) + " }"
+	case t.isArray() && t.elem().isVec():
+		return "{ " + same + loop + "{ " + lanes(at, t.elem()) + "} }"
 	case t.isArray():
 		return "{ " + same + loop + next(at, t.elem()) + " }"
 	}
@@ -125,6 +153,10 @@ func (c *checker) eachFloat(name string, pos Pos, t Type, values []string, aroun
 				places = append(places, field(v))
 			}
 			out += inner(places) + " "
+		} else if f.Type.isVec() {
+			out += lanes(field, f.Type)
+		} else if f.Type == Mat4 {
+			out += fixed(field) + " "
 		} else if learns(f.Type, c.fields) {
 			out += next(field, f.Type) + " "
 		}

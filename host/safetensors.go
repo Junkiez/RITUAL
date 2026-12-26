@@ -20,17 +20,33 @@ import (
 
 var tensorSizes = map[string]int{"F64": 8, "F32": 4, "F16": 2, "BF16": 2, "I64": 8, "I32": 4, "I16": 2, "I8": 1, "U64": 8, "U32": 4, "U16": 2, "U8": 1, "BOOL": 1}
 
-var tensorKinds = map[string]string{"number": "F64", "float": "F32", "half": "F16", "byte": "U8", "tiny": "I8", "boolean": "BOOL"}
+var tensorKinds = map[string]string{"number": "F64", "float": "F32", "half": "F16", "int": "I32", "byte": "U8", "tiny": "I8", "boolean": "BOOL"}
 
 // tensorType splits a type such as float[,] into what it holds and the number of
 // directions, which is 0 for a single number.
+// A float3 is a tensor with 3 numbers, a float3[] has a row for each, and a float4x4 is 4
+// by 4.
 func tensorType(t string) (elem string, rank int, ok bool) {
 	elem = t
+	if width(t) > 0 {
+		if t == mat4 || strings.HasSuffix(t, "]") {
+			return "float", 2, true
+		}
+		return "float", 1, true
+	}
 	if i := strings.IndexByte(t, '['); i >= 0 {
 		elem, rank = t[:i], 1+strings.Count(t, ",")
 	}
 	ok = tensorKinds[elem] != "" && strings.Count(t, "[") <= 1 && (elem != "boolean" || rank == 0)
 	return elem, rank, ok
+}
+
+// width is what the last size of a tensor has to be for a small vector, or 0.
+func width(t string) int {
+	if t == mat4 || isVec(strings.TrimSuffix(t, "[]")) {
+		return int(t[5] - '0')
+	}
+	return 0
 }
 
 func joinPath(path, name string) string {
@@ -54,6 +70,20 @@ func (p *Program) toSafetensors(v any, t string) ([]byte, error) {
 	visit = func(v any, t, at string) error {
 		if elem, _, ok := tensorType(t); ok {
 			x := tensor{path: at, kind: tensorKinds[elem]}
+			if w := width(t); w > 0 && t != mat4 && !isVec(t) {
+				rows := v.([]any)
+				x.shape = []int{len(rows), w}
+				if total += 4 * w * len(rows); total > p.maxMemory {
+					return errMemory
+				}
+				for _, row := range rows {
+					for _, f := range row.([]float32) {
+						x.data = binary.LittleEndian.AppendUint32(x.data, math.Float32bits(f))
+					}
+				}
+				tensors = append(tensors, x)
+				return nil
+			}
 			switch v := v.(type) {
 			case float64:
 				x.data = appendNumber(nil, v, elem)
@@ -151,6 +181,9 @@ func appendNumber(b []byte, x float64, elem string) []byte {
 		return binary.LittleEndian.AppendUint32(b, math.Float32bits(float32(x)))
 	case "half":
 		return binary.LittleEndian.AppendUint16(b, toHalf(float32(x)))
+	}
+	if elem == "int" {
+		return binary.LittleEndian.AppendUint32(b, uint32(toInt(x)))
 	}
 	return append(b, toByte(x))
 }
@@ -261,6 +294,8 @@ func (s savedTensor) number(i int) float64 {
 
 func (s savedTensor) fits(elem string) bool {
 	switch elem {
+	case "int":
+		return slices.Contains([]string{"I32", "I16", "U16", "I8", "U8", "BOOL"}, s.kind)
 	case "byte":
 		return s.kind == "U8" || s.kind == "BOOL"
 	case "tiny":
@@ -287,7 +322,8 @@ func (p *Program) parseSafetensors(file []byte, t string) (any, error) {
 				return nil, fmt.Errorf("'%s' holds %s, which does not fit %s", path, s.kind, ritualType(elem))
 			}
 			n := len(s.data) / tensorSizes[s.kind]
-			if len(s.shape) != rank && !(rank == 0 && n == 1) {
+			wide := width(t)
+			if len(s.shape) != rank && !(rank == 0 && n == 1) || wide > 0 && s.shape[rank-1] != wide || t == mat4 && s.shape[0] != 4 {
 				return nil, fmt.Errorf("'%s' has the shape [%s], which does not fit %s", path, strings.ReplaceAll(strings.Trim(fmt.Sprint(s.shape), "[]"), " ", ", "), ritualType(t))
 			}
 			if rank == 0 {
@@ -304,6 +340,11 @@ func (p *Program) parseSafetensors(file []byte, t string) (any, error) {
 					list[i] = s.number(i)
 				}
 				return list, nil
+			case "int":
+				g.Ints = make([]int32, n)
+				for i := range g.Ints {
+					g.Ints[i] = int32(s.number(i))
+				}
 			case "byte":
 				g.Bytes = make([]byte, n)
 				for i := range g.Bytes {
@@ -319,6 +360,13 @@ func (p *Program) parseSafetensors(file []byte, t string) (any, error) {
 				for i := range g.Floats {
 					g.Floats[i] = float32(s.number(i))
 				}
+			}
+			if wide > 0 && t != mat4 && rank == 2 {
+				rows := make([]any, s.shape[0])
+				for i := range rows {
+					rows[i] = g.Floats[i*wide : (i+1)*wide : (i+1)*wide]
+				}
+				return rows, nil
 			}
 			if rank == 1 {
 				return g.data(), nil

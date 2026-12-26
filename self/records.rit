@@ -2,22 +2,11 @@
 // that learn from them. See compiler/gradients.go.
 
 summon { Kernel, count, dim, each, kernel, pieces, product, repeat, sizesAt } from "./notation.rit";
-summon { elem, isArray, rankOf } from "./types.rit";
+summon { elem, isArray, isVec, lanes, mat4, rankOf, shiftOf, slots } from "./types.rit";
 summon { isFloats, learns } from "./scope.rit";
 summon { Generator, reserve, said } from "./emit.rit";
 summon { changes, derivatives, ruleOf } from "./rules.rit";
-
-immortal node = "#56"; // the address with the cell of the last number
-
-// The number for records that the given kernel goes through.
-ritual adKind(g: Generator, back: words): number {
-  mortal i = g.adKinds.indexOf(back);
-  ask (i < 0) {
-    i = g.adKinds.length;
-    g.adKinds.push(back);
-  }
-  give i + 1;
-}
+summon { adKind, laneGradient, node } from "./lanes_gradients.rit";
 
 // Where the tape, the table, its mask and the number of entries are.
 ritual at(g: Generator, i): words {
@@ -32,7 +21,7 @@ reveal ritual recording(g: Generator, name: words, k: Kernel): Kernel {
   immortal kind = name.split(":")[0];
   immortal names = pieces(k.params).map(p => p.split(":")[0]);
   immortal run = names.map(n => n === "f" ? "#0" : n).join(" ") + " $" + name;
-  ask (kind === "convert" || kind === "gather") give kernel(k.params, k.result, "", rl.before + " " + run);
+  ask (kind === "convert" || kind === "gather" || kind === "pile") give kernel(k.params, k.result, "", rl.before + " " + run);
   ask (rl.record === "") give kernel(k.params, k.result, "", `${kind === "pop" ? "#56 #0 i32.store " : ""}${names[0]} $ad_touch ${run}`); // with pop there is no number
   immortal record = ` #${adKind(g, "back:" + name)}`;
   ask (rl.number) give kernel(k.params, "f", "out:f o:i", `${rl.before} ${run} =out #8 $alloc =o${record} o ${rl.record} $ad_rec ! if #0 =o end #56 o i32.store out`);
@@ -40,6 +29,7 @@ reveal ritual recording(g: Generator, name: words, k: Kernel): Kernel {
 }
 
 reveal ritual gradientKernel(g: Generator, name: words, part: words[], rank): Kernel? {
+  ask (immortal own := laneGradient(g, part)) give own;
   immortal second = part.length > 1 ? part[1] : "";
   divine (part[0]) {
     "back" => { // the kernel after it: goes through one record
@@ -169,8 +159,19 @@ ritual inner(name: words, objects: words[], rest: words, t: words, part: words):
   give objects.map(o => " " + part.split("PART").join(o)).join("") + `${rest} $${name}:${t}`;
 }
 
+// Changes a number of the net, and its first and second. "load" and "store" are what does that.
+ritual step(name: words, load: words, store: words): words {
+  immortal text = name === "descend" ? " w w LOAD g LOAD rate f64.mul f64.sub STORE" : ` m m LOAD s f64.load 8 f64.mul g LOAD f64.const 1 s f64.load 8 f64.sub f64.mul f64.add STORE
+    v v LOAD s f64.load 16 f64.mul g LOAD g LOAD f64.mul f64.const 1 s f64.load 16 f64.sub f64.mul f64.add STORE
+    w w LOAD w LOAD s f64.load 32 f64.mul m LOAD s f64.load 40 f64.div v LOAD s f64.load 48 f64.div f64.sqrt s f64.load 24 f64.add f64.div f64.add
+    s f64.load f64.mul f64.sub STORE`;
+  give text.split("LOAD").join(load).split("STORE").join(store);
+}
+
 // Goes through all floats in a t. The objects that come with the first one, such as a
-// gradient, have the same form.
+// gradient, have the same form. For a small vector, they are its address, and watch also
+// gets where the gradient goes. For a float4x4, they are the address of the pointer: it is a
+// value, so what changes is a new one for this place.
 //
 //   watch (net) -> its gradient, which is 0 so far
 //   zeros (net) -> the same without telling the table
@@ -185,6 +186,17 @@ ritual learningKernel(g: Generator, name: words, t: words): Kernel {
   ask (isArray(t) || isFloats(t)) chant (immortal i, o of objects) {
     ask (i > 0) same += ` w .len ${o} .len != if w ${o} $misfit:compare:${rankOf(t)}:${rankOf(t)} unreachable end`;
   }
+  ask (isVec(t)) {
+    immortal n = lanes(t);
+    ask (name === "watch") give kernel("w:i c:i", "", "", `w $ad_seen:${n} ! if w c $ad_begin:${n} drop end`);
+    give kernel(params, "", "", range(n).map(i => step(name, `f32.load ${4 * i} f64.promote_f32`, `f32.demote_f64 f32.store ${4 * i}`)).join(""));
+  }
+  ask (t === mat4) {
+    ask (name === "watch") give kernel(params, "i", "", "w $own4 w i32.load $watch:float[,]");
+    ask (name === "zeros") give kernel(params, "i", "", "w i32.load $like:2:2");
+    immortal own = objects.filter(o => o !== "g").map(o => o + " $own4 ").join("");
+    give kernel(params, "", "", own + inner(name, objects, rest, "float[,]", "PART i32.load"));
+  }
   ask (isFloats(t)) {
     immortal like = `w $like:2:${rankOf(t)}`;
     ask (name === "watch") give kernel(params, "i", "c:i", like + " =c w $ad_val if c return end w c $ad_put c"); // the same matrix may be in several places, but learns only once
@@ -198,31 +210,41 @@ ritual learningKernel(g: Generator, name: words, t: words): Kernel {
       each("n", "p q a b", "p", "q LOAD =G a LOAD b1 f* G c1 f* f+ =M a M STORE b LOAD b2 f* G G f* c2 f* f+ =V b V STORE " +
         "p LOAD p LOAD decay f* M f1 f/ V f2 f/ f32x4.sqrt eps f+ f/ f+ rate f* f-"));
   }
+  ask (isArray(t) && isVec(elem(t))) {
+    immortal shift = shiftOf(elem(t));
+    immortal place = `.data i #${shift} << +`;
+    ask (name === "watch") { // its elements have to stay where they are
+      give kernel(params, "i", "c:i i:i", `w .len $new_array:${shift} =c w #2 $ad_put` + count("i", "w .len", `w ${place} c ${place} $watch:${elem(t)}`) + "c");
+    }
+    ask (name === "zeros") give kernel(params, "i", "", `w .len $new_array:${shift}`);
+    give kernel(params, "", "i:i", same + count("i", "w .len", inner(name, objects, rest, elem(t), "PART " + place)));
+  }
   ask (isArray(t)) {
-    immortal of_ = inner(name, objects, rest, elem(t), "PART .data i #3 << + i32.load");
+    immortal of_ = inner(name, objects, rest, elem(t), "PART .data i #3 << +" + (elem(t) === mat4 ? "" : " i32.load"));
     ask (makes) give kernel(params, "i", "c:i i:i", "w .len $new_array =c" + count("i", "w .len", `c .data i #3 << +${of_} i32.store`) + "c");
     give kernel(params, "", "i:i", same + count("i", "w .len", of_));
   }
   immortal fields = g.c.archetypes[t].fields;
   mortal body = "";
-  chant (immortal i, f of fields) {
-    immortal at = `${8 * i}`;
-    ask (f.t === "float") divine (name) {
+  mortal size = 0;
+  chant (immortal f of fields) {
+    immortal at = `${size}`;
+    size += 8 * slots(f.t);
+    ask (isVec(f.t)) {
+      ask (name === "watch") body += ` w #${at} + c #${at} + $watch:${f.t}`;
+      else ask (name !== "zeros") body += inner(name, objects, rest, f.t, `PART #${at} +`);
+    } else ask (f.t === "float") divine (name) {
       "watch" => body += ` w #${at} + $ad_val ! if w #${at} + c #${at} + $ad_put end`;
       "zeros" => { }
-      "descend" => body += ` w w f64.load ${at} g f64.load ${at} rate f64.mul f64.sub f32.demote_f64 f64.promote_f32 f64.store ${at}`;
-      else => body += ` m m f64.load ${at} s f64.load 8 f64.mul g f64.load ${at} f64.const 1 s f64.load 8 f64.sub f64.mul f64.add f32.demote_f64 f64.promote_f32 f64.store ${at}
-        v v f64.load ${at} s f64.load 16 f64.mul g f64.load ${at} g f64.load ${at} f64.mul f64.const 1 s f64.load 16 f64.sub f64.mul f64.add f32.demote_f64 f64.promote_f32 f64.store ${at}
-        w w f64.load ${at} w f64.load ${at} s f64.load 32 f64.mul m f64.load ${at} s f64.load 40 f64.div v f64.load ${at} s f64.load 48 f64.div f64.sqrt s f64.load 24 f64.add f64.div f64.add
-        s f64.load f64.mul f64.sub f32.demote_f64 f64.promote_f32 f64.store ${at}`;
+      else => body += step(name, "f64.load " + at, "f32.demote_f64 f64.promote_f32 f64.store " + at);
     } else ask (learns(g.c, f.t, {})) {
-      immortal of_ = inner(name, objects, rest, f.t, "PART i32.load " + at);
+      immortal of_ = inner(name, objects, rest, f.t, f.t === mat4 ? `PART #${at} +` : "PART i32.load " + at);
       body += makes ? ` c${of_} i32.store ${at}` : of_;
     } else ask (makes) body += ` c w f64.load ${at} f64.store ${at}`; // the rest stays the same
   }
   ask (!makes) give kernel(params, "", "", body);
   immortal tag = g.prog.tags.get(t, 0); // for spirits
-  immortal made = tag === 0 ? `#${8 * fields.length} $alloc =c` : `#${8 * fields.length + 8} $alloc =c c #${tag} i32.store c #8 + =c`;
+  immortal made = tag === 0 ? `#${size} $alloc =c` : `#${size + 8} $alloc =c c #${tag} i32.store c #8 + =c`;
   give kernel(params, "i", "c:i", made + body + " c");
 }
 

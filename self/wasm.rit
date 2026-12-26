@@ -120,8 +120,19 @@ ritual opcodeTable(): tome<words, Opcode> {
 immortal opcodes = opcodeTable();
 
 // A function body under construction.
-reveal archetype Code { bytes: byte[], depth }
-reveal ritual newCode(): Code { give evoke Code { bytes: [], depth: 0 }; }
+reveal archetype Code {
+  bytes: byte[], depth,
+  converts: words, end // the last instruction that made a number of 32 bits, and where it ends
+}
+reveal ritual newCode(): Code { give evoke Code { bytes: [], depth: 0, converts: "", end: 0 }; }
+
+// Takes back a conversion if it is the last instruction, and says whether it did.
+reveal ritual undo(c: Code, name: words): thuth {
+  ask (c.converts !== name || c.end !== c.bytes.length) give no;
+  c.bytes.pop();
+  c.converts = "";
+  give yes;
+}
 
 // Adds an instruction with an operand; "none" stands for the usual one.
 reveal immortal none = -1000000;
@@ -129,6 +140,10 @@ reveal ritual instruct(c: Code, name: words, operand) {
   immortal o = opcodes[name];
   immortal out = c.bytes;
   chant (mortal i = 0; i < o.bytes.length; i++) out.push(o.bytes[i]);
+  ask (name === "f64.convert_i32_s" || name === "f64.convert_i32_u" || name === "f64.promote_f32") {
+    c.converts = name;
+    c.end = out.length;
+  }
   divine (o.kind) {
     0 => { }
     1 => uleb(out, operand);
@@ -138,9 +153,18 @@ reveal ritual instruct(c: Code, name: words, operand) {
     5 => { chant (immortal b of o.around) out.push(b); uleb(out, operand === none ? 0 : operand); }
     6 => chant (immortal b of o.around) out.push(b);
     7 => out.push(operand);
-    else => { chant (immortal b of o.around) out.push(b); out.push(operand); }
+    else => laneAccess(c, name, operand, 0);
   }
   ask (name === "end") c.depth--;
+}
+
+// Adds one that loads or stores a single lane.
+reveal ritual laneAccess(c: Code, name: words, lane, offset) {
+  immortal o = opcodes[name];
+  ask (offset > 0) chant (immortal b of o.bytes) c.bytes.push(b); // otherwise instruct did
+  chant (immortal b of o.around) c.bytes.push(b);
+  uleb(c.bytes, offset);
+  c.bytes.push(lane);
 }
 
 reveal ritual f64Const(c: Code, n) {
@@ -148,8 +172,13 @@ reveal ritual f64Const(c: Code, n) {
   f64(c.bytes, n);
 }
 
-// The code of a type: i for i32, l for i64, f for f64 and v for v128.
-reveal ritual typeByte(letter: words): number { give letter === "i" ? 0x7F : letter === "l" ? 0x7E : letter === "f" ? 0x7C : 0x7B; }
+reveal ritual f32Const(c: Code, n) {
+  c.bytes.push(0x43);
+  f32(c.bytes, n);
+}
+
+// The code of a type: i for i32, l for i64, f for f64, s for f32 and v for v128.
+reveal ritual typeByte(letter: words): number { give letter === "i" ? 0x7F : letter === "l" ? 0x7E : letter === "f" ? 0x7C : letter === "s" ? 0x7D : 0x7B; }
 
 ritual numberOf(s: words): number { give s === "Inf" ? Infinity : s === "-Inf" ? -Infinity : Number(s); }
 
@@ -169,7 +198,7 @@ reveal ritual assemble(c: Code, list: words[]) {
     i++;
     immortal given = list[i];
     ask (name === "f64.const") f64Const(c, numberOf(given));
-    else ask (name === "f32.const") { c.bytes.push(0x43); f32(c.bytes, numberOf(given)); }
+    else ask (name === "f32.const") f32Const(c, numberOf(given));
     else ask (name === "i64.const") { c.bytes.push(0x42); slebOf(c.bytes, given); }
     else instruct(c, name, Number(given));
   }
@@ -268,6 +297,7 @@ reveal ritual encodeAs(m: Module, bare: thuth, together: thuth): byte[] {
   chant (mortal i = 0; i < m.globals.length; i++) {
     immortal start = newCode();
     ask (m.globals[i] === "f") f64Const(start, 0);
+    else ask (m.globals[i] === "v") instruct(start, "v128.zero", none);
     else instruct(start, "i32.const", i === 0 ? m.heap : 0);
     globals.push(typeByte(m.globals[i]));
     globals.push(1);

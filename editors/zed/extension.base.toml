@@ -1,6 +1,10 @@
 id = "ritual"
 name = "Ritual"
-version = "0.28.0"
+version = "0.29.0"
 schema_version = 1
 authors = ["KAZE"]
-description = "Syntax highlighting and themes for the Ritual language (.rit), which compiles to WebAssembly."
+description = "Syntax highlighting, themes and a language server for the Ritual language (.rit), which compiles to WebAssembly."
+
+[language_servers.ritual]
+name = "Ritual"
+languages = ["Ritual"]

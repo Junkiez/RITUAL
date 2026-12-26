@@ -236,3 +236,109 @@ ritual $tome_drop<K, V>(d: tome<K, V>, key: K): thuth {
   d.values.pop();
   give yes;
 }
+
+// ---- Small vectors ----
+
+ritual dot<T>(a: T, b: T): number { give a @ b; }
+ritual length<T>(v: T): number { give Math.sqrt(v @ v); }
+ritual distance<T>(a: T, b: T): number { give length(a - b); }
+ritual normalize<T>(v: T): T { give v / length(v); }
+ritual cross(a: float3, b: float3): float3 { give a.yzx * b.zxy - a.zxy * b.yzx; }
+// From a, where t is 0, to b, where it is 1.
+ritual mix<T>(a: T, b: T, t): T { give a + (b - a) * t; }
+// What comes in as v and leaves a surface; its normal has the length 1.
+ritual reflect<T>(v: T, normal: T): T { give v - normal * (2 * (v @ normal)); }
+
+// Each of these is used like this: m @ float4(place, 1)
+ritual translation(by: float3): float4x4 {
+  give float4x4(float4(1, 0, 0, by.x), float4(0, 1, 0, by.y), float4(0, 0, 1, by.z), float4(0, 0, 0, 1));
+}
+ritual scaling(by: float3): float4x4 {
+  give float4x4(float4(by.x, 0, 0, 0), float4(0, by.y, 0, 0), float4(0, 0, by.z, 0), float4(0, 0, 0, 1));
+}
+// Around an axis, counterclockwise if that points at you.
+ritual rotation(axis: float3, angle): float4x4 {
+  immortal a = normalize(axis);
+  immortal c = Math.cos(angle);
+  immortal s = a * Math.sin(angle);
+  immortal t = a * (1 - c);
+  give float4x4(
+    float4(t.x * a.x + c, t.x * a.y - s.z, t.x * a.z + s.y, 0),
+    float4(t.x * a.y + s.z, t.y * a.y + c, t.y * a.z - s.x, 0),
+    float4(t.x * a.z - s.y, t.y * a.z + s.x, t.z * a.z + c, 0),
+    float4(0, 0, 0, 1));
+}
+// Undoes what m does: inverse(m) @ m is where everything stays in its place.
+ritual inverse(m: float4x4): float4x4 {
+  immortal a = m.row(0);
+  immortal b = m.row(1);
+  immortal c = m.row(2);
+  immortal d = m.row(3);
+  // The upper two rows, and the lower two: what each pair of columns spans.
+  immortal s0 = a.x * b.y - a.y * b.x;
+  immortal s1 = a.x * b.z - a.z * b.x;
+  immortal s2 = a.x * b.w - a.w * b.x;
+  immortal s3 = a.y * b.z - a.z * b.y;
+  immortal s4 = a.y * b.w - a.w * b.y;
+  immortal s5 = a.z * b.w - a.w * b.z;
+  immortal t0 = c.x * d.y - c.y * d.x;
+  immortal t1 = c.x * d.z - c.z * d.x;
+  immortal t2 = c.x * d.w - c.w * d.x;
+  immortal t3 = c.y * d.z - c.z * d.y;
+  immortal t4 = c.y * d.w - c.w * d.y;
+  immortal t5 = c.z * d.w - c.w * d.z;
+  immortal whole = s0 * t5 - s1 * t4 + s2 * t3 + s3 * t2 - s4 * t1 + s5 * t0;
+  ask (whole === 0) doom "this float4x4 has no inverse: it makes everything flat";
+  immortal k = 1 / whole;
+  give float4x4(
+    float4(b.y * t5 - b.z * t4 + b.w * t3, a.z * t4 - a.y * t5 - a.w * t3, d.y * s5 - d.z * s4 + d.w * s3, c.z * s4 - c.y * s5 - c.w * s3) * k,
+    float4(b.z * t2 - b.x * t5 - b.w * t1, a.x * t5 - a.z * t2 + a.w * t1, d.z * s2 - d.x * s5 - d.w * s1, c.x * s5 - c.z * s2 + c.w * s1) * k,
+    float4(b.x * t4 - b.y * t2 + b.w * t0, a.y * t2 - a.x * t4 - a.w * t0, d.x * s4 - d.y * s2 + d.w * s0, c.y * s2 - c.x * s4 - c.w * s0) * k,
+    float4(b.y * t1 - b.x * t3 - b.z * t0, a.x * t3 - a.y * t1 + a.z * t0, d.y * s1 - d.x * s3 - d.z * s0, c.x * s3 - c.y * s1 + c.z * s0) * k);
+}
+// Turns the world so that a camera at "eye" looks along -z.
+ritual lookAt(eye: float3, target: float3, up: float3): float4x4 {
+  immortal z = normalize(eye - target);
+  immortal x = normalize(cross(up, z));
+  immortal y = cross(z, x);
+  give float4x4(float4(x, -(x @ eye)), float4(y, -(y @ eye)), float4(z, -(z @ eye)), float4(0, 0, 0, 1));
+}
+// "fov" is the angle from the top to the bottom. Depth goes from 0 to 1, as in WebGPU.
+ritual perspective(fov, aspect, near, far): float4x4 {
+  immortal f = 1 / Math.tan(fov / 2);
+  immortal d = far / (near - far);
+  give float4x4(float4(f / aspect, 0, 0, 0), float4(0, f, 0, 0), float4(0, 0, d, d * near), float4(0, 0, -1, 0));
+}
+
+// ---- Pictures ----
+
+// A picture that starts out black.
+ritual vision(wide, high): vision {
+  ask (!(wide >= 1 && high >= 1 && Math.floor(wide) === wide && Math.floor(high) === high)) doom `a vision needs whole sizes from 1 on, not ${wide} and ${high}`;
+  give evoke vision { wide, high, pixels: range(wide * high).map(_ => float4(0, 0, 0, 1)) };
+}
+// Where sky[y, x] is. An index that no list has gives the usual error.
+ritual $spot(v: vision, y, x): int {
+  give x >= 0 && x < v.wide && Math.floor(x) === x && Math.floor(y) === y ? y * v.wide + x : -1;
+}
+ritual $clear(v: vision, color: float4) {
+  @gpu chant (immortal i := range(v.pixels.length)) v.pixels[i] = color;
+}
+// Adds a soft dot. Outside of the picture there is nothing to do, however far away it is.
+ritual $dot(v: vision, at: float2, wide, color: float4) {
+  immortal far = Math.max(wide / 2, 1);
+  immortal light = float4(color.x, color.y, color.z, 0) * color.w;
+  immortal left = Math.floor(Math.min(Math.max(at.x - far, 0), v.wide));
+  immortal right = Math.min(at.x + far, v.wide);
+  immortal low = Math.min(at.y + far, v.high);
+  chant (mortal y = Math.floor(Math.min(Math.max(at.y - far, 0), v.high)); y < low; y++) {
+    immortal down = (y + 0.5 - at.y) / far;
+    chant (mortal x = left; x < right; x++) {
+      immortal across = (x + 0.5 - at.x) / far;
+      immortal near = 1 - across * across - down * down;
+      ask (near > 0) v.pixels[y * v.wide + x] += light * (near * near);
+    }
+  }
+}
+// Shows it.
+ritual behold(v: vision) { $behold(v.pixels, v.wide); }

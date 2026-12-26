@@ -27,18 +27,21 @@ func newProgram() *Program {
 func (p *parser) file() {
 	main := p.fn
 	var charms []charm
-	for p.cur().kind != tEOF {
-		charms = p.charms()
-		if len(charms) > 0 && (!p.at("ritual") && !p.at("reveal") && !p.at("summon") && !p.at("sigil") || p.revealCall()) {
-			fail(charms[0].pos, "only a ritual can be enchanted or warded")
+	declaration := func() {
+		charms = nil
+		if !p.atGPU() {
+			charms = p.charms()
+		}
+		if len(charms) > 0 && (!p.at("ritual") && !p.at("archetype") && !p.at("reveal") && !p.at("summon") && !p.at("sigil") || p.revealCall()) {
+			fail(charms[0].pos, onlyThose)
 		}
 		first := len(p.prog.Funcs)
 		p.revealing = false
 		if p.at("reveal") && !p.revealCall() {
 			reveal := p.advance()
 			p.revealing = true
-			if len(charms) > 0 && !p.at("ritual") {
-				fail(charms[0].pos, "only a ritual can be enchanted or warded")
+			if len(charms) > 0 && !p.at("ritual") && !p.at("archetype") {
+				fail(charms[0].pos, onlyThose)
 			}
 			if p.at("relic") {
 				fail(p.cur().pos, "'relic' is spelled 'archetype' in ritual")
@@ -55,6 +58,8 @@ func (p *parser) file() {
 			p.runesDecl()
 		case p.at("archetype"):
 			p.archetypeDecl()
+			p.prog.Archetypes[len(p.prog.Archetypes)-1].charms = charms
+			return
 		case p.at("spirit"):
 			p.spiritDecl()
 		case p.at("enchantment"):
@@ -70,10 +75,13 @@ func (p *parser) file() {
 		case p.accept("summon"):
 			if s, ok := p.prog.files[p.cur().pos.File].summons[p.i]; ok { // is known already
 				if len(charms) > 0 {
-					fail(charms[0].pos, "only a ritual can be enchanted or warded")
+					fail(charms[0].pos, onlyThose)
 				}
 				p.i = s.end
-				continue
+				return
+			}
+			if p.prog.study != nil && p.at("{") { // its mistake is known
+				panic(quiet{})
 			}
 			p.function(false, true, p.accept("distant"))
 		default:
@@ -91,6 +99,12 @@ func (p *parser) file() {
 			}
 			p.prog.Funcs[first].enchant(charms)
 		}
+	}
+	for p.cur().kind != tEOF {
+		start := p.i
+		p.prog.study.next()
+		p.attempt(false, declaration)
+		p.outline(start)
 	}
 }
 
@@ -155,6 +169,7 @@ func (p *parser) semicolon() {
 func (p *parser) typeName() Type {
 	t := p.advance()
 	typ := Type(t.text)
+	p.prog.study.typeName(p, t)
 	if t.kind == tKeyword && t.text == "void" {
 		return Void
 	}
@@ -163,6 +178,9 @@ func (p *parser) typeName() Type {
 	}
 	if t.text == artifact {
 		p.prog.useArtifact()
+	}
+	if t.text == vision && !p.prog.isReady(t.pos) {
+		p.prog.useVision()
 	}
 	alias, named := typeAliases[t.text], Type(p.prog.typeName(t.text, t.pos))
 	if u := p.types[t.text]; u != "" && t.kind == tIdent {
@@ -173,11 +191,11 @@ func (p *parser) typeName() Type {
 		}
 		named = p.tomeType()
 	}
-	if t.kind != tIdent || typ != Number && typ != Boolean && typ != String && !typ.isSmall() && alias == "" && named == "" {
+	if t.kind != tIdent || typ != Number && typ != Boolean && typ != String && !typ.isSmall() && !typ.isFixed() && alias == "" && named == "" {
 		if now := renamed[t.text]; now != "" {
 			fail(t.pos, "'%s' is spelled '%s' in ritual", t.text, now)
 		}
-		fail(t.pos, "expected a type (number, thuth, words, float, half, byte, tiny, vector, matrix, artifact, the name of an archetype or some runes, or an array of those), found %s", t.describe())
+		fail(t.pos, "expected a type (number, thuth, words, int, float, half, byte, tiny, vector, matrix, float3, float4x4, artifact, vision, the name of an archetype or some runes, or an array of those), found %s", t.describe())
 	}
 	if named != "" {
 		typ = named
@@ -186,7 +204,7 @@ func (p *parser) typeName() Type {
 	}
 	for p.at("[") || p.at("?") {
 		if p.at("?") {
-			if typ.num() == Number || typ == Boolean || p.prog.runeNames[typ] || typ.isMaybe() {
+			if typ.num() == Number || typ.isFixed() || typ == Boolean || p.prog.runeNames[typ] || typ.isMaybe() {
 				fail(p.cur().pos, "%s? does not work: only words, arrays, archetypes, spirits and tomes can be void", typ)
 			}
 			p.advance()
@@ -220,6 +238,8 @@ func (p *parser) valueType() Type {
 
 // ---- Enchantments and wards ----
 
+const onlyThose = "only a ritual or an archetype can be enchanted or warded"
+
 // enchant keeps the charms of a ritual, except for @relic, which only marks it.
 func (f *Func) enchant(charms []charm) {
 	for _, c := range charms {
@@ -249,8 +269,11 @@ func (p *parser) charms() []charm {
 		c := charm{pos: p.advance().pos}
 		if p.accept("relic") {
 			c.name = "relic"
+			p.prog.study.charm(p.prog, p.toks[p.i-1])
 		} else {
-			c.name = p.ident().text
+			name := p.ident()
+			c.name = name.text
+			p.prog.study.charm(p.prog, name)
 		}
 		if p.accept("(") {
 			c.args = p.list(")")
@@ -322,10 +345,16 @@ func (p *parser) body(f *Func) {
 // the same signature, and the outermost one takes over the name.
 func (prog *Program) weave() {
 	p := &parser{prog: prog, fn: prog.Main}
+	for _, r := range p.prog.Archetypes {
+		p.enchantArchetype(r)
+	}
 	for i, f := range p.prog.Funcs { // the wrapped ones, appended on the way, have no charms left
 		inner := f
 		for j := len(f.charms) - 1; j >= 0; j-- {
-			w := p.wrap(f, inner, f.charms[j])
+			w := inner
+			if !p.prog.try(func() { w = p.wrap(f, inner, f.charms[j]) }) {
+				continue
+			}
 			p.prog.Funcs = append(p.prog.Funcs, inner)
 			inner.hidden = true
 			inner = w
@@ -333,12 +362,17 @@ func (prog *Program) weave() {
 		if inner != f {
 			inner.Exported, f.Exported = f.Exported, false
 			p.prog.Funcs[i] = inner
+			for _, r := range p.prog.Archetypes {
+				if r.maker == f {
+					r.maker = inner
+				}
+			}
 		}
 	}
 }
 
 func (p *parser) wrap(f, inner *Func, c charm) *Func {
-	w := &Func{Name: f.Name, Pos: f.Pos, Params: f.Params, Result: f.Result, Falters: f.Falters, explicitResult: true, inner: inner, relic: f.relic, op: f.op}
+	w := &Func{Name: f.Name, Pos: f.Pos, Params: f.Params, Result: f.Result, Falters: f.Falters, explicitResult: true, inner: inner, relic: f.relic, op: f.op, kind: f.kind, hidden: f.kind == "archetype"}
 	base := exprBase{Pos: c.pos}
 	if ward := p.prog.Wards[p.prog.key(c.name, c.pos)]; ward != nil {
 		if len(c.args) > 0 {
@@ -349,7 +383,11 @@ func (p *parser) wrap(f, inner *Func, c charm) *Func {
 		}
 		call := &Pass{exprBase: base, Fn: ward}
 		for _, want := range ward.Params {
-			i := slices.IndexFunc(f.Params, func(have Param) bool { return have.Name == want.Name })
+			name := want.Name
+			if f.kind == "archetype" { // see charms.go
+				name = "#" + name
+			}
+			i := slices.IndexFunc(f.Params, func(have Param) bool { return have.Name == name })
 			if i < 0 {
 				fail(c.pos, "ward '%s' needs a parameter named '%s', which ritual '%s' does not have", c.name, want.Name, f.Name)
 			}
@@ -407,7 +445,7 @@ func (f *Func) passAll(pos Pos) *Pass {
 func checkTypeName(name token, what string) {
 	switch name.text {
 	case "number", "thuth", "words", "string", "boolean", "String", "Number", "Math", "JSON", "TOML", "CSV", "console",
-		"any", "unknown", "never", "object", "symbol", "bigint", "undefined":
+		"any", "unknown", "never", "object", "symbol", "bigint", "undefined", "float2", "float3", "float4", "float4x4":
 		fail(name.pos, "%s cannot be named '%s'", what, name.text)
 	}
 }
@@ -455,9 +493,14 @@ func (p *parser) archetypeDecl() {
 
 // archetypeLit parses what follows "evoke": Name { field: value, sameName }
 func (p *parser) archetypeLit(base exprBase) Expr {
-	r := &ArchetypeLit{exprBase: base, Name: p.ident().text}
+	name := p.ident()
+	r := &ArchetypeLit{exprBase: base, Name: name.text, At: name.pos}
+	p.prog.study.evoked(p, name)
 	if r.Name == artifact {
 		p.prog.useArtifact()
+	}
+	if r.Name == vision && !p.prog.isReady(name.pos) {
+		p.prog.useVision()
 	}
 	p.expect("{")
 	for !p.at("}") {
@@ -497,7 +540,7 @@ func (p *parser) runesDecl() {
 		if slices.Contains(r.Names, n.text) {
 			fail(n.pos, "'%s' already has a rune named '%s'", r.Name, n.text)
 		}
-		r.Names = append(r.Names, n.text)
+		r.Names, r.at = append(r.Names, n.text), append(r.at, n.pos)
 		if !p.accept(",") {
 			break
 		}
@@ -568,9 +611,14 @@ func (p *parser) block() []Stmt {
 	var body []Stmt
 	for !p.at("}") {
 		if p.cur().kind == tEOF {
+			if p.unfinished() {
+				return body
+			}
 			fail(p.cur().pos, "expected '}', found end of file")
 		}
-		body = append(body, p.statement())
+		if !p.attempt(true, func() { body = append(body, p.statement()) }) {
+			return body // the next declaration starts here
+		}
 	}
 	p.advance()
 	return body
@@ -644,6 +692,12 @@ func (p *parser) statement() Stmt {
 			p.semicolon()
 			return s
 		}
+	}
+	if p.atGPU() {
+		return p.markGPU()
+	}
+	if p.at("@") {
+		fail(t.pos, "inside of a block, only a chant can have an @: @gpu chant (immortal i := range(n)) { }")
 	}
 	if p.at("{") {
 		return &Block{p.block()}
@@ -812,7 +866,8 @@ func (p *parser) binary(min int) Expr {
 		t := p.cur()
 		if t.kind == tIdent && t.text == "is" && !t.nl && min <= 6 { // x is Circle
 			p.advance()
-			left = &Is{exprBase: exprBase{Pos: t.pos}, X: left, Name: p.ident().text}
+			name := p.ident()
+			left = &Is{exprBase: exprBase{Pos: t.pos}, X: left, Name: name.text, At: name.pos}
 			continue
 		}
 		prec := precedence[t.text]
@@ -871,7 +926,8 @@ func (p *parser) postfix() Expr {
 		base := exprBase{Pos: t.pos}
 		switch {
 		case p.accept("."):
-			x = &Member{exprBase: base, X: x, Name: p.property().text, Rune: -1, Field: -1}
+			name := p.property()
+			x = &Member{exprBase: base, X: x, Name: name.text, Rune: -1, Field: -1, At: name.pos}
 		case p.accept("["):
 			i := &Index{exprBase: base, X: x, I: p.expr()}
 			for p.accept(",") {

@@ -1,6 +1,9 @@
 package compiler
 
-import "strconv"
+import (
+	"strconv"
+	"strings"
+)
 
 // Memory in loops.
 //
@@ -44,7 +47,9 @@ type region struct {
 }
 
 // movable tells which objects can move while a ritual runs.
-func (t Type) movable() bool { return t == String || t.isNumbers() }
+func (t Type) movable() bool {
+	return t == String || t == Mat4 || t.isNumbers() || t.isArray() && t.elem().isVec()
+}
 
 func (t Type) isNumbers() bool {
 	return t.isGrid() || t.isArray() && t.elem().num() == Number
@@ -57,7 +62,7 @@ func (t Type) moveLayout() int {
 		return 0
 	}
 	header := (12 + 4*t.rank() + 7) &^ 7
-	if !t.isGrid() {
+	if !t.isGrid() && t != Mat4 {
 		header = 16 // which says that there are only 12 bytes to copy
 	}
 	return header<<4 | t.elem().shift()
@@ -79,7 +84,7 @@ func allocates(parts ...any) bool {
 		walk(n, func(n any) {
 			switch n := n.(type) {
 			case *Call:
-				found = found || n.Flow == nil && (n.Fn != nil || len(n.Builtin) < 5 || n.Builtin[:5] != "Math.")
+				found = found || n.Flow == nil && (n.Fn != nil || !strings.HasPrefix(n.Builtin, "Math.") && !strings.HasPrefix(n.Builtin, "lane."))
 			case *Pass, *ArrayLit, *ArchetypeLit, *TemplateLit, *Coven:
 				found = true
 			case *Index:
@@ -96,7 +101,7 @@ func allocates(parts ...any) bool {
 	return found
 }
 
-func g_isPointer(t Type) bool { return t == String || t.isArray() || t.isGrid() }
+func g_isPointer(t Type) bool { return t == String || t.isArray() || t.isGrid() || t == Mat4 }
 
 // openRegion starts a loop; the result is nil if it does not need a region.
 func (g *generator) openRegion(outer int, parts ...any) *region {
@@ -133,6 +138,9 @@ func (g *generator) sweep(r *region) {
 		g.op("i32.load", 8)
 		g.op("i32.gt_u")
 		g.op("if")
+	}
+	if g.cards != nil { // lists move, and others may get their places
+		g.settle(needed{writes: everything})
 	}
 	var vars []int
 	for i, t := range g.fn.locals[:r.outer] {

@@ -2,6 +2,7 @@
 
 reveal immortal maxRank = 8;
 reveal immortal artifact = "artifact";
+reveal immortal vision = "vision"; // pictures; see "Pictures" in ready.rit
 reveal immortal nothing = "void?"; // the type of "void" where nothing else is known
 
 immortal aliases: tome<words, words> = { "vector": "float[]", "matrix": "float[,]", "cube": "float[,,]" };
@@ -9,7 +10,7 @@ immortal aliases: tome<words, words> = { "vector": "float[]", "matrix": "float[,
 // The type that a short name such as vector stands for, or "".
 reveal ritual aliased(name: words): words { give aliases.get(name, ""); }
 
-reveal ritual isSmall(t: words): thuth { give t === "float" || t === "half" || t === "byte" || t === "tiny"; }
+reveal ritual isSmall(t: words): thuth { give t === "float" || t === "half" || t === "int" || t === "byte" || t === "tiny"; }
 reveal ritual isArray(t: words): thuth { give t.endsWith("[]"); }
 reveal ritual isGrid(t: words): thuth { give t.endsWith(",]"); }
 reveal ritual isMaybe(t: words): thuth { give t.endsWith("?"); }
@@ -25,12 +26,28 @@ ritual lastIndexOf(t: words, c): number {
 }
 
 // The type of the elements of an array or grid.
-reveal ritual elem(t: words): words { give t.substring(0, Math.max(lastIndexOf(t, 91), 0)); }
+reveal ritual elem(t: words): words { give t === mat4 ? "float" : t.substring(0, Math.max(lastIndexOf(t, 91), 0)); }
+
+// Small vectors, which are values like numbers, and a matrix that always has 4 rows and 4
+// columns; see compiler/lanes.go.
+reveal immortal mat4 = "float4x4";
+// How many numbers a small vector has, or 0 for other types.
+reveal ritual lanes(t: words): number { give t === "float2" ? 2 : t === "float3" ? 3 : t === "float4" ? 4 : 0; }
+reveal ritual isVec(t: words): thuth { give lanes(t) > 0; }
+reveal ritual isFixed(t: words): thuth { give isVec(t) || t === mat4; }
+// How many times 8 bytes a value takes in an archetype or a frame.
+reveal ritual slots(t: words): number { give lanes(t) > 2 ? 2 : 1; }
+// The same for the first ones of a list.
+reveal ritual slotOf(types: words[], count): number {
+  mortal n = 0;
+  chant (mortal i = 0; i < count; i++) n += slots(types[i]);
+  give n;
+}
 reveal ritual base(t: words): words { give isMaybe(t) ? t.substring(0, t.length - 1) : t; }
 reveal ritual gridOf(one: words, rank): words { give one + "[" + range(rank - 1).map(_ => ",").join("") + "]"; }
 
 // How many directions an array or grid has.
-reveal ritual rankOf(t: words): number { give isGrid(t) ? t.length - elem(t).length - 1 : 1; }
+reveal ritual rankOf(t: words): number { give t === mat4 ? 2 : isGrid(t) ? t.length - elem(t).length - 1 : 1; }
 
 // Stands for an unknown type in the signature of a ritual for any type.
 reveal ritual mark(name: words): words { give "$" + name + "$"; }
@@ -47,4 +64,4 @@ reveal ritual js(t: words): words {
   give t === "thuth" ? "boolean" : t === "words" ? "string" : t;
 }
 // The size of an element of this type, as a power of 2.
-reveal ritual shiftOf(t: words): number { give t === "float" ? 2 : t === "half" ? 1 : t === "byte" || t === "tiny" ? 0 : 3; }
+reveal ritual shiftOf(t: words): number { give t === "float" || t === "int" ? 2 : t === "half" ? 1 : t === "byte" || t === "tiny" ? 0 : lanes(t) > 2 ? 4 : 3; }

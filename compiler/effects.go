@@ -216,6 +216,8 @@ func (c *checker) falter(s *Falter) {
 		switch {
 		case f.Name == "$main" || f.kind == "curse":
 			fail(s.Pos, "only a ritual can falter; use doom here")
+		case f.kind == "archetype" && f.Falters == "":
+			fail(s.Pos, "'evoke' only falters if a ward of the archetype does; use doom here")
 		case f.Falters != "":
 			fail(s.X.position(), "%s falters with %s, not %s", f.title(), f.Falters, t)
 		}
@@ -280,7 +282,7 @@ func (v *Var) in(f *Func) *Var {
 			return cp.to
 		}
 	}
-	to := &Var{Name: v.Name, Type: v.Type, Const: v.Const, Index: len(f.locals), fn: f, captured: true}
+	to := &Var{Name: v.Name, Type: v.Type, Const: v.Const, Index: len(f.locals), fn: f, captured: true, value: v.value, pos: v.pos, broken: v.broken}
 	f.locals = append(f.locals, v.Type)
 	f.captures = append(f.captures, capture{from, to})
 	return to

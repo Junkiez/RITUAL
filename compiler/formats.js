@@ -292,11 +292,11 @@ export const formats = (() => {
     const cell = (text, t, line, name) => {
       const bad = (what) => fail(`${line}, ${name}`, what);
       if (t === "string") return text;
-      if (["number", "float", "half", "byte", "tiny"].includes(t)) {
+      if (["number", "float", "half", "int", "byte", "tiny"].includes(t)) {
         const x = Number(text);
         if (text.trim() === "" || (Number.isNaN(x) && text !== "NaN")) bad("expected number");
-        const [low, high] = { byte: [0, 255], tiny: [-128, 127] }[t] ?? [];
-        if (high && !(Number.isInteger(x) && x >= low && x <= high)) bad(`expected a ${t} (${low} to ${high})`);
+        const [low, high] = { int: [-2147483648, 2147483647], byte: [0, 255], tiny: [-128, 127] }[t] ?? [];
+        if (high && !(Number.isInteger(x) && x >= low && x <= high)) bad(`expected ${t === "int" ? "an" : "a"} ${t} (${low} to ${high})`);
         return x;
       }
       if (t === "boolean") {

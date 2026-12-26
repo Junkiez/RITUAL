@@ -1,0 +1,207 @@
+// A liquid of a few thousand drops in a glass box. The page shows it and stirs it.
+//   ritual build examples/liquid/liquid.rit
+//   ritual serve examples/liquid
+//
+// Drops that are closer than 1 push each other apart where it is crowded, and pull
+// where it is not: "Particle-based Viscoelastic Fluid Simulation", Clavet and others, 2005.
+
+immortal box = float3(24, 16, 10);
+immortal edge = float3(0.05);
+immortal gravity = float3(0, -30, 0);
+immortal apart = 0.55;      // how far drops are from each other when they start
+immortal stiff = 3.6;       // how much a drop minds the crowd, whatever the time step
+immortal thick = 1.5;       // how much neighbors slow each other down
+
+// The box is cut into cells of size 1, with an empty one around. The drops are sorted by
+// cell, so those of a row of cells follow each other.
+immortal across: int = box.x + 2;
+immortal layer: int = across * (box.y + 2);
+immortal first = int[layer * (box.z + 2) + 1]; // where the drops of each cell start
+
+archetype Drops { place: float3[], speed: float3[] }
+
+mortal now = pool(0);
+mortal next = pool(0);      // for sorting
+mortal cell = int[0];
+mortal crowd = float[0];    // how many are around each drop, and how close
+mortal press = float[0];    // the same, but the closest count most
+mortal move: float3[] = [];
+
+// Every two drops that touch: which ones, the way from one to the other, and how far.
+mortal pairs: int = 0;
+immortal one = int[0];
+immortal two = int[0];
+immortal way: float4[] = [];
+immortal calm = calmCrowd();
+
+ritual pool(count): Drops { give evoke Drops { place: range(count).map(_ => float3(0)), speed: range(count).map(_ => float3(0)) }; }
+
+ritual inside(p: float3): float3 { give clamp(p, edge, box - edge); }
+
+ritual cellOf(p: float3): int {
+  immortal c = floor(p) + 1;
+  give c.x + c.y * across + c.z * layer;
+}
+
+// The crowd around a drop in the block that they start as.
+ritual calmCrowd(): number {
+  mortal sum = 0;
+  chant (immortal i := range(-2, 3)) chant (immortal j := range(-2, 3)) chant (immortal k := range(-2, 3)) {
+    immortal far = length(float3(i, j, k)) * apart;
+    ask (far > 0 && far < 1) sum += (1 - far) ** 2;
+  }
+  give sum;
+}
+
+// Starts again with a block of drops at one side.
+reveal ritual pour(count) {
+  now = pool(count);
+  next = pool(count);
+  cell = int[count];
+  crowd = float[count];
+  press = float[count];
+  move = now.place.map(_ => float3(0));
+  immortal wide = Math.floor((box.z - 1) / apart);
+  immortal tall = Math.floor((box.y - 1) / apart);
+  immortal shake = uniform(1, count, 3) * 0.02;
+  chant (mortal i: int = 0; i < count; i++) {
+    immortal at = float3(Math.floor(i / (wide * tall)), Math.floor(i / wide) % tall, i % wide);
+    now.place[i] = inside(at * apart + 0.5 + float3(shake[i, 0], shake[i, 1], shake[i, 2]));
+  }
+}
+
+ritual sort() {
+  immortal count = now.place.length;
+  first.fill(0);
+  chant (mortal i: int = 0; i < count; i++) {
+    immortal c: int = cellOf(now.place[i]);
+    cell[i] = c;
+    first[c]++;
+  }
+  mortal sum: int = 0;
+  chant (mortal c: int = 0; c < first.length; c++) { sum += first[c]; first[c] = sum; }
+  chant (mortal i: int = count - 1; i >= 0; i--) {
+    immortal to = first[cell[i]] - 1;
+    first[cell[i]] = to;
+    next.place[to] = now.place[i];
+    next.speed[to] = now.speed[i];
+  }
+  immortal old = now;
+  now = next;
+  next = old;
+}
+
+// Finds all pairs that touch, and how crowded it is around every drop. Each pair counts once,
+// and the drops of three neighboring cells in a row follow each other.
+ritual meet() {
+  pairs = 0;
+  crowd.fill(0);
+  press.fill(0);
+  immortal place = now.place;
+  chant (mortal i: int = 0; i < place.length; i++) {
+    immortal p = place[i];
+    immortal home = cellOf(p);
+    chant (mortal z: int = -layer; z <= layer; z += layer) chant (mortal y: int = -across; y <= across; y += across) {
+      immortal end = first[home + z + y + 2];
+      chant (mortal j: int = Math.max(i + 1, first[home + z + y - 1]); j < end; j++) {
+        immortal to = place[j] - p;
+        immortal square = to @ to;
+        ask (square < 1) {
+          immortal far = Math.sqrt(square);
+          immortal close = (1 - far) ** 2;
+          immortal closer = close * (1 - far);
+          crowd[i] += close; press[i] += closer;
+          crowd[j] += close; press[j] += closer;
+          one[pairs] = i; two[pairs] = j;
+          way[pairs] = float4(to, far);
+          pairs++;
+        }
+      }
+    }
+  }
+}
+
+// Moves the drops of each pair apart, or together, and makes them a little more alike.
+ritual push(dt: float) {
+  move.fill(float3(0));
+  immortal speed = now.speed;
+  chant (mortal n: int = 0; n < pairs; n++) {
+    immortal i: int = one[n];
+    immortal j: int = two[n];
+    immortal far = Math.max(way[n].w, 0.0001);
+    immortal near = 1 - far;
+    immortal force = near * (crowd[i] + crowd[j] - 2 * calm) + near * near * (press[i] + press[j]);
+    immortal by = way[n].xyz * (force * stiff * dt / far / 2) - (speed[j] - speed[i]) * (near * thick * dt * dt);
+    move[i] -= by;
+    move[j] += by;
+  }
+}
+
+ritual step(dt: float) {
+  immortal count = now.place.length;
+  chant (mortal i: int = 0; i < count; i++) {
+    immortal old = now.place[i];
+    now.place[i] = inside(old + (now.speed[i] + gravity * dt) * dt);
+    now.speed[i] = (now.place[i] - old) / dt;
+  }
+  sort();
+  meet();
+  push(dt);
+  chant (mortal i: int = 0; i < count; i++) {
+    immortal old = now.place[i];
+    now.place[i] = inside(old + move[i]);
+    now.speed[i] += (now.place[i] - old) / dt;
+  }
+}
+
+// Goes on for so many seconds, in steps that are small enough.
+reveal ritual flow(seconds) {
+  immortal steps = Math.ceil(seconds * 120 - 0.01);
+  chant (immortal _ := range(steps)) step(seconds / steps);
+}
+
+// ---- The camera ----
+
+archetype Camera { view: float4x4, seen: float4x4 }
+
+mortal camera = look(0.5, 0.35, 1.5);
+
+// "turn" goes around the box and "tilt" up; "aspect" is the width of the picture for a height of 1.
+reveal ritual look(turn, tilt, aspect): Camera {
+  immortal target = box * float3(0.5, 0.35, 0.5);
+  immortal away = 34 * Math.max(1, 1.35 / aspect);
+  immortal eye = target + float3(Math.sin(turn) * Math.cos(tilt), Math.sin(tilt), Math.cos(turn) * Math.cos(tilt)) * away;
+  immortal view = lookAt(eye, target, float3(0, 1, 0));
+  camera = evoke Camera { view, seen: perspective(0.7, aspect, 1, 200) @ view };
+  give camera;
+}
+
+// Takes the drops behind a point of the picture along. x and y go from -1 to 1, and (right, up)
+// is how fast the point moves in the picture.
+reveal ritual stir(x, y, right, up) {
+  immortal back = inverse(camera.seen);
+  immortal close = back @ float4(x, y, 0, 1);
+  immortal far = back @ float4(x, y, 1, 1);
+  immortal from = close.xyz / close.w;
+  immortal ray = normalize(far.xyz / far.w - from);
+  immortal along = camera.view.row(0).xyz * right + camera.view.row(1).xyz * up;
+  chant (mortal i: int = 0; i < now.place.length; i++) {
+    immortal to = now.place[i] - from;
+    immortal beside = distance(to, ray * (to @ ray));
+    ask (beside < 2.5) now.speed[i] = mix(now.speed[i], along, 1 - beside / 2.5);
+  }
+}
+
+// ---- For the page ----
+
+archetype Picture { place: matrix, speed: vector }
+
+reveal ritual picture(): Picture {
+  immortal speed: vector = now.speed.map(v => length(v));
+  give evoke Picture { place: matrix(now.place), speed };
+}
+
+// What a test wants to know: the mean energy, how high the drops are, and how crowded.
+reveal ritual state(): number[] {
+  give [sum(now.speed.map(v => v @ v)) / now.speed.length, sum(now.place.map(p => p.y)) / now.place.length, mean(crowd) / calm];
+}

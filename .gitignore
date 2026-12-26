@@ -1,5 +1,6 @@
 # Programs and libraries
 *.exe
+*.exe~
 *.test
 *.dll
 *.so
@@ -13,12 +14,18 @@
 /examples/mnist/check.js
 /examples/mnist/draw.js
 /examples/mnist/mnist.js
+/examples/galaxy/galaxy.js
+/examples/liquid/liquid.js
+/examples/suspension/suspension.js
 
 # The MNIST pictures; see "MNIST" in the README
 /examples/mnist/data/*.gz
 
 # Found by fuzzing
 /compiler/testdata/fuzz/
+
+# Written by "go run ./editors/intellij/build"
+/editors/intellij/ritual.zip
 
 # Settings of this computer
 /.claude/

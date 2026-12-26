@@ -76,7 +76,7 @@ func (p *Program) csvCell(text, t string, line int, name string) any {
 	switch t {
 	case "string":
 		return text
-	case "number", "float", "half", "byte", "tiny":
+	case "number", "float", "half", "int", "byte", "tiny":
 		x := parseNumber(text)
 		if trimSpace(text) == "" || math.IsNaN(x) && text != "NaN" {
 			badLine(line, ", %s: expected number", name)

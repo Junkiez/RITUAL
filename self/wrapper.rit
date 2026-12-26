@@ -2,7 +2,7 @@
 // like compiler/jsmodule.go.
 
 summon { Func, Program } from "./tree.rit";
-summon { artifact, base, elem, isArray, isGrid, isMaybe, isSmall, js } from "./types.rit";
+summon { artifact, base, elem, isArray, isGrid, isMaybe, isSmall, isVec, js, lanes, mat4 } from "./types.rit";
 summon { Checker, holdsTome } from "./scope.rit";
 summon { quoted } from "./generator.rit";
 
@@ -31,9 +31,13 @@ reveal ritual moduleOf(c: Checker, file: words): words {
   immortal tensors = c.formats.has("SAFETENSORS");
   mortal option = tensors ? `  formats: { ${formats ? "...formats, " : ""}safetensors },\n` : formats ? "  formats,\n" : "";
   mortal texts = (formats ? "\n" + textOf("formats.js") : "") + (tensors ? "\n" + textOf("safetensors.js") : ""); // first, because the module uses these while it loads
-  ask (c.matmul) {
+  ask (c.matmul || c.shaded) {
     option += '  gpu: new URL(import.meta.url).searchParams.get("gpu") ?? "off",\n  webgpu,\n';
     texts += "\n" + textOf("webgpu.js");
+  }
+  ask (c.beholds) {
+    unpack += "const $show = $module.showOn;\n";
+    exports += "  $show as showOn,\n";
   }
   give header + imports + texts + `\nconst $module = await load(new URL(${quoted("./" + escaped(file))}, import.meta.url), {\n  host: {\n${host}  },\n${option}});\n` +
     `${unpack}export {\n${exports}};\n\n` + textOf("loader.js");
@@ -55,8 +59,10 @@ ritual ts(t: words): words {
   ask (t === artifact) give "File";
   ask (t === "float[]" || t === "half[]") give "Float32Array";
   ask (t === "byte[]") give "Uint8Array";
+  ask (t === "int[]") give "Int32Array";
   ask (t === "tiny[]") give "Int8Array";
-  ask (isGrid(t)) give `Grid<${ts(elem(t) + "[]")}>`;
+  ask (isVec(t)) give `[${range(lanes(t)).map(_ => "number").join(", ")}]`;
+  ask (isGrid(t) || t === mat4) give `Grid<${ts(elem(t) + "[]")}>`;
   give isArray(t) ? ts(elem(t)) + "[]" : js(t);
 }
 
@@ -91,6 +97,7 @@ reveal ritual typings(c: Checker): words {
     out += `export interface ${r.name} {\n${r.fields.map(f => `  ${f.name}: ${ts(f.t)};\n`).join("")}}\n`;
   }
   chant (immortal f of c.prog.funcs) ask (f.exported) out += typed(c, f);
+  ask (c.beholds) out += "/** Shows on this canvas what the program beholds. */\nexport declare function showOn(canvas: HTMLCanvasElement | OffscreenCanvas): void;\n";
   ask (out.includes("Grid<")) out += '/** A matrix or cube: "shape" has its sizes, and "data" all values, row by row. */\nexport interface Grid<T> {\n  shape: number[];\n  data: T;\n}\n';
   give out + "export {};\n"; // a module even without exports
 }

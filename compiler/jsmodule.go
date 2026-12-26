@@ -45,7 +45,7 @@ func quoteJS(s string) string {
 // jsModule generates an ES module that binds the declared functions, runs the
 // program and exports its functions. Names from the source only appear where
 // they cannot clash with the loader: in import/export clauses and as keys.
-func jsModule(p *Program, wasmFile string, usesFormats, usesSafetensors, usesMatrices bool) []byte {
+func jsModule(p *Program, wasmFile string, usesFormats, usesSafetensors, usesMatrices, beholds bool) []byte {
 	option, formats := "", ""
 	// First, because the module uses these while it loads.
 	if usesFormats {
@@ -61,7 +61,7 @@ func jsModule(p *Program, wasmFile string, usesFormats, usesSafetensors, usesMat
 	}
 	if usesMatrices {
 		option += "  gpu: new URL(import.meta.url)." + gpuDefault + ",\n  webgpu,\n"
-		formats += "\n" + strings.Replace(strings.Replace(webgpuJS, "export const webgpu", "const webgpu", 1), `"$SHADER"`, quoteJS(shader.Multiply), 1)
+		formats += "\n" + strings.Replace(shader.Fill(webgpuJS), "export const webgpu", "const webgpu", 1)
 	}
 	var imports, host, unpack, exports strings.Builder
 	for i, f := range p.Funcs {
@@ -74,6 +74,10 @@ func jsModule(p *Program, wasmFile string, usesFormats, usesSafetensors, usesMat
 			fmt.Fprintf(&exports, "  $e%d as %s,\n", i, f.Name)
 		}
 	}
+	if beholds {
+		unpack.WriteString("const $show = $module.showOn;\n")
+		exports.WriteString("  $show as showOn,\n")
+	}
 	return []byte(GeneratedHeader + "\n" + imports.String() + formats +
 		"\nconst $module = await load(new URL(" + quoteJS("./"+url.PathEscape(wasmFile)) + ", import.meta.url), {\n" +
 		"  host: {\n" + host.String() + "  },\n" + option + "});\n" +
@@ -81,7 +85,7 @@ func jsModule(p *Program, wasmFile string, usesFormats, usesSafetensors, usesMat
 		strings.Replace(loaderJS, "export async function load", "async function load", 1))
 }
 
-func typings(p *Program) []byte {
+func typings(p *Program, beholds bool) []byte {
 	var b strings.Builder
 	b.WriteString(GeneratedHeader + "\n")
 	for _, r := range p.Runes {
@@ -124,6 +128,9 @@ func typings(p *Program) []byte {
 			fmt.Fprintf(&b, "/** %s */\n", strings.Join(notes, "\n * "))
 		}
 		fmt.Fprintf(&b, "export declare function %s(%s): %s;\n", f.Name, strings.Join(params, ", "), result)
+	}
+	if beholds {
+		b.WriteString("/** Shows on this canvas what the program beholds. */\nexport declare function showOn(canvas: HTMLCanvasElement | OffscreenCanvas): void;\n")
 	}
 	if strings.Contains(b.String(), "Grid<") {
 		b.WriteString("/** A matrix or cube: \"shape\" has its sizes, and \"data\" all values, row by row. */\nexport interface Grid<T> {\n  shape: number[];\n  data: T;\n}\n")

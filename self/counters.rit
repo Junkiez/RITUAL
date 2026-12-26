@@ -1,0 +1,123 @@
+// Loops that only count, so that the generator can keep the index in an integer as well. See
+// compiler/counters.go; what emits code is in generator.rit.
+
+summon { Assign, Binary, Expr, For, Func, Ident, Index, Node, NumLit, Update, Var, VarDecl } from "./tree.rit";
+summon { isArray } from "./types.rit";
+summon { nodesIn } from "./walk.rit";
+
+// The integer of a variable.
+reveal archetype Counter { v: Var, local }
+// What a loop adds to v after each step.
+reveal archetype Counts { v: Var, by }
+
+immortal farthest = 65536; // what can be added to an index
+
+// Notes which immortals of the whole program always have the same small whole number.
+reveal ritual findWhole(main: Func) {
+  chant (immortal s of main.body) ask (s is VarDecl) chant (immortal d of s.decls) {
+    immortal start = d.start;
+    ask (start === void) continue;
+    ask (immortal v := d.v) ask (v.fixed && v.global && v.t === "number") {
+      immortal n = wholeOf(start);
+      v.whole = isNaN(n) ? 0 : n;
+    }
+  }
+}
+// The number that an expression always is, or NaN.
+ritual wholeOf(e: Expr): number {
+  divine (e) {
+    NumLit x => ask (x.val >= 0 && x.val <= farthest && x.val === Math.floor(x.val)) give x.val;
+    Ident x => { ask (immortal v := x.v) ask (v.whole !== 0) give v.whole; }
+    Binary x => {
+      immortal l = wholeOf(x.l);
+      immortal r = wholeOf(x.r);
+      ask (x.call !== void) give NaN;
+      immortal n = x.op === "+" ? l + r : x.op === "-" ? l - r : x.op === "*" ? l * r : NaN;
+      ask (Math.abs(n) <= farthest) give n;
+    }
+    else => { }
+  }
+  give NaN;
+}
+
+// Which variable a loop counts with, if that is all that it does.
+reveal ritual countedStep(s: For): Counts? {
+  immortal init = s.init;
+  ask (!(init is VarDecl) || s.cond === void || init.decls.length !== 1 || init.decls[0].start === void) give void;
+  immortal v = init.decls[0].v;
+  immortal post = s.post;
+  ask (v === void || v.global || v.t !== "number" || post === void) give void;
+  mortal target: Expr? = void;
+  mortal what = "";
+  mortal by = 1;
+  divine (post) {
+    Update x => { target = x.target; what = x.op; }
+    Assign x => {
+      immortal n = x.value;
+      ask (!(n is NumLit) || x.call !== void || n.val !== Math.floor(n.val) || n.val < 1 || n.val > 1024) give void;
+      target = x.target;
+      what = x.op;
+      by = n.val;
+    }
+    else => give void;
+  }
+  immortal to = target;
+  ask (!(to is Ident) || to.v !== v || what !== "+" && what !== "-") give void;
+  give evoke Counts { v, by: what === "-" ? -by : by };
+}
+
+ritual among(e: Expr, all: Var[]): thuth {
+  ask (!(e is Ident)) give no;
+  immortal v = e.v;
+  give v !== void && all.some(u => u === v);
+}
+reveal ritual isCopy(v: Var?): thuth { give v !== void && !v.global && v.t === "number"; }
+
+// Whether keeping v as an integer helps, and nothing in the loop changes v.
+reveal ritual counts(v: Var, s: For): thuth {
+  immortal same = [v];
+  immortal all = nodesIn(s.body);
+  mortal useful = no;
+  ask (immortal k := s.cond) ask (looked(nodesIn(k), same)) useful = yes;
+  ask (looked(all, same)) useful = yes;
+  ask (!useful) give no;
+  ask (immortal k := s.cond) ask (changes(nodesIn(k), same)) give no;
+  give !changes(all, same);
+}
+// Finds the copies, and whether one of them is the index of an array.
+ritual looked(all: Node[], same: Var[]): thuth {
+  mortal useful = no;
+  chant (immortal n of all) divine (n) {
+    VarDecl x => chant (immortal d of x.decls) {
+      immortal from = d.start;
+      immortal to = d.v;
+      ask (from !== void && to !== void) ask (isCopy(to) && among(from, same)) same.push(to);
+    }
+    Index x => {
+      immortal at = offset(x.i);
+      ask (at !== void) ask (x.make === "" && x.more.length === 0 && isArray(x.x.t) && same.some(u => u === at.v)) useful = yes;
+    }
+    else => { }
+  }
+  give useful;
+}
+ritual changes(all: Node[], same: Var[]): thuth {
+  chant (immortal n of all) divine (n) {
+    Assign x => { ask (among(x.target, same)) give yes; }
+    Update x => { ask (among(x.target, same)) give yes; }
+    else => { }
+  }
+  give no;
+}
+
+// Splits an index such as i - 1 into the variable and the number.
+reveal archetype Offset { v: Var, add }
+reveal ritual offset(e: Expr): Offset? {
+  ask (e is Ident) ask (immortal v := e.v) give evoke Offset { v, add: 0 };
+  ask (!(e is Binary) || e.call !== void || e.op !== "+" && e.op !== "-") give void;
+  immortal l = e.l;
+  immortal n = wholeOf(e.r);
+  ask (!(l is Ident) || isNaN(n)) give void;
+  ask (immortal v := l.v) give evoke Offset { v, add: e.op === "-" ? -n : n };
+  give void;
+}

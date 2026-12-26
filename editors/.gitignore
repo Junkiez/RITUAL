@@ -2,3 +2,4 @@
 .grammar-repo/
 zed/extension.toml
 zed/grammars/
+zed/extension.wasm

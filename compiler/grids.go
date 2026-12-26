@@ -6,21 +6,23 @@ import (
 	"strings"
 )
 
-// Vectors and matrices: arrays of "float", "half", "byte" and "tiny", and grids of
-// them, which have a fixed size in 2 or more directions. These types only say how
-// a value is stored. When a program reads one it gets a number, and it rounds when it stores
-// a number: exprBase.As marks where that happens.
+// Vectors and matrices: arrays of "float", "half", "int", "byte" and "tiny", and grids of
+// them, which have a fixed size in 2 or more directions. These types say how a value is
+// stored. When a program reads one it gets a number, and it rounds when it stores a number:
+// exprBase.As marks where that happens. Only float and int also calculate with fewer bits;
+// see whole.go.
 
 const (
 	Float Type = "float" // 32 bits
 	Half  Type = "half"  // 16 bits
-	Byte  Type = "byte"  // 0 to 255; larger numbers wrap around
+	Int   Type = "int"   // 32 bits, whole; larger numbers wrap around
+	Byte  Type = "byte"  // 0 to 255; the same
 	Tiny  Type = "tiny"  // -128 to 127; the same
 )
 
 const maxRank = 8
 
-func (t Type) isSmall() bool { return t == Float || t == Half || t == Byte || t == Tiny }
+func (t Type) isSmall() bool { return t == Float || t == Half || t.isWhole() }
 
 // typeAliases are shorter names for the most common types.
 var typeAliases = map[string]Type{"vector": "float[]", "matrix": "float[,]", "cube": "float[,,]"}
@@ -47,18 +49,23 @@ func (t Type) rank() int {
 	if t.isGrid() {
 		return 1 + strings.Count(string(t), ",")
 	}
+	if t == Mat4 {
+		return 2
+	}
 	return 1
 }
 
 // shift is the size of an element of this type, as a power of 2.
 func (t Type) shift() int {
 	switch t {
-	case Float:
+	case Float, Int:
 		return 2
 	case Half:
 		return 1
 	case Byte, Tiny:
 		return 0
+	case "float3", "float4":
+		return 4
 	}
 	return 3
 }
@@ -66,8 +73,11 @@ func (t Type) shift() int {
 // code names an element type for the kernels that look at the values. The others
 // only need the shift.
 func (t Type) code() string {
-	if t == Tiny {
+	switch t {
+	case Tiny:
 		return "t"
+	case Int:
+		return "i"
 	}
 	return string('0' + rune(t.shift()))
 }
@@ -85,7 +95,7 @@ func (c *checker) accept(e Expr, t Type) bool {
 		return true
 	}
 	if t.num() == Number && e.typ() == Number {
-		if t != Number && e.from() != t {
+		if t != Number && e.from() != t && !(t == Int && e.from().isWhole()) {
 			e.setAs(t)
 		}
 		return true
@@ -206,11 +216,23 @@ func (c *checker) gridIndex(e *Index) Type {
 	for _, x := range e.More {
 		c.need(x, Number)
 	}
+	if t == vision {
+		if len(e.More) != 1 {
+			fail(e.Pos, "a vision needs 2 indices: sky[y, x]")
+		}
+		if !isPlace(e.X) { // it is there twice then
+			fail(e.Pos, "put the vision in a variable first")
+		}
+		i := c.ask("$spot", e.Pos, e.X, e.I, e.More[0])
+		e.X = done(&Member{exprBase: exprBase{Pos: e.Pos, T: "float4[]"}, X: e.X, Name: "pixels", Rune: -1, Field: 2})
+		e.I, e.More = done(i), nil
+		return "float4"
+	}
 	if id, ok := e.X.(*Ident); ok && t.isFloats() && len(e.More) == 0 && id.Name[0] == ' ' { // see expand.go
 		e.Flat = true
 		return e.readFrom(t.elem())
 	}
-	if t.isGrid() {
+	if t.isGrid() || t == Mat4 {
 		if len(e.More)+1 != t.rank() {
 			hint := "m[row, column]"
 			if t.rank() > 2 {
@@ -222,6 +244,9 @@ func (c *checker) gridIndex(e *Index) Type {
 		}
 		return e.readFrom(t.elem())
 	}
+	if t.isVec() {
+		fail(e.Pos, "the numbers of a %s have names: v.x, v.y and so on", t)
+	}
 	if len(e.More) > 0 {
 		fail(e.Pos, "a %s has only one index", t)
 	}
@@ -232,6 +257,19 @@ func (c *checker) gridIndex(e *Index) Type {
 		fail(e.Pos, "cannot index a %s", t)
 	}
 	return e.readFrom(t.elem())
+}
+
+// isPlace reports whether x only looks at something, such as all[i].sky.
+func isPlace(x Expr) bool {
+	switch x := x.(type) {
+	case *Ident, *NumLit:
+		return true
+	case *Member:
+		return x.Flow == nil && isPlace(x.X)
+	case *Index:
+		return x.swap() == nil && x.Make == "" && x.More == nil && isPlace(x.X) && isPlace(x.I)
+	}
+	return false
 }
 
 // gridLit checks [[1, 2], [3, 4]] where a grid is wanted, and makes it one list.
@@ -266,6 +304,9 @@ func (c *checker) gridLit(e *ArrayLit, t Type) Type {
 // gridCall checks a call to one of the functions for vectors and matrices. It
 // returns "" if there is none with that name.
 func (c *checker) gridCall(e *Call, name string) (t Type) {
+	if t := c.laneCall(e, name); t != "" {
+		return t
+	}
 	count := func(low, high int) {
 		if len(e.Args) < low || len(e.Args) > high {
 			want := strconv.Itoa(low)
@@ -297,6 +338,8 @@ func (c *checker) gridCall(e *Call, name string) (t Type) {
 				hint = "; for a number, use Math." + name
 			} else if t.isNumbers() {
 				hint = "; use floats(...) first"
+			} else if t.isVec() {
+				hint = "; for small vectors, there are abs, sqrt, floor, round, min, max and clamp"
 			}
 			fail(e.Args[i].position(), "%s() works with vectors and matrices, not %s%s", name, t, hint)
 		}
@@ -391,28 +434,34 @@ func (c *checker) gridCall(e *Call, name string) (t Type) {
 		}
 		fail(e.Pos, "argmax() works with a vector, or every row of a matrix")
 	case "transpose":
+		if one() == Mat4 {
+			return Mat4
+		}
 		t := floats()
 		if !t.isGrid() {
 			fail(e.Pos, "transpose() needs a matrix, not %s", t)
 		}
 		return t
-	case "floats", "halves", "bytes", "tinies", "numbers":
+	case "floats", "halves", "ints", "bytes", "tinies", "numbers":
 		count(1, 1)
-		to := map[string]Type{"floats": Float, "halves": Half, "bytes": Byte, "tinies": Tiny, "numbers": Number}[name]
+		to := map[string]Type{"floats": Float, "halves": Half, "ints": Int, "bytes": Byte, "tinies": Tiny, "numbers": Number}[name]
 		hint := literal(e.Args[0])
 		if hint != "" && to != Number {
 			hint = gridOf(to, hint.rank())
 		}
 		t := c.expr(e.Args[0], hint)
+
 		if !t.isNumbers() {
 			fail(e.Args[0].position(), "%s() needs an array of numbers or a matrix, not %s", name, t)
 		}
 		if to == Number && t.isGrid() {
-			fail(e.Pos, "number[] has only one direction; use float, half, byte or tiny")
+			fail(e.Pos, "number[] has only one direction; use float, half, int, byte or tiny")
 		}
 		return to + t[strings.LastIndexByte(string(t), '['):]
 	case "matrix":
-		if t := one(); !t.isArray() || !t.elem().isArray() || t.elem().elem().num() != Number {
+		if t := one(); t.isArray() && t.elem().isVec() {
+			return "float[,]"
+		} else if !t.isArray() || !t.elem().isArray() || t.elem().elem().num() != Number {
 			fail(e.Pos, "matrix() needs an array of rows, not %s; make an empty one with matrix[rows, columns]", t)
 		}
 		return "float[,]"
@@ -433,6 +482,9 @@ func (c *checker) gridMethod(e *Call, t Type, name string) Type {
 	e.Builtin = "grid." + name
 	tail := t[strings.LastIndexByte(string(t), '['):]
 	switch {
+	case name == "fill":
+		c.args(e, t.elem().num())
+		return Void
 	case name == "copy":
 		c.args(e)
 		return t.elem() + tail
@@ -443,9 +495,6 @@ func (c *checker) gridMethod(e *Call, t Type, name string) Type {
 	case name == "row" && t.isGrid():
 		c.args(e, Number)
 		return gridOf(t.elem(), t.rank()-1)
-	case name == "fill":
-		c.args(e, Number)
-		return Void
 	case name == "reshape":
 		if len(e.Args) < 1 || len(e.Args) > maxRank {
 			fail(e.Pos, "reshape() takes 1 to %d sizes, got %d", maxRank, len(e.Args))
@@ -475,6 +524,9 @@ func (g *generator) loadElem(t Type) {
 	case Float:
 		g.op("f32.load")
 		g.op("f64.promote_f32")
+	case Int:
+		g.op("i32.load")
+		g.op("f64.convert_i32_s")
 	case Byte:
 		g.op("i32.load8_u")
 		g.op("f64.convert_i32_u")
@@ -492,10 +544,13 @@ func (g *generator) loadElem(t Type) {
 func (g *generator) storeElem(t Type, offset int) {
 	switch t.elem() {
 	case Float:
-		g.op("f32.demote_f64")
+		g.demote()
 		g.op("f32.store", offset)
+	case Int:
+		g.toInt(false)
+		g.op("i32.store", offset)
 	case Byte, Tiny:
-		g.call("to_int")
+		g.toInt(false)
 		g.op("i32.store8", offset)
 	case Half:
 		g.callKernel("num_half")
@@ -509,20 +564,26 @@ func (g *generator) storeElem(t Type, offset int) {
 func (g *generator) narrow(t Type) {
 	switch t {
 	case Float:
-		g.op("f32.demote_f64")
+		g.demote()
 		g.op("f64.promote_f32")
+	case Int:
+		g.toInt(false)
+		g.op("f64.convert_i32_s")
 	case Byte:
-		g.call("to_int")
+		g.toInt(false)
 		g.op("i32.const", 255)
 		g.op("i32.and")
 		g.op("f64.convert_i32_u")
 	case Tiny:
-		g.call("to_int")
+		g.toInt(false)
 		g.op("i32.extend8_s")
 		g.op("f64.convert_i32_s")
 	case Half:
 		g.callKernel("num_half")
 		g.callKernel("half_num")
+	}
+	if g.taping && t.isWhole() {
+		g.noCell() // steps have no slope
 	}
 }
 
@@ -616,14 +677,32 @@ func (g *generator) makeGrid(e *Index) {
 // indices pushes the indices of an element, and address turns the array or grid
 // and those into an address.
 func (g *generator) indices(e *Index) {
-	g.expr(e.I)
-	for _, x := range e.More {
-		g.expr(x)
+	if _, _, ok := g.counterOf(e); ok {
+		return
+	}
+	whole := g.hasWhole(e)
+	for _, x := range append([]Expr{e.I}, e.More...) {
+		if whole {
+			g.whole(x)
+		} else {
+			g.expr(x)
+		}
 	}
 }
 
 func (g *generator) address(ix *Index, writes bool) {
+	if local, add, ok := g.counterOf(ix); ok {
+		g.counted(ix, writes, local, add)
+		return
+	}
+	if g.hasWhole(ix) {
+		g.wholeAddress(ix, writes)
+		return
+	}
 	t := ix.X.typ()
+	if t == Mat4 {
+		t = "float[,]"
+	}
 	if ix.Flat && !g.taping { // the loop around it makes sure that the index is right
 		at := g.temp(Boolean)
 		g.op("i32.trunc_sat_f64_u")
@@ -663,12 +742,24 @@ func (g *generator) gridCall(e *Call) {
 			g.sizes(e.Args...)
 			g.callKernel("reshape:%d:%d:%d", shift, rank, len(e.Args))
 		case "fill":
-			g.expr(e.Args[0])
-			g.callKernel("fill:%s", t.elem().code())
+			if e.Args[0].typ() == Number && t.elem() != Float {
+				g.setting(e.Args[0]) // no gradient goes through these
+			} else {
+				g.expr(e.Args[0])
+			}
+			if t.elem().isVec() {
+				g.callKernel("fill:v%d", shift)
+			} else {
+				g.callKernel("fill:%s", t.elem().code())
+			}
 			g.notify(arraySource(t))
 		case "row":
 			g.expr(e.Args[0])
-			g.callKernel("row:%d:%d", shift, rank)
+			if t == Mat4 {
+				g.callKernel("row4")
+			} else {
+				g.callKernel("row:%d:%d", shift, rank)
+			}
 		case "slice":
 			g.expr(e.Args[0])
 			g.expr(e.Args[1])
@@ -746,14 +837,18 @@ func (g *generator) gridCall(e *Call) {
 		g.release(Boolean, x)
 	case "argmax":
 		g.callKernel("argmax:%d", t.rank())
-	case "floats", "halves", "bytes", "tinies", "numbers":
+	case "floats", "halves", "ints", "bytes", "tinies", "numbers":
 		if t == e.T {
 			g.callKernel("copy:%d:%d", t.elem().shift(), t.rank())
 		} else {
 			g.callKernel("convert:%s:%s:%d", t.elem().code(), e.T.elem().code(), t.rank())
 		}
 	case "matrix":
-		g.callKernel("gather:%s", t.elem().elem().code())
+		if t.elem().isVec() {
+			g.callKernel("pile:%d", t.elem().lanes())
+		} else {
+			g.callKernel("gather:%s", t.elem().elem().code())
+		}
 	case "toHex":
 		g.callKernel("to_hex")
 	case "fromHex":

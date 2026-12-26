@@ -108,6 +108,8 @@ func (g *generator) compileKernels() {
 		var f wasmFunc
 		if id, ok := strings.CutPrefix(name, "tape:"); ok {
 			f = g.tapeFunction(atoi(id))
+		} else if id, ok := strings.CutPrefix(name, "door:"); ok {
+			f = g.door(atoi(id))
 		} else if name == "ad_run" {
 			last = len(g.mod.funcs)
 		} else {
@@ -213,6 +215,9 @@ func isResized(name string) bool {
 var verbs = map[string]string{"add": "add", "sub": "subtract", "div": "divide", "mul": "multiply", "@": "multiply", "join": "join", "where": "choose from"}
 
 func (g *generator) kernelCode(name string) kernel {
+	if k, ok := laneKernels(g, name); ok {
+		return k
+	}
 	part := strings.Split(name, ":")
 	arg := func(i int) string { return part[i] }
 	rank := 0
@@ -220,9 +225,9 @@ func (g *generator) kernelCode(name string) kernel {
 		rank, _ = strconv.Atoi(part[len(part)-1])
 	}
 	load := map[string]string{"3": "f64.load", "2": "f32.load f64.promote_f32", "1": "i32.load16_u $half_num",
-		"0": "i32.load8_u f64.convert_i32_u", "t": "i32.load8_s f64.convert_i32_s"}
+		"0": "i32.load8_u f64.convert_i32_u", "i": "i32.load f64.convert_i32_s", "t": "i32.load8_s f64.convert_i32_s"}
 	store := map[string]string{"3": "f64.store", "2": "f32.demote_f64 f32.store", "1": "$num_half i32.store16",
-		"0": "$to_int i32.store8", "t": "$to_int i32.store8"}
+		"0": "$to_int i32.store8", "i": "$to_int i32.store", "t": "$to_int i32.store8"}
 
 	switch part[0] {
 	// ---- Making and measuring ----
@@ -322,13 +327,33 @@ func (g *generator) kernelCode(name string) kernel {
 			body += fmt.Sprintf(" %s * x%d %s $bounds +", d, i, d)
 		}
 		return kernel{params, "i", "", body + " #" + arg(1) + " << a .data +"}
+	case "place": // place:shift:rank (grid, whole indices) -> address
+		params, body := "a:i", "#0"
+		for i := range rank {
+			d := dim("a", i, rank)
+			params += fmt.Sprintf(" x%d:i", i)
+			body += fmt.Sprintf(" %s * x%d %s $inside +", d, i, d)
+		}
+		return kernel{params, "i", "", body + " #" + arg(1) + " << a .data +"}
+	case "inside": // (index, size) -> the index
+		return kernel{"x:i n:i", "i", "", "n x i32.gt_u if:i32 x else x f64.convert_i32_s n $bounds end"}
 	case "half_num": // the bits of a half -> number
 		return kernel{"h:i", "f", "", "h i32x4.splat $v_from_half f32x4.extract_lane 0 f64.promote_f32"}
 	case "num_half":
 		return kernel{"x:f", "i", "", "x f32.demote_f64 f32x4.splat $v_to_half i32x4.extract_lane 0"}
 	case "fill": // fill:code (array, value)
+		switch arg(1) {
+		case "3":
+			return kernel{"a:i x:f", "", "i:i n:i", "a .len =n" + count("i", "n", "a .data i #3 << + x f64.store")}
+		case "v3", "v4":
+			store := map[string]string{"v3": "v128.store64_lane 0", "v4": "v128.store"}[arg(1)]
+			return kernel{"a:i x:v", "", "i:i n:i", "a .len =n" + count("i", "n", "a .data i #"+arg(1)[1:]+" << + x "+store)}
+		}
 		if arg(1) == "1" {
 			return kernel{"a:i x:f", "", "h:i i:i n:i", "x $num_half =h a .len =n" + count("i", "n", "a .data i #1 << + h i32.store16")}
+		}
+		if arg(1) == "i" {
+			return kernel{"a:i x:f", "", "h:i i:i n:i", "x $to_int =h a .len =n" + count("i", "n", "a .data i #2 << + h i32.store")}
 		}
 		if arg(1) != "2" {
 			return kernel{"a:i x:f", "", "", "a .data x $to_int a .len memory.fill"}
@@ -336,7 +361,7 @@ func (g *generator) kernelCode(name string) kernel {
 		return kernel{"a:i x:f", "", "p:i n:i s:v", "x f32.demote_f64 f32x4.splat =s a .data =p a .len =n" +
 			each("n", "p", "p", func(string) string { return "s" })}
 	case "convert": // convert:code:code:rank
-		size := map[string]string{"t": "0"}
+		size := map[string]string{"t": "0", "i": "2"}
 		for _, s := range []string{"0", "1", "2", "3"} {
 			size[s] = s
 		}
@@ -355,7 +380,7 @@ func (g *generator) kernelCode(name string) kernel {
 			` + four + ` block loop n ! br_if 1 q p ` + load[arg(1)] + " " + store[arg(2)] + `
 			p #` + strconv.Itoa(1<<from) + ` + =p q #` + strconv.Itoa(1<<to) + ` + =q n #1 - =n br 0 end end c`}
 	case "gather": // gather:code (array of rows) -> matrix
-		width := map[string]string{"3": "3", "2": "2", "1": "1"}[arg(1)]
+		width := map[string]string{"3": "3", "2": "2", "i": "2", "1": "1"}[arg(1)]
 		if width == "" {
 			width = "0"
 		}

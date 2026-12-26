@@ -63,6 +63,7 @@
   });
 
   try {
+    if (!location.protocol.startsWith("http")) throw new Error("This page needs a server. Run: ritual serve examples/mnist");
     const { learn, guess } = await import("./draw.js");
     const answer = await fetch("./data/mnist.safetensors");
     if (!answer.ok) throw new Error("data/mnist.safetensors is missing. Train the model first: node examples/mnist/mnist.js");

@@ -1,0 +1,41 @@
+<idea-plugin>
+  <id>ritual</id>
+  <name>Ritual</name>
+  <version>0.2.0</version>
+  <vendor url="https://github.com/Junkiez/RITUAL">KAZE</vendor>
+  <description><![CDATA[
+    <p>The language <a href="https://github.com/Junkiez/RITUAL">Ritual</a>, which compiles to WebAssembly.</p>
+    <ul>
+      <li>Colors <code>.rit</code> files by meaning: what is immortal is gold.</li>
+      <li>Shows mistakes while you type, what names mean and where they come from, and what you could write.</li>
+      <li>Runs a program from the editor; places in mistakes are links.</li>
+      <li>Has two themes for all languages, Ritual Night and Ritual Dawn.</li>
+    </ul>
+  ]]></description>
+  <idea-version since-build="261"/>
+  <depends>com.intellij.modules.platform</depends>
+  <depends>com.intellij.modules.lang</depends>
+  <depends optional="true" config-file="ritual-server.xml">com.intellij.modules.lsp</depends>
+
+  <extensions defaultExtensionNs="com.intellij">
+    <fileType name="Ritual" implementationClass="ritual.RitualFileType" fieldName="INSTANCE" language="Ritual" extensions="rit"/>
+    <lang.parserDefinition language="Ritual" implementationClass="ritual.RitualParserDefinition"/>
+    <lang.syntaxHighlighterFactory language="Ritual" implementationClass="ritual.RitualHighlighter$Factory"/>
+    <colorSettingsPage implementation="ritual.RitualColorsPage"/>
+
+    <lang.commenter language="Ritual" implementationClass="ritual.Editing$Comments"/>
+    <lang.braceMatcher language="Ritual" implementationClass="ritual.Editing$Braces"/>
+    <lang.quoteHandler language="Ritual" implementationClass="ritual.Editing$Quotes"/>
+    <lineIndentProvider implementation="ritual.Editing$Indent"/>
+    <langCodeStyleSettingsProvider implementation="ritual.Editing$Style"/>
+
+    <configurationType implementation="ritual.run.RitualRunType"/>
+    <runConfigurationProducer implementation="ritual.run.RitualRunProducer"/>
+    <runLineMarkerContributor language="Ritual" implementationClass="ritual.run.RitualRunMark"/>
+
+    <bundledColorScheme id="Ritual Night" path="/themes/RitualNight.xml"/>
+    <bundledColorScheme id="Ritual Dawn" path="/themes/RitualDawn.xml"/>
+    <themeProvider id="ritual.night" path="/themes/RitualNight.theme.json"/>
+    <themeProvider id="ritual.dawn" path="/themes/RitualDawn.theme.json"/>
+  </extensions>
+</idea-plugin>

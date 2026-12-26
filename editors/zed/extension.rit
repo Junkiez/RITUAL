@@ -1,0 +1,19 @@
+// The part of the Zed extension that runs: it tells Zed how to start the language server.
+//
+// "go run ./editors/zed/setup" compiles this and wraps it for Zed, as extension.wasm; see
+// setup/component.go. No other language or tool is needed for that.
+
+// Asks Zed for the full path of a program; empty if there is none.
+summon ritual which(program: words): words;
+
+archetype Command { path: words, args: words[] }
+
+// Zed shows the words it falters with.
+reveal ritual languageServer(): Command falters words {
+  // "./" is the project folder, where "go build" puts the compiler. The other one is on the PATH,
+  // where "go install" puts it.
+  mortal path = which("./ritual");
+  ask (path === "") path = which("ritual");
+  ask (path === "") falter "Ritual: found no compiler. Run \"go install .\" in the folder of Ritual, and start Zed again.";
+  give evoke Command { path, args: ["lsp"] };
+}

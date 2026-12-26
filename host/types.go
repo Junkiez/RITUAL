@@ -210,7 +210,7 @@ func (p *Program) queryValue(text, t, name string) (any, error) {
 	switch t {
 	case "string":
 		return text, nil
-	case "number", "float", "half", "byte", "tiny":
+	case "number", "float", "half", "int", "byte", "tiny":
 		x := parseNumber(text)
 		if trimSpace(text) == "" || math.IsNaN(x) || math.IsInf(x, 0) {
 			return nil, fmt.Errorf("%s: expected number", name)

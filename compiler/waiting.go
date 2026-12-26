@@ -33,7 +33,7 @@ const (
 	frameStatus = 12
 	frameResult = 16
 	frameWhy    = 24
-	frameVars   = 32 // 8 bytes each
+	frameVars   = 32 // 8 bytes each, or 16; as does the result, which then covers "why"
 )
 
 const (
@@ -145,6 +145,8 @@ func (g *generator) noDeadline() {
 func (g *generator) leave() {
 	if g.fn.Result == Number {
 		g.f64(0)
+	} else if g.fn.Result.isVec() {
+		g.op("v128.zero")
 	} else if g.fn.Result != Void {
 		g.op("i32.const", 0)
 	}
@@ -224,6 +226,9 @@ func (g *generator) buriesInFault(from int, t Type) {
 func (g *generator) buries(from int) {
 	scopes, handlers := g.scopes, g.handlers
 	g.handlers = nil
+	if g.cards != nil { // most of the time, this is not on the way to what comes next
+		defer func(sure needed) { g.cards.sure = g.cards.sure.and(sure) }(g.cards.sure)
+	}
 	for i := len(scopes) - 1; i >= from; i-- {
 		g.scopes = scopes[:i:i]
 		for j := len(scopes[i]) - 1; j >= 0; j-- {
@@ -329,6 +334,8 @@ func (g *generator) salvaged(e *Salvage) {
 
 func (g *generator) waitingFunction(f *Func) {
 	g.code, g.fn, g.free, g.shift, g.regs, g.declared = code{}, f, map[Type][]int{}, 1, nil, len(f.locals)
+	g.counters = map[*Var]int{}
+	g.forget()
 	g.w = &waiter{}
 	g.w.pc = g.temp(Boolean)
 	g.op("block")
@@ -358,14 +365,14 @@ func (g *generator) waitingFunction(f *Func) {
 	for i, t := range f.locals {
 		locals = append(locals, valType(t))
 		g.op("local.get", 0)
-		g.load(t, frameVars+8*i)
+		g.load(t, frameVars+8*slotOf(f.locals, i))
 		g.op("local.set", i+1)
 	}
 	g.buf = append(g.buf, body...)
 	for i, t := range f.locals {
 		g.op("local.get", 0)
 		g.op("local.get", i+1)
-		g.store(t, frameVars+8*i)
+		g.store(t, frameVars+8*slotOf(f.locals, i))
 	}
 	g.op("i32.const", 0)
 	resume := wasmFunc{f.Name + " (resume)", signature{valTypes("i"), valTypes("i")}, locals, g.buf}
@@ -384,7 +391,7 @@ func (g *generator) waitingFunction(f *Func) {
 	}
 	g.code = code{}
 	frame := len(slots)
-	g.op("i32.const", frameVars+8*len(f.locals))
+	g.op("i32.const", frameVars+8*slotOf(f.locals, len(f.locals)))
 	g.call("alloc")
 	g.op("local.tee", frame)
 	g.op("i32.const", g.ids[f])
@@ -392,7 +399,7 @@ func (g *generator) waitingFunction(f *Func) {
 	for i, slot := range slots {
 		g.op("local.get", frame)
 		g.op("local.get", i)
-		g.store(f.locals[slot], frameVars+8*slot)
+		g.store(f.locals[slot], frameVars+8*slotOf(f.locals, slot))
 	}
 	g.op("local.get", frame)
 	g.mod.funcs = append(g.mod.funcs, wasmFunc{f.Name, sig, []byte(valTypes("i")), g.buf}, resume)
@@ -454,6 +461,9 @@ func (g *generator) place(label int) {
 	g.setPC(label)
 	g.op("end")
 	g.open(label)
+	if g.cards != nil {
+		g.cards.sure = g.cards.after
+	}
 }
 
 // setCurrent notes that this frame is running, again after it has run others.
@@ -539,9 +549,11 @@ func (g *generator) leaf(child *Ident, id int) {
 // await waits for one child and returns its result.
 func (g *generator) await(child *Ident, result, falters Type) Expr {
 	g.place(g.label()) // resuming starts here
+	g.ran()
 	g.ifCancelled(func() {
 		g.getVar(child.Var)
 		g.call("cancel")
+		g.ran()
 	})
 	g.ifStatus(child, statusPending)
 	g.op("br", g.depth-g.w.suspend)
@@ -620,6 +632,9 @@ func (g *generator) flatValue(e Expr) Expr {
 		return g.callWaiting(e.Fn, func() {
 			for _, v := range e.Vars {
 				g.getVar(v)
+				if e.Fn.Declared {
+					g.boxed(v.Type)
+				}
 			}
 		})
 	case *Call:
@@ -640,6 +655,9 @@ func (g *generator) flatValue(e Expr) Expr {
 		push := func() {
 			for _, a := range x.Args {
 				g.expr(a)
+				if e.Fn != nil && e.Fn.Declared {
+					g.boxed(a.typ())
+				}
 			}
 		}
 		switch {
@@ -762,7 +780,16 @@ func (g *generator) flatTarget(e Expr) Expr {
 		return &x
 	case *Member:
 		x := *e
-		x.X = g.flat(e.X)
+		x.X = nil
+		if e.Lanes != nil && e.X.swap() == nil {
+			switch e.X.(type) { // this may be about to change
+			case *Ident, *Index, *Member:
+				x.X = g.flatTarget(e.X)
+			}
+		}
+		if x.X == nil {
+			x.X = g.flat(e.X)
+		}
 		return &x
 	}
 	return e
@@ -864,6 +891,9 @@ func (g *generator) coven(e *Coven) Expr {
 		g.getVar(kids.Var)
 		g.getVar(next.Var)
 		g.call(name)
+		if name == "kids_cancel" {
+			g.ran()
+		}
 	}
 	find := func(status int) { // opens an "if" on whether there is one
 		g.getVar(kids.Var)
@@ -876,6 +906,7 @@ func (g *generator) coven(e *Coven) Expr {
 	}
 	look, end := g.label(), g.label()
 	g.place(look)
+	g.ran()
 	g.ifCancelled(func() { started("kids_cancel") })
 	if e.Clash {
 		find(statusDone)
@@ -961,6 +992,7 @@ func (g *generator) coven(e *Coven) Expr {
 	}
 	g.op("drop")
 	g.setCurrent()
+	g.ran()
 	g.jump(look)
 	g.op("end")
 
@@ -997,7 +1029,11 @@ func (g *generator) coven(e *Coven) Expr {
 	}
 	out := g.newVar(e.T)
 	g.getVar(kids.Var)
-	g.call("kids_results")
+	if e.T.elem().shift() == 4 {
+		g.callKernel("kids_results:4")
+	} else {
+		g.call("kids_results")
+	}
 	g.setVar(out.Var)
 	return out
 }

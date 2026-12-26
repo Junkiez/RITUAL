@@ -45,7 +45,7 @@ func (p *parser) typeNames() []string {
 		if slices.Contains(names, n.text) {
 			fail(n.pos, "'%s' is there twice", n.text)
 		}
-		if Type(n.text).isSmall() || typeAliases[n.text] != "" || n.text == "number" || n.text == "words" || n.text == "thuth" || p.prog.typeName(n.text, n.pos) != "" {
+		if Type(n.text).isSmall() || Type(n.text).isFixed() || typeAliases[n.text] != "" || n.text == "number" || n.text == "words" || n.text == "thuth" || p.prog.typeName(n.text, n.pos) != "" {
 			fail(n.pos, "'%s' is a type already; for any type, use a new name such as T", n.text)
 		}
 		names = append(names, n.text)
@@ -248,6 +248,7 @@ func (c *checker) readyMade(name string) []*template {
 		f := &sourceFile{path: "(ready-made)", types: map[string]Type{}, declared: map[string]bool{}, links: map[string]link{}, summons: map[int]summons{}, parsed: true}
 		p.files = append(p.files, f)
 		f.toks = tokenize(readySource, p.ready)
+		p.study.text(p.ready, readySource)
 		(&parser{toks: f.toks, prog: p, fn: p.Main}).file()
 	}
 	return p.templates[name+"\x00"+itoa(p.ready)]

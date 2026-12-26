@@ -160,6 +160,7 @@ func (c *checker) isFlow(e Expr) bool {
 	case *Ident:
 		return callee.Name == "range" && !c.has("range", callee.Pos)
 	case *Member:
+		c.prog.study.method(callee)
 		return callee.Name == "map" || callee.Name == "filter"
 	}
 	return false
@@ -311,6 +312,9 @@ func (c *checker) given(e *Call, i, usual, most int) *Lambda {
 
 // param declares a parameter with a value, and returns the statement for that.
 func (c *checker) param(d *Declarator, t Type, value Expr) (Stmt, *Var) {
+	if d.Type == Int && t == Number { // to count with whole numbers
+		t = Int
+	}
 	if d.Type != "" && d.Type != t && d.Type != t.num() {
 		fail(d.Pos, "'%s' is %s, not %s", d.Name, t, d.Type)
 	}
@@ -332,7 +336,9 @@ func (c *checker) name(d *Declarator, v *Var) {
 	if c.scope.vars[d.Name] != nil {
 		fail(d.Pos, "'%s' is already declared in this scope", d.Name)
 	}
-	c.scope.vars[d.Name] = &Var{Name: d.Name, Type: v.Type, Const: true, fn: v.fn, Index: v.Index}
+	named := &Var{Name: d.Name, Type: v.Type, Const: true, fn: v.fn, Index: v.Index, pos: d.Pos}
+	c.scope.vars[d.Name] = named
+	c.prog.study.variable(d.Pos, named, "")
 }
 
 // inside checks the body of a function, which cannot leave the chant around it.
@@ -410,6 +416,7 @@ func (c *checker) run(p *pipe, wanted Type, indexed bool, end func(value Expr, t
 				t = result
 			case hint.num() == Number:
 				t = hint
+			case t == Int && l.Body.from() == Int:
 			case t != Float && t != Half: // map(b => b / 255) should not make bytes
 				t = Number
 			}

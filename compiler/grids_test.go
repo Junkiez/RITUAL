@@ -59,9 +59,9 @@ func TestGrids(t *testing.T) {
 func TestSmallNumbers(t *testing.T) {
 	for _, tt := range []struct{ src, want string }{
 		// Rounding when a value is stored, however it gets there.
-		{`mortal x: float = 0.1; tell(x, x === 0.1, x * 1); x += 0.2; tell(x); x++; tell(x);`, "0.1 false 0.10000000149011612\n0.3\n1.3"},
+		{`mortal x: float = 0.1; tell(x, x === 0.1, x * 1); x += 0.2; tell(x); x++; tell(x);`, "0.1 true 0.1\n0.3\n1.3"},
 		{`mortal b: byte = 250; b += 10; tell(b); b = -1; tell(b); b = 3.9; tell(b); b--; tell(b); b = 0 / 0; tell(b);`, "4\n255\n3\n2\n0"},
-		{`ritual f(x: float, b: byte): float { give x + b; } tell(f(0.1, 257)); immortal y = f(1/3, 0); tell(y);`, "1.1\n0.3333333432674408"},
+		{`ritual f(x: float, b: byte): float { give x + b; } tell(f(0.1, 257)); immortal y = f(1/3, 0); tell(y);`, "1.1\n0.33333334"},
 		{`archetype P { x: float, b: byte, v: vector } immortal p = evoke P { x: 0.1, b: 300, v: [0.1] }; tell(p.x, p.b); p.b--; p.x *= 3; p.v[0] += 1; tell(p);
 		  tell(imprint(json, p)); immortal q: P = reveal(json, "{\"x\":0.7,\"b\":7,\"v\":[1,2.5]}") salvage p; tell(q.x, q.b, q.v);`,
 			"0.1 44\nx = 0.3\nb = 43\nv = [1.1]\n{\"x\":0.3,\"b\":43,\"v\":[1.1]}\n0.7 7 1,2.5"},

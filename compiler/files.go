@@ -72,10 +72,10 @@ func (p *Program) parseFiles(file, src string) {
 		if file != "" {
 			byPath[sameFile(file)] = i
 		}
-		f.toks = tokenize(src, i)
-		for k, t := range f.toks {
+		f.toks = p.tokens(src, i)
+		name := func(k int, t token) {
 			if t.kind != tKeyword || t.text != "runes" && t.text != "archetype" && t.text != "spirit" || f.toks[k+1].kind != tIdent {
-				continue
+				return
 			}
 			name := f.toks[k+1]
 			if Type(name.text).isSmall() {
@@ -83,6 +83,9 @@ func (p *Program) parseFiles(file, src string) {
 			}
 			if name.text == artifact {
 				fail(name.pos, "the name 'artifact' is reserved for files")
+			}
+			if name.text == vision {
+				fail(name.pos, "the name 'vision' is reserved for pictures")
 			}
 			if i > 0 && f.types[name.text] != "" {
 				fail(name.pos, "'%s' is already declared", name.text)
@@ -100,32 +103,41 @@ func (p *Program) parseFiles(file, src string) {
 				p.runeNames[unique] = true
 			}
 		}
+		for k, t := range f.toks {
+			p.try(func() { name(k, t) })
+		}
 		ps := &parser{toks: f.toks, prog: p, fn: p.Main}
 		for k, t := range f.toks {
 			if t.kind != tKeyword || t.text != "summon" || f.toks[k+1].kind != tPunct || f.toks[k+1].text != "{" {
 				continue
 			}
+			p.study.stage(readingFiles)
 			ps.i = k + 1
-			names, from := ps.importList()
-			s := summons{end: ps.i, names: names}
-			next := p.beside(i, from)
-			known := false
-			if s.file, known = byPath[sameFile(next)]; !known {
-				text, err := os.ReadFile(next)
-				if err != nil {
-					fail(from.pos, "cannot read %s", next)
+			p.try(func() {
+				names, from := ps.importList()
+				s := summons{end: ps.i, names: names}
+				next := p.beside(i, from)
+				known := false
+				if s.file, known = byPath[sameFile(next)]; !known {
+					text, err := p.read(next)
+					if err != nil {
+						fail(from.pos, "cannot read %s", next)
+					}
+					s.file = load(next, string(text))
+				} else if !p.files[s.file].parsed {
+					if s.file == i {
+						fail(from.pos, "a file cannot summon from itself")
+					}
+					fail(from.pos, "%s and this file need each other; move what both need to a third one", next)
 				}
-				s.file = load(next, string(text))
-			} else if !p.files[s.file].parsed {
-				if s.file == i {
-					fail(from.pos, "a file cannot summon from itself")
-				}
-				fail(from.pos, "%s and this file need each other; move what both need to a third one", next)
-			}
-			f.summons[k+1] = s
-			p.link(i, s)
+				f.summons[k+1] = s
+				p.study.stage(readingFiles)
+				p.study.summoned(from, s)
+				p.link(i, s)
+			})
 		}
 		ps.i = 0
+		p.study.stage(parsing)
 		ps.file()
 		f.parsed = true
 		return i
@@ -187,7 +199,10 @@ func (p *Program) beside(file int, from token) string {
 
 func (p *Program) link(file int, s summons) {
 	f, other := p.files[file], p.files[s.file]
-	for _, n := range s.names {
+	one := func(n importedName) {
+		if p.study.here(n.name.text) {
+			p.study.offerRevealed(s.file)
+		}
 		revealed, ok := other.declared[n.name.text]
 		if !ok {
 			fail(n.name.pos, "%s has no '%s'", other.path, n.name.text)
@@ -199,6 +214,10 @@ func (p *Program) link(file int, s summons) {
 			fail(n.here.pos, "'%s' is already summoned", n.here.text)
 		}
 		f.links[n.here.text] = link{s.file, n.name.text}
+		p.study.linked(n)
+	}
+	for _, n := range s.names {
+		p.try(func() { one(n) })
 	}
 }
 
@@ -228,14 +247,17 @@ func (p *Program) typeName(name string, pos Pos) string {
 	if p == nil || file >= len(p.files) {
 		return ""
 	}
-	if t := p.files[file].types[name]; t != "" || name != artifact {
+	if t := p.files[file].types[name]; t != "" || name != artifact && name != vision {
 		return string(t)
 	}
-	if !slices.ContainsFunc(p.Archetypes, func(r *Archetype) bool { return r.Name == artifact }) {
+	if !slices.ContainsFunc(p.Archetypes, func(r *Archetype) bool { return r.Name == name }) && !(name == vision && p.isReady(pos)) {
 		return ""
 	}
-	return artifact
+	return name
 }
+
+// isReady reports whether something is in the ready-made rituals.
+func (p *Program) isReady(pos Pos) bool { return p.ready > 0 && pos.File == p.ready }
 
 // artifact is the type of files. It is an archetype that a program has if it uses it.
 const artifact = "artifact"
@@ -243,6 +265,16 @@ const artifact = "artifact"
 func (p *Program) useArtifact() {
 	if len(p.files) > 0 && p.typeName(artifact, Pos{}) == "" {
 		p.Archetypes = append(p.Archetypes, &Archetype{Name: artifact, Fields: []Param{{Name: "name", Type: String}, {Name: "type", Type: String}, {Name: "bytes", Type: "byte[]"}}})
+	}
+}
+
+// vision is the type of pictures. It is an archetype as well; see "Pictures" in ready.rit.
+// The rituals there mention it even if the program has none.
+const vision = "vision"
+
+func (p *Program) useVision() {
+	if len(p.files) > 0 && p.typeName(vision, Pos{}) == "" {
+		p.Archetypes = append(p.Archetypes, &Archetype{Name: vision, Fields: []Param{{Name: "wide", Type: Int}, {Name: "high", Type: Int}, {Name: "pixels", Type: "float4[]"}}})
 	}
 }
 
@@ -278,6 +310,7 @@ func (p *parser) declare(name token) {
 		fail(name.pos, "'%s' is already summoned from another file", name.text)
 	}
 	f.declared[name.text] = p.revealing
+	p.prog.study.declared(p.prog, name)
 }
 
 // modulePath makes the path of a JavaScript module relative to the main file, next

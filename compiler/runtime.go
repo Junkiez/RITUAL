@@ -108,9 +108,10 @@ var runtimeFuncs = []runtimeFunc{
 		end end
 		local.get 0  i32.load  local.get 1  i32.load  i32.sub`},
 
-	// bounds(index, length) -> checked index
+	// bounds(index, length) -> checked index. Adding 2 to the power of 52 puts a whole
+	// number into the last bits, which is faster than converting it.
 	{"bounds", "fi", "i", "i", `
-		local.get 0  i32.trunc_sat_f64_u  local.tee 2
+		local.get 0  f64.const 4503599627370496  f64.add  i64.reinterpret_f64  i32.wrap_i64  local.tee 2
 		local.get 1  i32.lt_u
 		local.get 2  f64.convert_i32_u  local.get 0  f64.eq  i32.and
 		if local.get 2 return end

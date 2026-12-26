@@ -213,6 +213,10 @@
       "required": false,
       "types": [
         {
+          "type": "charm",
+          "named": true
+        },
+        {
           "type": "field",
           "named": true
         }
@@ -427,6 +431,10 @@
       "multiple": true,
       "required": true,
       "types": [
+        {
+          "type": "charm",
+          "named": true
+        },
         {
           "type": "expression",
           "named": true
@@ -1952,11 +1960,11 @@
   },
   {
     "type": "number",
-    "named": true
+    "named": false
   },
   {
     "type": "number",
-    "named": false
+    "named": true
   },
   {
     "type": "of",

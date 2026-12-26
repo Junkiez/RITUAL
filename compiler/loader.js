@@ -8,10 +8,10 @@
 // many as there are, but in a browser only one unless the page is cross-origin
 // isolated.
 //
-// "gpu" says whether big multiplications may run on the graphics card: "off", "auto"
+// "gpu" says whether big multiplications and chants with @gpu may run on the graphics card: "off", "auto"
 // to use what turns out to be faster, or "on", which fails if there is none. It
 // needs "webgpu" from webgpu.js, and an isolated page as well.
-export async function load(source, { host = {}, formats, log = console.log, minHeap = 1 << 20, cores, gpu = "off", webgpu } = {}) {
+export async function load(source, { host = {}, formats, log = console.log, minHeap = 1 << 20, cores, gpu = "off", webgpu, behold } = {}) {
   let bytes = source;
   if (source instanceof URL && source.protocol === "file:") {
     bytes = await (await import("node:fs/promises")).readFile(source);
@@ -28,15 +28,27 @@ export async function load(source, { host = {}, formats, log = console.log, minH
   let wasm; // instance exports
   // Views are created on demand: growing the memory detaches old buffers.
   const view = () => new DataView(wasm.memory.buffer);
-  const isList = (t) => t.endsWith("]"); // arrays, and grids such as "float[,]"
-  const isGrid = (t) => t.endsWith(",]");
-  const elemType = (t) => (isGrid(t) ? t.slice(0, -2) + "]" : t.slice(0, -2)); // a row, for a grid
-  const small = { float: Float32Array, half: Float32Array, byte: Uint8Array, tiny: Int8Array };
+  // A small vector, such as "float3", is a list of floats outside. In the program it has
+  // no header, and is right inside what has it; its value here is where it is.
+  const isVec = (t) => t === "float2" || t === "float3" || t === "float4";
+  const isList = (t) => t.endsWith("]") || isVec(t) || t === "float4x4"; // arrays, and grids such as "float[,]"
+  const isGrid = (t) => t.endsWith(",]") || t === "float4x4";
+  const elemType = (t) => (isVec(t) ? "float" : t === "float4x4" ? "float[]" : isGrid(t) ? t.slice(0, -2) + "]" : t.slice(0, -2)); // a row, for a grid
+  const sizeOf = (t) => (t === "float3" || t === "float4" ? 16 : 8); // in an archetype or array
+  const placed = new Map();
+  function places(type) { // of the fields of an archetype, and the end
+    if (!placed.has(type)) {
+      let at = 0;
+      placed.set(type, [...types.archetypes[type].map(([, t]) => (at += sizeOf(t)) - sizeOf(t)), at]);
+    }
+    return placed.get(type);
+  }
+  const small = { float: Float32Array, half: Float32Array, int: Int32Array, byte: Uint8Array, tiny: Int8Array };
   const isNumber = (t) => t === "number" || Object.hasOwn(small, t);
   // A list of small numbers is a typed array in JavaScript, or { shape, data } for a grid.
-  const baseOf = (t) => t.slice(0, t.indexOf("["));
+  const baseOf = (t) => (t === "float4x4" ? "float" : t.slice(0, t.indexOf("[")));
   const packed = (t) => small[baseOf(t)];
-  const isPacked = (t) => /^(float|half|byte|tiny)\[,*\]$/.test(t);
+  const isPacked = (t) => /^((float|half|int|byte|tiny)\[,*\]|float4x4)$/.test(t);
   const stored = (t) => (baseOf(t) === "half" ? Uint16Array : packed(t)); // how the program has them
 
   const isRunes = (type) => Object.hasOwn(types.runes, type);
@@ -46,6 +58,7 @@ export async function load(source, { host = {}, formats, log = console.log, minH
   // "seen" holds the archetypes already copied in this call, by address. It keeps
   // one archetype one object, and ends cycles.
   function lift(value, type, seen = new Map()) {
+    if (staleOnCard) look(type);
     if (type.endsWith("?")) return value === 0 ? null : lift(value, type.slice(0, -1), seen);
     if (types.spirits?.includes(type)) type = types.kinds[view().getUint32((value >>> 0) - 8, true) - 1];
     if (type === "boolean") return value !== 0;
@@ -58,6 +71,7 @@ export async function load(source, { host = {}, formats, log = console.log, minH
       }
       return s;
     }
+    if (isVec(type)) return Array.from(new Float32Array(wasm.memory.buffer, value >>> 0, Number(type.at(-1))));
     if (isPacked(type)) {
       const ptr = value >>> 0;
       const mem = view();
@@ -70,9 +84,9 @@ export async function load(source, { host = {}, formats, log = console.log, minH
       const ptr = value >>> 0;
       const mem = view();
       const data = mem.getUint32(ptr + 8, true);
-      const elem = elemType(type);
+      const elem = elemType(type), size = sizeOf(elem);
       return Array.from({ length: mem.getUint32(ptr, true) }, (_, i) =>
-        elem === "number" ? mem.getFloat64(data + i * 8, true) : lift(mem.getInt32(data + i * 8, true), elem, seen));
+        elem === "number" ? mem.getFloat64(data + i * 8, true) : lift(read(data + i * size, elem), elem, seen));
     }
     if (isNumber(type) || type === "void") return value;
     if (isRunes(type)) return types.runes[type][value];
@@ -81,13 +95,21 @@ export async function load(source, { host = {}, formats, log = console.log, minH
     if (!archetype) {
       seen.set(ptr, archetype = {});
       if (types.kinds?.includes(type)) kindOf.set(archetype, type);
-      const mem = view();
+      const mem = view(), at = places(type);
       types.archetypes[type].forEach(([name, t], i) => {
-        archetype[name] = isNumber(t) ? mem.getFloat64(ptr + i * 8, true) : lift(mem.getInt32(ptr + i * 8, true), t, seen);
+        const p = ptr + at[i];
+        archetype[name] = isNumber(t) ? mem.getFloat64(p, true) : lift(isVec(t) ? p : mem.getInt32(p, true), t, seen);
       });
     }
     return archetype;
   }
+
+  // For chants with @gpu; see "Lists on the graphics card".
+  let cardLists = [];
+  let staleOnCard = 0; // kinds of which the card has something newer
+  let cardLost = false;
+  let copied = 0; // ms that copying back has taken
+  const kindsOf = new Map(); // the kinds in a value of each type
 
   // Here "seen" holds the address of each object, for each type it was used as.
   function lower(value, type, seen = new Map()) {
@@ -98,6 +120,12 @@ export async function load(source, { host = {}, formats, log = console.log, minH
       view().setUint32(ptr, s.length, true);
       const units = new Uint16Array(wasm.memory.buffer, ptr + 4, s.length);
       for (let i = 0; i < s.length; i++) units[i] = s.charCodeAt(i);
+      return ptr;
+    }
+    if (isVec(type)) {
+      const parts = checked(Array.from(value, Number), type);
+      const ptr = wasm.$alloc(16) >>> 0;
+      new Float32Array(wasm.memory.buffer, ptr, parts.length).set(parts);
       return ptr;
     }
     if (isPacked(type)) {
@@ -111,16 +139,15 @@ export async function load(source, { host = {}, formats, log = console.log, minH
       return ptr;
     }
     if (isList(type)) {
-      const elem = elemType(type);
+      const elem = elemType(type), size = sizeOf(elem);
       const items = Array.from(value, (v) => lower(v, elem, seen)); // may allocate, so do it first
       const ptr = wasm.$alloc(12) >>> 0;
-      const data = wasm.$alloc(items.length * 8) >>> 0;
+      const data = wasm.$alloc(items.length * size) >>> 0;
       const mem = view();
       mem.setUint32(ptr, items.length, true);
       mem.setUint32(ptr + 4, items.length, true);
       mem.setUint32(ptr + 8, data, true);
-      items.forEach((v, i) =>
-        elem === "number" ? mem.setFloat64(data + i * 8, v, true) : mem.setUint32(data + i * 8, v, true));
+      items.forEach((v, i) => (elem === "number" ? mem.setFloat64(data + i * 8, v, true) : write(data + i * size, v, elem)));
       return ptr;
     }
     if (type === "number") return Number(value);
@@ -209,22 +236,27 @@ export async function load(source, { host = {}, formats, log = console.log, minH
     if (!seen.has(type)) seen.set(type, new Map());
     const made = seen.get(type);
     if (made.has(value)) return made.get(value);
-    const fields = types.archetypes[type];
-    const ptr = wasm.$alloc(fields.length * 8) >>> 0;
+    const fields = types.archetypes[type], at = places(type);
+    const ptr = wasm.$alloc(at.at(-1)) >>> 0;
     made.set(value, ptr);
     if (type === "artifact") value = insideOf(value);
     fields.forEach(([name, t], i) => {
       if (value[name] === undefined) throw new TypeError(`this ${type} is missing '${name}'`);
-      const v = lower(value[name], t, seen); // may allocate, so do it before creating the view
-      if (isNumber(t)) view().setFloat64(ptr + i * 8, v, true);
-      else view().setUint32(ptr + i * 8, v, true);
+      write(ptr + at[i], lower(value[name], t, seen), t);
     });
     return ptr;
   }
 
   // ---- Vectors and matrices ----
 
-  const rankOf = (type) => type.split(",").length;
+  const rankOf = (type) => (type === "float4x4" ? 2 : type.split(",").length);
+
+  // checked makes sure that a small vector or float4x4 has the right size.
+  function checked(value, type) {
+    if (isVec(type) && value.length !== Number(type.at(-1))) throw new TypeError(`a ${type} has ${type.at(-1)} numbers, got ${value.length}`);
+    if (type === "float4x4" && (value.shape[0] !== 4 || value.shape[1] !== 4)) throw new TypeError("a float4x4 has 4 rows with 4 numbers each");
+    return value;
+  }
 
   // toHalf returns the bits of the closest 16-bit float, as a program does it.
   const bits = new Uint32Array(1), float = new Float32Array(bits.buffer);
@@ -247,6 +279,7 @@ export async function load(source, { host = {}, formats, log = console.log, minH
   function fit(x, type) {
     if (type === "float") return Math.fround(x);
     if (type === "half") return fromHalf(toHalf(x));
+    if (type === "int") return x | 0;
     if (type === "byte") return x & 255;
     if (type === "tiny") return x << 24 >> 24;
     return x;
@@ -268,7 +301,7 @@ export async function load(source, { host = {}, formats, log = console.log, minH
       || Array.from(shape).reduce((a, b) => a * b, 1) !== data?.length) {
       throw new TypeError(`expected ${type}: { shape, data } or an array of rows`);
     }
-    return { shape: Array.from(shape), data: toData(data, type) };
+    return checked({ shape: Array.from(shape), data: toData(data, type) }, type);
   }
 
   // stack makes one grid of rows, which are data or smaller grids.
@@ -281,7 +314,7 @@ export async function load(source, { host = {}, formats, log = console.log, minH
       if (shape(row).some((n, j) => n !== first[j])) throw new TypeError("all rows must be as long as the first");
       data.set(row.data ?? row, i * size);
     });
-    return { shape: [rows.length, ...first], data };
+    return checked({ shape: [rows.length, ...first], data }, type);
   }
 
   // items gives the elements of a lifted list; those of a grid are its rows.
@@ -402,17 +435,16 @@ export async function load(source, { host = {}, formats, log = console.log, minH
     if (depth > 1000) throw new Error("this is nested too deeply");
     if (typeof value === type) return value;
     if (typeof value === "number" && isNumber(type)) {
-      const [low, high] = { byte: [0, 255], tiny: [-128, 127] }[type] ?? [];
+      const [low, high] = { int: [-2147483648, 2147483647], byte: [0, 255], tiny: [-128, 127] }[type] ?? [];
       if (high && !(Number.isInteger(value) && value >= low && value <= high)) {
-        throw new Error(`${where}expected a ${type} (${low} to ${high})`);
+        throw new Error(`${where}expected ${type === "int" ? "an" : "a"} ${type} (${low} to ${high})`);
       }
       return value;
     }
     if (Array.isArray(value) && isList(type)) {
       const list = value.map((v, i) => fromJSON(v, elemType(type), `${path}[${i}]`, depth + 1));
-      if (!isGrid(type)) return list;
       try {
-        return stack(list, type);
+        return isGrid(type) ? stack(list, type) : checked(list, type);
       } catch (err) {
         throw new Error(where + err.message);
       }
@@ -460,9 +492,10 @@ export async function load(source, { host = {}, formats, log = console.log, minH
   const FAULT = 16, WHY = 24;
   const PARENT = 8, STATUS = 12, RESULT = 16, REASON = 24;
   const DONE = 1, FALTERED = 2;
-  const read = (ptr, type) => (isNumber(type) ? view().getFloat64(ptr, true) : view().getInt32(ptr, true));
+  const read = (ptr, type) => (isNumber(type) ? view().getFloat64(ptr, true) : isVec(type) ? ptr : view().getInt32(ptr, true));
   const write = (ptr, value, type) => {
     if (isNumber(type)) view().setFloat64(ptr, value, true);
+    else if (isVec(type)) new Uint8Array(wasm.memory.buffer).copyWithin(ptr, value, value + sizeOf(type));
     else if (type !== "void") view().setInt32(ptr, value, true);
   };
 
@@ -504,20 +537,21 @@ export async function load(source, { host = {}, formats, log = console.log, minH
   function layout(type) {
     type = type.replace(/\?$/, "");
     if (layouts.has(type)) return layouts.get(type);
-    const isArray = isList(type);
+    const isArray = isList(type) && !isVec(type);
     const fields = Object.hasOwn(types.archetypes, type) ? types.archetypes[type] : null;
     const result = types.spirits?.includes(type) ? { kinds: types.kinds.map((_, i) => () => layout(types.kinds[i])) } : isArray || fields || type === "string" || type === "$frame" ? { type } : null;
     layouts.set(type, result); // before looking at the parts, which may refer to it
     if (isArray) {
       result.elem = isPacked(type) ? null : layout(elemType(type));
       result.header = isGrid(type) ? Math.ceil((3 + rankOf(type)) / 2) * 2 : 3;
-      const size = isPacked(type) ? stored(type).BYTES_PER_ELEMENT : 8;
+      const size = isPacked(type) ? stored(type).BYTES_PER_ELEMENT : sizeOf(elemType(type));
       result.words = (count) => Math.ceil((count * size) / 4);
     }
     if (fields) {
-      result.size = Math.max(fields.length, 1) * 2;
+      const at = places(type);
+      result.size = Math.max(at.at(-1), 8) / 4;
       result.before = types.kinds?.includes(type) ? 2 : 0; // for its tag
-      result.refs = fields.map(([, t], i) => [i * 2, layout(t)]).filter(([, l]) => l);
+      result.refs = fields.map(([, t], i) => [at[i] / 4, layout(t)]).filter(([, l]) => l);
     }
     return result;
   }
@@ -536,6 +570,7 @@ export async function load(source, { host = {}, formats, log = console.log, minH
     const heap = wasm["$.0"];
     const top = heap.value >>> 0;
     if (top < heapLimit) return;
+    fetchCard(0, -1); // lists are about to move
     // Positions below count 32-bit words from the start of the heap.
     new Uint32Array(wasm.memory.buffer, REGION, 2).fill(0); // no loop is running
     const old = new Uint32Array(wasm.memory.buffer, heapStart, (top - heapStart) / 4);
@@ -695,6 +730,7 @@ export async function load(source, { host = {}, formats, log = console.log, minH
       upset = true;
       throw err;
     } finally {
+      if (depth > 1) fetchCard(0, -1); // the ritual underneath may be in the middle of using a list
       view().setUint32(CURRENT, below, true);
       busy(below, -1);
       if (upset && depth === 1) {
@@ -792,7 +828,7 @@ export async function load(source, { host = {}, formats, log = console.log, minH
       return 0;
     }
     const bits = lower(value, type);
-    const slot = wasm.$alloc(8) >>> 0;
+    const slot = wasm.$alloc(16) >>> 0;
     write(slot, bits, type);
     return slot;
   }
@@ -825,6 +861,9 @@ export async function load(source, { host = {}, formats, log = console.log, minH
     float_to_str: (x) => lower(String(short(x, "float")), "string"),
     half_to_str: (x) => lower(String(short(x, "half")), "string"),
     cores: (...args) => (team ??= makeTeam())(...args),
+    gpu: (id, done) => (types.chants && card.on ? chant(id, done) : 0),
+    settle: (reads, writes) => fetchCard(reads, writes),
+    behold: (list, wide) => showList(list >>> 0, wide),
     fmod: (a, b) => a % b,
     doom: (ptr) => {
       const err = new Error(lift(ptr, "string"));
@@ -910,18 +949,20 @@ export async function load(source, { host = {}, formats, log = console.log, minH
   else cores ??= Math.min(navigator.hardwareConcurrency, 8);
   if (!["off", "auto", "on"].includes(gpu)) throw new Error(`gpu can be "off", "auto" or "on", not "${gpu}"`);
   let card = { on: false, why: "", jobs: 0 }; // the graphics card
-  if (gpu !== "off" && part) { // without it, the program does not multiply matrices
+  const forCard = part || types.chants; // otherwise the program has nothing for it
+  if (gpu !== "off" && forCard) {
     if (inNode) card.why = "Node has no WebGPU";
     else if (!globalThis.crossOriginIsolated) card.why = "the page is not cross-origin isolated";
     else if (!webgpu || types.killable) card.why = "this module was built without it";
     else card.on = true;
   }
-  const partModule = (cores > 1 || card.on) && await WebAssembly.compile(part);
-  let team, ready;
+  const partModule = part && (cores > 1 || card.on) && await WebAssembly.compile(part);
+  let team, ready, shared;
 
   // The start of the shared memory: number of the job, next row, workers that have
-  // finished it, workers that are ready, and then the arguments. For the graphics card:
-  // number of the job, whether it is done, and how large a matrix can be, in bytes.
+  // finished it, workers that are ready, and then the arguments. For the graphics card,
+  // from 11 on: number of the job, whether it is done, which chant it is, 0 for matrices, -1 to get a list back or -2 to show one,
+  // how large a list can be, in bytes, and a number that grows while it works.
   function member({ module, memory, id }) {
     const JOB = 0, NEXT = 1, FINISHED = 2, READY = 3;
     const { mm } = new WebAssembly.Instance(module, { env: { memory } }).exports;
@@ -956,7 +997,7 @@ export async function load(source, { host = {}, formats, log = console.log, minH
     const started = [];
     try {
       memory = new WebAssembly.Memory({ initial: 1, maximum: 16384, shared: true });
-      own = member({ module: partModule, memory, id: 0 });
+      own = part ? member({ module: partModule, memory, id: 0 }) : { state: new Int32Array(memory.buffer, 0, 16) };
       for (let id = 1; id < cores; id++) {
         const job = { module: partModule, memory, id };
         if (inNode) {
@@ -972,12 +1013,17 @@ export async function load(source, { host = {}, formats, log = console.log, minH
       if (card.on) {
         const url = URL.createObjectURL(new Blob([`onmessage = (e) => (${webgpu.worker.toString().replace(/^async worker/, "async function")})(e.data);`], { type: "text/javascript" }));
         const worker = new Worker(url);
+        const shown = new SharedArrayBuffer(4); // how many pictures have arrived
         card.on = false; // until it says so
         card.ready = new Promise((done) => {
-          worker.onmessage = (e) => done(e.data);
+          worker.onmessage = ({ data }) => {
+            if (!data.picture) return done(data);
+            Atomics.add(new Int32Array(shown), 0, 1);
+            present(data.picture, data.number);
+          };
           worker.onerror = () => done("the worker for it could not start");
         }).then((why) => { card.on = !(card.why = why); });
-        worker.postMessage({ memory, shader: webgpu.shader });
+        worker.postMessage({ memory, shader: part && webgpu.shader, library: webgpu.chant, chants: types.chants ?? [], shown });
       }
     } catch (err) {
       card = { on: false, why: String(err), jobs: 0 };
@@ -997,23 +1043,30 @@ export async function load(source, { host = {}, formats, log = console.log, minH
       return [Math.min(...t.card) < Math.min(...t.cores) ? "card" : "cores", t];
     };
     // onCard returns whether the graphics card has done the work.
-    const onCard = () => {
+    const onCard = (which = 0) => {
       Atomics.store(state, 12, 0);
+      Atomics.store(state, 13, which);
       Atomics.add(state, 11, 1);
       Atomics.notify(state, 11);
-      const end = performance.now() + 20000;
+      let end = performance.now() + 20000, beat = Atomics.load(state, 15);
       let done;
       while (!(done = Atomics.load(state, 12))) {
+        if (beat !== Atomics.load(state, 15)) {
+          beat = Atomics.load(state, 15);
+          end = performance.now() + 20000;
+        }
         if (performance.now() < end) continue;
         card.on = false;
         card.why = "it did not answer";
         team = alone; // the worker may still write to this memory
         return false;
       }
-      if (done === 1) card.jobs++;
-      else card.on = false;
+      if (done === 1) card.jobs += which >= 0;
+      else if (done < 0) card.on = false; // otherwise it is only this chant
       return done === 1;
     };
+    shared = { memory, state, onCard, base: 64 + cores * 128 };
+    if (!part) return alone;
     return (a, p, c, rows, k, cols) => {
       const isTeam = Atomics.load(state, 3) >= cores - 1;
       if (!isTeam && !card.on) return 0;
@@ -1058,6 +1111,374 @@ export async function load(source, { host = {}, formats, log = console.log, minH
     };
   }
 
+  // ---- Chants on the graphics card ----
+  //
+  // The compiler writes a shader for a chant with @gpu; see compiler/shaders.go. Before such
+  // a chant, the program puts what the shader needs into its memory and asks whether the
+  // card can do the chant. If not, or if something goes wrong, nothing has changed, and the
+  // program does it. The same is in host/chants.go.
+
+  const chants = [];
+  const lanesOf = (kind) => (kind === "m" ? 16 : +kind || 1);
+
+  // With done, the program did the chant.
+  function chant(id, done) {
+    const st = chants[id] ??= { times: new Map(), faults: 0 };
+    if (done) {
+      // It made the card copy things back, which will have to go there again.
+      if (st.tried?.cpu.length < 2) st.tried.cpu.push(performance.now() - st.start + copied - st.copied);
+      st.tried = undefined;
+      return 0;
+    }
+    if (st.faults >= 3) return 0;
+    const info = types.chants[id];
+    const count = view().getInt32(info.at + 4, true);
+    if (count <= 0) return 0;
+    if (gpu === "on") return chantOnCard(info, id, st, count);
+    // For about as many rounds, "auto" tries both twice and then takes the faster one.
+    const key = Math.round(Math.log2(count) * 2);
+    if (!st.times.has(key)) st.times.set(key, { card: [], cpu: [] });
+    const t = st.times.get(key);
+    const unsure = t.card.length < 2 || t.cpu.length < 2;
+    // The card goes first, because it only gets the lists once.
+    if (unsure ? t.card.length >= 2 : Math.min(...t.cpu) <= Math.min(...t.card)) {
+      st.tried = t;
+      st.start = performance.now();
+      st.copied = copied;
+      return 0;
+    }
+    const start = performance.now();
+    const ok = chantOnCard(info, id, st, count);
+    if (!ok) t.card = [Infinity, Infinity];
+    else if (t.card.length < 2) t.card.push(performance.now() - start);
+    return ok;
+  }
+
+  function chantOnCard(info, id, st, count) {
+    const { memory, state, onCard, base } = shared;
+    const buffer = wasm.memory.buffer;
+    const own = new Uint32Array(buffer);
+    const word = (at) => own[at >>> 2];
+    const inputs = own.slice(info.at >> 2, (info.at >> 2) + info.words);
+    inputs[0] = 0;
+    const lists = []; // what the card has or gets, for each of info.lists
+    for (const l of info.lists) {
+      const at = inputs[l.word];
+      if (!at) return 0;
+      const n = word(at), data = word(at + 8);
+      inputs[l.word] = n;
+      if (l.rank > 1) for (let d = 0; d < l.rank; d++) inputs[l.word + 1 + d] = word(at + 12 + 4 * d);
+      const same = (o) => o.at === data && o.n === n && o.kind === l.kind;
+      lists.push(cardLists.find(same) ?? lists.find(same) ?? newCardList(l, data, n, word));
+    }
+    if (!areApart(info.lists, lists)) return 0;
+    for (const w of info.alone ?? []) {
+      if (lists.some((l) => !l.kind && l.places.includes(inputs[w]))) return 0;
+    }
+    makeRoom(lists);
+    const fresh = lists.filter((l, i) => !l.held && lists.indexOf(l) === i);
+    const slots = new Set(cardLists.map((l) => l.slot));
+    let slot = 0;
+    for (const l of fresh) {
+      while (slots.has(slot)) slot++;
+      slots.add(l.slot = slot);
+    }
+
+    // What the worker gets: rounds, inputs, totals and their size, how many lists there are on
+    // the card, and which. For each list of the chant: which it is, how large, where it is or 0
+    // if the card has it, and whether it changes.
+    const totals = info.totals ?? [];
+    const width = totals.reduce((sum, kind) => sum + lanesOf(kind), 0);
+    const job = [count, 0, 0, count * width * 4, cardLists.length, ...cardLists.map((l) => l.slot)];
+    let end = base + 4 * (job.length + 4 * lists.length);
+    const room = (size) => {
+      const at = Math.ceil(end / 16) * 16;
+      end = at + size;
+      return at;
+    };
+    job[1] = room(info.words * 4);
+    job[2] = room(job[3]);
+    for (const l of fresh) l.to = room(l.size) >> 2;
+    lists.forEach((l, i) => job.push(l.slot, l.size, l.held ? 0 : l.to * 4, info.lists[i].write ? 1 : 0));
+    const missing = Math.ceil((end - memory.buffer.byteLength) / 65536);
+    try {
+      if (missing > 0) memory.grow(missing);
+    } catch {
+      return 0;
+    }
+    const sent = {
+      f: new Float32Array(memory.buffer), i: new Int32Array(memory.buffer), u: new Uint32Array(memory.buffer),
+    };
+    sent.u.set(job, base >> 2);
+    sent.u.set(inputs, job[1] >> 2);
+    const mine = arraysOf(buffer);
+    for (const l of fresh) toCard(l, mine, sent);
+    state[4] = base;
+    if (!onCard(id + 1)) {
+      if (++st.faults === 3) {
+        console.warn("ritual: a chant with @gpu now always runs on the processor: the graphics card could not do it, or it does something that only the processor can deal with, such as an index beyond the end or a whole number over 2 billion");
+      }
+      return 0;
+    }
+    for (const l of fresh) l.held = true;
+    cardLists.push(...fresh);
+    lists.forEach((l, i) => {
+      const { write, writes = 0, fields = [] } = info.lists[i];
+      if (!write) return;
+      l.stale |= writes;
+      fields.forEach(([, , changes], j) => { l.changed[j] ||= changes; });
+      cardLists = cardLists.filter((m) => m === l || !overlap(l, m));
+    });
+    cardLists = cardLists.filter((l) => l.n); // the address of an empty one says nothing
+    markCard();
+    let first = job[2] >> 2;
+    const last = first + count * width;
+    totals.forEach((kind, i) => {
+      const to = info.at - 16 * (totals.length - i);
+      const from = kind === "i" ? sent.i : sent.f;
+      for (let lane = 0; lane < lanesOf(kind); lane++) {
+        let sum = 0;
+        for (let at = first + lane; at < last; at += width) sum += from[at];
+        if (kind === "i" || kind === "f") mine.d[to >> 3] = sum;
+        else mine.f[(to >> 2) + lane] = sum;
+      }
+      first += lanesOf(kind);
+    });
+    return 1;
+  }
+
+  const arraysOf = (buffer) => ({
+    u: new Uint32Array(buffer), i: new Int32Array(buffer), f: new Float32Array(buffer), d: new Float64Array(buffer),
+    bytes: new Uint8Array(buffer), tiny: new Int8Array(buffer), half: new Uint16Array(buffer),
+  });
+
+  // areApart returns whether no two lists share something that the rounds change. Then
+  // their order matters.
+  function areApart(infos, lists) {
+    return lists.every((l, i) => {
+      const { write } = infos[i];
+      if (!l.kind && write && !(l.single ||= new Set(l.places).size === l.n)) return false;
+      return lists.slice(0, i).every((m, j) => !(write || infos[j].write) || !l.n || l !== m && !overlap(l, m));
+    });
+  }
+
+  // ---- Lists on the graphics card ----
+  //
+  // What a chant has used stays there for the next one, so the memory of the program may be
+  // behind. The program asks before it reads or changes such a list; see compiler/cards.go,
+  // where the kinds are explained. The loader does so itself when it reads values, moves
+  // them, or when rituals run in the middle of others. The same is in host/cards.go.
+
+  function newCardList({ kind, fields = [], uses }, at, n, word) {
+    const l = { kind, fields, uses, at, n, stale: 0, changed: fields.map(() => false) };
+    if (kind) {
+      const width = { 2: 8, 3: 16, 4: 16, w: 8, m: 8, h: 2, b: 1, t: 1 }[kind] ?? 4;
+      l.lanes = kind === "3" ? 4 : lanesOf(kind);
+      [l.low, l.up] = [at, at + n * width];
+    } else {
+      l.lanes = fields.reduce((sum, [, kind]) => sum + lanesOf(kind), 0);
+      l.places = Uint32Array.from({ length: n }, (_, i) => word(at + 8 * i));
+      l.single = l.places.every((p, i, all) => !i || p > all[i - 1]);
+      l.low = l.places.reduce((a, b) => Math.min(a, b), Infinity);
+      l.up = l.places.reduce((a, b) => Math.max(a, b), 0) + 1;
+      l.apart = new WeakMap();
+    }
+    l.size = n * l.lanes * 4;
+    return l;
+  }
+
+  // overlap returns whether two lists have something in common.
+  function overlap(l, m) {
+    if (!l.kind !== !m.kind || !l.n || !m.n || l.low >= m.up || m.low >= l.up) return false;
+    if (l.kind) return true;
+    if (!l.apart.has(m)) {
+      const seen = new Set(l.places);
+      l.apart.set(m, !m.places.some((p) => seen.has(p)));
+    }
+    return !l.apart.get(m);
+  }
+
+  function makeRoom(lists) {
+    let size = 0;
+    for (const l of lists) {
+      if (l.held) continue;
+      size += l.size;
+      for (const m of cardLists) if (m.stale && overlap(l, m)) copyBack(m);
+    }
+    if (size && cardLists.reduce((sum, l) => sum + l.size, size) > 2 ** 29) {
+      for (const l of cardLists) if (!lists.includes(l)) copyBack(l);
+      cardLists = cardLists.filter((l) => lists.includes(l));
+    }
+    markCard();
+  }
+
+  // copyBack makes the memory as new as the card.
+  function copyBack(l) {
+    if (!l.stale) return;
+    const start = performance.now();
+    const { memory, state, onCard, base } = shared;
+    const at = Math.ceil((base + 12) / 16) * 16;
+    const missing = Math.ceil((at + l.size - memory.buffer.byteLength) / 65536);
+    if (missing > 0) memory.grow(missing);
+    new Uint32Array(memory.buffer).set([l.slot, l.size, at], base >> 2);
+    state[4] = base;
+    if (!onCard(-1)) {
+      cardLost = true;
+      throw new Error("the graphics card failed, and some results were only there");
+    }
+    l.to = at >> 2;
+    fromCard(l, arraysOf(wasm.memory.buffer), arraysOf(memory.buffer));
+    l.stale = 0;
+    l.changed.fill(false);
+    copied += performance.now() - start;
+  }
+
+  // fetchCard makes sure that the program can read some kinds, and change others.
+  function fetchCard(reads, writes) {
+    if (cardLost) throw new Error("the graphics card failed, and some results were only there");
+    if (!cardLists.length) return;
+    try {
+      for (const l of cardLists) if (l.stale & reads || l.uses & writes) copyBack(l);
+    } finally {
+      cardLists = cardLists.filter((l) => l.stale || !(l.uses & writes));
+      markCard();
+    }
+  }
+
+  // markCard tells the program what the card has.
+  function markCard() {
+    staleOnCard = cardLists.reduce((all, l) => all | l.stale, 0);
+    view().setInt32(types.cards.at, staleOnCard, true);
+    view().setInt32(types.cards.at + 4, cardLists.reduce((all, l) => all | l.uses, 0), true);
+  }
+
+  // ---- Pictures ----
+  //
+  // behold() gives the pixels of a vision. If the card has them, a picture comes from there
+  // a little later, without the memory of the program.
+
+  let latest, latestNumber = 0, pictures = 0;
+
+  // present shows a picture, unless there is a newer one already.
+  function present(picture, number) {
+    if (number < latestNumber) return picture.close?.();
+    latest?.close?.();
+    [latest, latestNumber] = [picture, number];
+    behold?.(picture);
+  }
+
+  function showList(list, wide) {
+    const mem = view(), n = mem.getUint32(list, true), at = mem.getUint32(list + 8, true), high = n / wide;
+    const number = ++pictures;
+    const l = cardLists.find((l) => l.kind === "4" && l.at === at && l.n === n);
+    if (l) {
+      const { memory, state, onCard, base } = shared;
+      new Uint32Array(memory.buffer).set([l.slot, wide, high, number], base >> 2);
+      state[4] = base;
+      if (onCard(-2)) return;
+      look("float4[]");
+    }
+    const picture = globalThis.ImageData ? new ImageData(wide, high) : { data: new Uint8ClampedArray(n * 4), width: wide, height: high };
+    const from = new Float32Array(wasm.memory.buffer, at, n * 4), to = picture.data;
+    for (let i = 0; i < to.length; i += 4) {
+      to[i] = from[i] * 255;
+      to[i + 1] = from[i + 1] * 255;
+      to[i + 2] = from[i + 2] * 255;
+      to[i + 3] = 255;
+    }
+    present(picture, number);
+  }
+
+  function showOn(canvas) {
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("this canvas is used in another way already");
+    behold = (picture) => {
+      if (canvas.width !== picture.width || canvas.height !== picture.height) [canvas.width, canvas.height] = [picture.width, picture.height];
+      if (picture instanceof ImageData) context.putImageData(picture, 0, 0);
+      else context.drawImage(picture, 0, 0);
+    };
+    if (latest) behold(latest);
+  }
+
+  // look is for a value that the loader is going to read.
+  function look(type) {
+    if (!kindsOf.has(type)) kindsOf.set(type, kindsIn(type, new Set()));
+    if (kindsOf.get(type) & staleOnCard) fetchCard(kindsOf.get(type), 0);
+  }
+
+  function kindsIn(type, seen) {
+    type = type.replace(/\?$/, "");
+    if (seen.has(type)) return 0;
+    seen.add(type);
+    const bit = (kind) => {
+      const i = types.cards.kinds.indexOf(kind);
+      return i < 0 ? 0 : 1 << Math.min(i, 31);
+    };
+    if (types.spirits?.includes(type)) return -1;
+    if (type === "float4x4") return bit("[]float");
+    if (type.endsWith("]")) {
+      const of = type.slice(0, type.lastIndexOf("["));
+      return bit("[]" + of) | kindsIn(of, seen);
+    }
+    if (!Object.hasOwn(types.archetypes, type)) return 0;
+    return types.archetypes[type].reduce((all, [name, t]) => all | bit(type + "." + name) | kindsIn(t, seen), 0);
+  }
+
+  function toCard(l, mine, sent) {
+    let to = l.to;
+    const data = (at) => mine.u[(mine.u[at >>> 2] + 8) >>> 2] >>> 2; // of a float4x4
+    if (!l.kind) {
+      for (const place of l.places) {
+        for (const [offset, kind] of l.fields) {
+          const at = place + offset;
+          if (kind === "f") sent.f[to++] = mine.d[at >>> 3];
+          else if (kind === "i") sent.i[to++] = mine.d[at >>> 3];
+          else {
+            const from = kind === "m" ? data(at) : at >>> 2;
+            for (let i = 0; i < lanesOf(kind); i++) sent.u[to++] = mine.u[from + i];
+          }
+        }
+      }
+      return;
+    }
+    const at = l.at;
+    switch (l.kind) {
+      case "w": for (let i = 0; i < l.n; i++) sent.u[to++] = mine.u[(at >>> 2) + 2 * i]; break;
+      case "h": for (let i = 0; i < l.n; i++) sent.f[to++] = fromHalf(mine.half[(at >>> 1) + i]); break;
+      case "b": sent.u.set(mine.bytes.subarray(at, at + l.n), to); break;
+      case "t": sent.i.set(mine.tiny.subarray(at, at + l.n), to); break;
+      case "m":
+        for (let i = 0; i < l.n; i++, to += 16) sent.u.set(mine.u.subarray(data(at + 8 * i), data(at + 8 * i) + 16), to);
+        break;
+      default: sent.u.set(mine.u.subarray(at >>> 2, (at >>> 2) + l.n * l.lanes), to);
+    }
+  }
+
+  function fromCard(l, mine, sent) {
+    let from = l.to;
+    if (!l.kind) {
+      for (const place of l.places) {
+        for (const [i, [offset, kind]] of l.fields.entries()) {
+          const at = place + offset, lanes = lanesOf(kind);
+          if (l.changed[i]) {
+            if (kind === "f") mine.d[at >>> 3] = sent.f[from];
+            else if (kind === "i") mine.d[at >>> 3] = sent.i[from];
+            else for (let i = 0; i < lanes; i++) mine.u[(at >>> 2) + i] = sent.u[from + i];
+          }
+          from += lanes;
+        }
+      }
+      return;
+    }
+    const at = l.at;
+    switch (l.kind) {
+      case "w": for (let i = 0; i < l.n; i++) mine.u[(at >>> 2) + 2 * i] = sent.u[from++]; break;
+      case "h": for (let i = 0; i < l.n; i++) mine.half[(at >>> 1) + i] = toHalf(sent.f[from++]); break;
+      case "b": case "t": mine.bytes.set(sent.u.subarray(from, from + l.n), at); break;
+      default: mine.u.set(sent.u.subarray(from, from + l.n * l.lanes), at >>> 2);
+    }
+  }
+
   // A browser cannot start workers while a ritual keeps the page busy, and one that
   // learns may do so for minutes. So they start before the program does.
   if ((cores > 1 || card.on) && !inNode) {
@@ -1065,7 +1486,7 @@ export async function load(source, { host = {}, formats, log = console.log, minH
     await Promise.race([ready, new Promise((done) => setTimeout(done, 1000))]);
     if (card.ready) await Promise.race([card.ready, new Promise((done) => setTimeout(done, 5000))]);
   }
-  if (gpu === "on" && part && !card.on) throw new Error(`no graphics card for this program: ${card.why || "it did not answer"}`);
+  if (gpu === "on" && forCard && !card.on) throw new Error(`no graphics card for this program: ${card.why || "it did not answer"}`);
 
   const instance = await WebAssembly.instantiate(module, { env, Math, host: hostImports });
   wasm = instance.exports;
@@ -1111,5 +1532,5 @@ export async function load(source, { host = {}, formats, log = console.log, minH
   depth--;
   if (types.main) await start(main, { result: "void" });
   else collect();
-  return { exports, types, memory: wasm.memory, card };
+  return { exports, types, memory: wasm.memory, card, showOn };
 }

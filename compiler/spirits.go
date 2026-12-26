@@ -41,6 +41,7 @@ type (
 		exprBase
 		X    Expr
 		Name string
+		At   Pos  // of the name
 		Kind Type // the archetype; filled in by the checker
 		Tag  int
 	}
@@ -65,6 +66,7 @@ func (p *parser) spiritDecl() {
 	p.expect("{")
 	for !p.at("}") {
 		n := p.ident()
+		p.prog.study.evoked(p, n)
 		t := Type(p.prog.typeName(n.text, n.pos))
 		if t == "" {
 			fail(n.pos, "no archetype is named '%s'", n.text)
@@ -168,7 +170,7 @@ func (p *parser) divineStmt() Stmt {
 				d.Void = true
 			case t.kind == tIdent && (next.kind == tIdent || next.kind == tPunct && (next.text == "=>" || next.text == ",")):
 				p.advance()
-				is = &Is{exprBase: exprBase{Pos: t.pos}, X: x(), Name: t.text}
+				is = &Is{exprBase: exprBase{Pos: t.pos}, X: x(), Name: t.text, At: t.pos}
 				d.Kinds = append(d.Kinds, Param{Name: t.text, Pos: t.pos})
 			default:
 				v := p.ternary()
@@ -290,6 +292,11 @@ func maybeVoid(t Type) string {
 
 // shared finds a field that all archetypes of a spirit have at the same place.
 func (c *checker) shared(s *Spirit, e *Member) Param {
+	for _, o := range s.Of {
+		if c.archetypes[string(o.Type)] == nil { // it has a mistake itself; see study.go
+			panic(quiet{})
+		}
+	}
 	first := c.archetypes[string(s.Of[0].Type)]
 	at := first.field(e.Name)
 	for _, o := range s.Of {
@@ -303,6 +310,11 @@ func (c *checker) shared(s *Spirit, e *Member) Param {
 		}
 		if i != at {
 			fail(e.Pos, "the field '%s' has to be at the same place in all of them, but it is number %d in %s and number %d in %s", e.Name, at+1, s.Of[0].Name, i+1, o.Name)
+		}
+	}
+	for _, o := range s.Of {
+		if r := c.archetypes[string(o.Type)]; fieldSlot(r.Fields, at) != fieldSlot(first.Fields, at) {
+			fail(e.Pos, "the field '%s' has to be at the same place in all of them, but what comes before it takes more room in one of %s and %s; put it first", e.Name, s.Of[0].Name, o.Name)
 		}
 	}
 	e.Field = at
@@ -327,6 +339,7 @@ func (c *checker) kind(s *Spirit, name string, pos Pos) Type {
 func (c *checker) is(e *Is) Type {
 	t := c.expr(e.X, "")
 	s := c.spirits[t.base()]
+	c.prog.study.kind(s, e)
 	name := c.kind(s, e.Name, e.Pos)
 	if s == nil {
 		switch {
@@ -552,12 +565,12 @@ func changed(body []Stmt) map[string]bool {
 func (g *generator) makeArchetype(t Type, fields int) {
 	tag := g.tags[t]
 	if tag == 0 {
-		g.op("i32.const", fields*8)
+		g.op("i32.const", g.fieldAt(t, fields))
 		g.call("alloc")
 		return
 	}
 	at := g.temp(Boolean)
-	g.op("i32.const", fields*8+8)
+	g.op("i32.const", g.fieldAt(t, fields)+8)
 	g.call("alloc")
 	g.op("local.tee", at)
 	g.op("i32.const", tag)

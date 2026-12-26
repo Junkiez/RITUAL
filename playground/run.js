@@ -6,8 +6,16 @@ import { safetensors } from "./safetensors.js";
 let lines = [];
 let last = 0;
 let timer;
+let picture, shown = 0; // the last picture, and when the page got one
+
+function show() {
+  if (picture) postMessage({ picture });
+  picture = undefined;
+  shown = performance.now();
+}
 
 function flush() {
+  show();
   clearTimeout(timer);
   timer = undefined;
   if (lines.length > 0) postMessage({ lines });
@@ -20,6 +28,11 @@ onmessage = async ({ data: wasm }) => {
   try {
     await load(wasm, {
       formats: { ...formats, safetensors },
+      behold(next) {
+        picture = next;
+        if (performance.now() - shown > 15) show();
+        else timer ??= setTimeout(flush, 15);
+      },
       log(line) {
         lines.push(line);
         if (performance.now() - last > 50) flush();

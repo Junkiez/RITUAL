@@ -1,0 +1,71 @@
+// Two galaxies that meet. Every star pulls every other one, which is a lot of work: with
+// 8000 stars, 64 million pulls for each step. The graphics card can do that.
+//   ritual build examples/galaxy/galaxy.rit
+//   ritual serve examples/galaxy
+
+immortal soft = 0.0015;     // so that close stars do not throw each other out
+immortal heart: float = 1;  // what the middle of a galaxy weighs
+immortal disk: float = 0.35; // what all of its stars weigh together
+
+mortal place: float3[] = [];
+mortal speed: float3[] = [];
+mortal mass = float[0];
+mortal sky = vision(1, 1);
+
+// Fills half of the lists with a galaxy that turns.
+ritual galaxy(from: int, count: int, middle: float3, drift: float3, lean: float) {
+  chant (immortal i := range(count)) {
+    immortal far = i === 0 ? 0 : 0.1 + 1.1 * Math.random();
+    immortal turn = Math.random() * 2 * Math.PI;
+    immortal fast = i === 0 ? 0 : Math.sqrt((heart + disk * far / 1.2) / far);
+    immortal x = Math.cos(turn) * far;
+    immortal y = Math.sin(turn) * far;
+    immortal up = Math.sin(turn) * fast;
+    immortal on = Math.cos(turn) * fast;
+    place[from + i] = middle + float3(x, y * Math.cos(lean), y * Math.sin(lean) + (Math.random() - 0.5) * 0.04);
+    speed[from + i] = drift + float3(-up, on * Math.cos(lean), on * Math.sin(lean));
+    mass[from + i] = i === 0 ? heart : disk / count;
+  }
+}
+
+reveal ritual start(count: int) {
+  place = range(count).map(_ => float3(0));
+  speed = range(count).map(_ => float3(0));
+  mass = float[count];
+  immortal half_ = count / 2 | 0;
+  galaxy(0, half_, float3(-1.2, -0.4, 0), float3(0.4, 0.05, 0), 0.4);
+  galaxy(half_, count - half_, float3(1.2, 0.4, 0), float3(-0.4, -0.05, 0), -1.1);
+}
+
+reveal ritual step(time: float) {
+  @gpu chant (immortal i, here of place) {
+    mortal pull = float3(0);
+    chant (immortal j, there of place) {
+      immortal way = there - here;
+      immortal d = way @ way + soft;
+      pull += way * (mass[j] / (d * Math.sqrt(d)));
+    }
+    speed[i] += pull * time;
+  }
+  @gpu chant (immortal i, v of speed) place[i] += v * time;
+}
+
+// Shows all stars, seen from a little further left or right, and up or down.
+reveal ritual draw(wide: int, high: int, left: float, up: float) {
+  ask (sky.wide !== wide || sky.high !== high) sky = vision(wide, high);
+  sky.clear(float4(0.03, 0.025, 0.045, 1));
+  immortal zoom = 1.5 * Math.min(high, wide / 1.4);
+  immortal bright = Math.min(1, 75 / Math.sqrt(place.length));
+  @gpu chant (immortal i, p of place) {
+    immortal x = p.x * Math.cos(left) - p.z * Math.sin(left);
+    immortal z = p.x * Math.sin(left) + p.z * Math.cos(left);
+    immortal y = p.y * Math.cos(up) - z * Math.sin(up);
+    immortal away = 5 - p.y * Math.sin(up) - z * Math.cos(up);
+    ask (away > 0.1) {
+      immortal fast = Math.min(Math.max((length(speed[i]) - 0.6) / 2, 0), 1);
+      immortal color = mix(float3(1, 0.55, 0.25), float3(0.45, 0.65, 1), fast);
+      sky.dot(float2(wide / 2 + x * zoom / away, high / 2 - y * zoom / away), Math.min(Math.max(zoom / away / 50, 3), 10), float4(color, bright));
+    }
+  }
+  behold(sky);
+}

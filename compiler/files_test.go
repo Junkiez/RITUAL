@@ -157,7 +157,7 @@ func TestImportErrors(t *testing.T) {
 		{`summon { net } from "./lib/net.rit"; @loud ritual f() {}`, "no enchantment or ward is named 'loud'"},
 		{`summon { far } from "./lib/net.rit"; summon ritual twice(s: words): number;`, "ritual 'twice' is summoned differently in lib/net.rit"},
 		{`reveal tell(1);`, "'reveal' goes in front of a declaration"},
-		{`@loud reveal archetype R { a: number }`, "only a ritual can be enchanted"},
+		{`@loud reveal runes R { a }`, "only a ritual or an archetype can be enchanted"},
 		{`summon { x } from "./broken.rit";`, "broken.rit:2:10: operator '+' cannot be applied"},
 		{`summon { x } from "./text.rit";`, "text.rit:1:"},
 		{`{ summon { net } from "./lib/net.rit"; }`, "main.rit:1:3"},

@@ -40,6 +40,7 @@ ritual deep(s: Search, given: words) {
 
 ritual changes(s: Search): Problem { give bad(s.pos, "the condition of a curse must not change anything, nor call a ritual that does"); }
 ritual isLocal(e: Expr): thuth {
+  ask (e is Member && e.lanes.length > 0) give isLocal(e.x);
   ask (!(e is Ident)) give no;
   immortal v = e.v;
   give v !== void && !v.global;
@@ -86,7 +87,7 @@ ritual visit(s: Search, n: Node) falters Problem {
       ask (immortal f := x.fn) { into(s, f); give; }
       ask (["array.push", "array.pop", "grid.fill", "descend", "adam"].includes(x.builtin)) falter changes(s);
       ask (x.builtin === "Math.random") falter bad(s.pos, "a curse cannot watch Math.random()");
-      ask (!x.builtin.includes(".") || x.builtin === "console.log" || x.builtin.endsWith(".imprint") || x.builtin.startsWith("grid.")) {
+      ask (!x.builtin.includes(".") || x.builtin === "console.log" || x.builtin.endsWith(".imprint") || x.builtin.startsWith("grid.") || x.builtin.startsWith("lane.")) {
         ask (callee is Member) deep(s, callee.x.t);
         chant (immortal a of x.args) deep(s, a.t);
       }

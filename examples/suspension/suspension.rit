@@ -1,0 +1,228 @@
+// A suspension: four materials of different weight in a thin dark liquid. They do not mix,
+// push each other around, and sink or rise while "down" slowly turns.
+//   ritual build examples/suspension/suspension.rit
+//   ritual serve examples/suspension
+//
+// How much of each material is in a cell is one float4. Where two of them meet, a
+// phase field keeps the border sharp and pulls it together. The flow is worked out
+// from waves: with those, no equation has to be solved step by step.
+
+immortal wide = 240;
+immortal high = 160;
+immortal waves = 80;         // in each direction
+immortal across = 242;       // a row, with an empty cell at both ends
+immortal cells = across * (high + 2);
+
+immortal border = 1.6;      // how wide the borders are
+immortal apart = 3;         // how much two materials avoid each other
+immortal tension = 60;      // how much a border pulls itself together
+immortal thick = 60;        // how fast motion spreads and ends
+immortal room = 0.5;        // how full of one material a neighborhood can be
+immortal crowded = 3;       // how much it minds more than that, which divides big bodies
+
+mortal much: float4[] = range(cells).map(_ => float4(0));
+mortal next: float4[] = range(cells).map(_ => float4(0));
+immortal strain: float4[] = range(cells).map(_ => float4(0)); // what each material wants to change
+mortal wanted = float4(0);  // how much there is of each in all
+mortal missing = float4(0);  // for each cell on a border
+
+// ---- The flow ----
+
+// Each column is a wave from wall to wall, or how it rises.
+ritual wave(size): matrix { give matrix[size, waves].map((_, i, k) => Math.sin(Math.PI * (k + 1) * (i + 0.5) / size)); }
+ritual slope(size): matrix { give matrix[size, waves].map((_, i, k) => Math.cos(Math.PI * (k + 1) * (i + 0.5) / size) * Math.PI * (k + 1) / size); }
+
+immortal alongX = wave(wide);
+immortal alongY = wave(high);
+immortal backX = transpose(alongX);
+immortal backY = transpose(alongY);
+immortal slopeX = transpose(slope(wide));
+immortal slopeY = slope(high);
+immortal bend = matrix[waves, waves].map((_, q, p) => (Math.PI * (p + 1) / wide) ** 2 + (Math.PI * (q + 1) / high) ** 2);
+
+mortal spin = matrix[waves, waves]; // how much of each wave turns the liquid
+immortal push = float[high * wide]; // what makes it turn
+immortal touch = float[high * wide]; // the same, from a finger
+mortal right = float[high * wide];
+mortal up = float[high * wide];
+
+ritual stream(dt: float) {
+  immortal more = backY @ push.reshape(high, wide) @ alongX * (4 * dt / (high * wide));
+  spin = (spin + more) / (1 + (bend * thick + 0.3) * dt);
+  immortal waves = spin / bend;
+  right = (slopeY @ (waves @ backX)).reshape(high * wide);
+  up = -(alongY @ (waves @ slopeX)).reshape(high * wide);
+}
+
+// ---- The materials ----
+
+// The empty cells around everything repeat what is next to them.
+ritual rim(all: float4[]) {
+  chant (mortal y: int = 1; y <= high; y++) { all[y * across] = all[y * across + 1]; all[y * across + wide + 1] = all[y * across + wide]; }
+  chant (mortal x: int = 0; x < across; x++) { all[x] = all[x + across]; all[(high + 1) * across + x] = all[high * across + x]; }
+}
+
+// Everything moves on: a cell gets what was where its liquid comes from.
+ritual carry(dt: float) {
+  immortal from = much;
+  chant (mortal y: int = 1; y <= high; y++) {
+    immortal row: int = y * across;
+    mortal m: int = (y - 1) * wide;
+    chant (mortal n: int = row + 1; n <= row + wide; n++) {
+      immortal px = Math.min(Math.max(n - row - right[m] * dt, 0.5), wide + 0.5);
+      immortal py = Math.min(Math.max(y - up[m] * dt, 0.5), high + 0.5);
+      immortal left: int = px;
+      immortal low: int = py;
+      immortal k = low * across + left;
+      next[n] = mix(mix(from[k], from[k + 1], px - left), mix(from[k + across], from[k + across + 1], px - left), py - low);
+      m++;
+    }
+  }
+  much = next;
+  next = from;
+  rim(much);
+}
+
+// How full the neighborhood of each cell is, from a coarse picture: one number for 8 * 8 cells.
+immortal coarse = 8;
+immortal few = wide / coarse + 2;
+immortal rows = high / coarse + 2;
+mortal full: float4[] = range(few * rows).map(_ => float4(0));
+mortal fuller: float4[] = range(few * rows).map(_ => float4(0));
+ritual look() {
+  full.fill(float4(0));
+  chant (mortal y: int = 0; y < high; y++) {
+    immortal to = ((y >> 3) + 1) * few + 1;
+    immortal row: int = (y + 1) * across + 1;
+    chant (mortal x: int = 0; x < wide; x += 2) full[to + (x >> 3)] += much[row + x];
+  }
+  chant (mortal i: int = 0; i < full.length; i++) full[i] = full[i] / (coarse * coarse / 2);
+  chant (immortal _ := range(3)) {
+    chant (mortal y: int = 1; y < rows - 1; y++) { full[y * few] = full[y * few + 1]; full[y * few + few - 1] = full[y * few + few - 2]; }
+    chant (mortal x: int = 0; x < few; x++) { full[x] = full[few + x]; full[(rows - 1) * few + x] = full[(rows - 2) * few + x]; }
+    chant (mortal y: int = 1; y < rows - 1; y++) chant (mortal x: int = 1; x < few - 1; x++) {
+      immortal i: int = y * few + x;
+      fuller[i] = full[i] / 3 + (full[i - 1] + full[i + 1] + full[i - few] + full[i + few]) / 6;
+    }
+    immortal old = full;
+    full = fuller;
+    fuller = old;
+  }
+  chant (mortal y: int = 1; y < rows - 1; y++) { full[y * few] = full[y * few + 1]; full[y * few + few - 1] = full[y * few + few - 2]; }
+  chant (mortal x: int = 0; x < few; x++) { full[x] = full[few + x]; full[(rows - 1) * few + x] = full[(rows - 2) * few + x]; }
+}
+
+// Keeps borders sharp, and finds what turns the liquid: weights and borders.
+ritual settle(dt: float, down: float2, weights: float4) {
+  look();
+  chant (mortal y: int = 1; y <= high; y++) {
+    immortal row: int = y * across;
+    immortal low: int = (y - 0.5) / coarse + 0.5;
+    immortal part = (y - 0.5) / coarse + 0.5 - low;
+    mortal left = float4(0);
+    mortal step = float4(0);
+    chant (mortal n: int = row + 1; n <= row + wide; n++) {
+      immortal x = n - row - 1;
+      ask (x === 0 || (x & 7) === 4) {
+        immortal i: int = low * few + (x + 4 >> 3);
+        left = mix(full[i], full[i + few], part);
+        step = (mix(full[i + 1], full[i + few + 1], part) - left) / coarse;
+        left += step * (x === 0 ? 4.5 : 0.5);
+      }
+      immortal a = much[n];
+      immortal around = much[n - 1] + much[n + 1] + much[n - across] + much[n + across] - a * 4;
+      immortal square = a * a;
+      strain[n] = a * (1 - a) * (1 - a * 2) * 2 + a * (square @ float4(1) - square) * (2 * apart) - around * border + max(left - room, 0) * a * crowded;
+      left += step;
+    }
+  }
+  rim(strain);
+  mortal all = float4(0);
+  mortal edges = float4(0);
+  mortal m: int = 0;
+  chant (mortal y: int = 1; y <= high; y++) {
+    immortal row: int = y * across;
+    chant (mortal n: int = row + 1; n <= row + wide; n++) {
+      immortal muchX = much[n + 1] - much[n - 1];
+      immortal muchY = much[n + across] - much[n - across];
+      immortal turned = (strain[n + 1] - strain[n - 1]) @ muchY - (strain[n + across] - strain[n - across]) @ muchX;
+      push[m] = turned * tension / 4 + (muchX @ weights) * down.y / 2 - (muchY @ weights) * down.x / 2;
+      m++;
+      immortal a = much[n];
+      immortal edge = a * (1 - a);
+      immortal b = clamp(a - strain[n] * (6 * dt) + edge * missing, 0, 1);
+      next[n] = b;
+      all += b;
+      edges += edge;
+    }
+  }
+  missing = clamp(missing + (wanted - all) / max(edges, 1) * 0.5, -0.2, 0.2); // it remembers what it takes
+  immortal old = much;
+  much = next;
+  next = old;
+  rim(much);
+}
+
+// ---- For the page ----
+
+mortal time = 0;
+
+// Starts again with bodies that touch, each of one material.
+reveal ritual pour(seed) {
+  immortal bodies = 42;
+  immortal spot = uniform(seed, bodies, 3);
+  mortal all = float4(0);
+  chant (mortal y: int = 1; y <= high; y++) chant (mortal x: int = 1; x <= wide; x++) {
+    mortal best = Infinity;
+    mortal other = Infinity;
+    mortal which = 0;
+    chant (mortal i: int = 0; i < bodies; i++) {
+      immortal far = Math.hypot(x - spot[i, 0] * wide, y - spot[i, 1] * high) - spot[i, 2] * 14;
+      ask (far < best) { other = best; best = far; which = i % 4; }
+      else ask (far < other) other = far;
+    }
+    immortal full = other - best > 2 ? 1 : 0;
+    immortal cell = float4(which === 0 ? full : 0, which === 1 ? full : 0, which === 2 ? full : 0, which === 3 ? full : 0);
+    much[y * across + x] = cell;
+    all += cell;
+  }
+  rim(much);
+  wanted = all;
+  missing = float4(0);
+  spin = matrix[waves, waves];
+  right.fill(0);
+  up.fill(0);
+  time = 0;
+}
+
+// Goes on for so many seconds. "heavy" is how much the weights differ.
+reveal ritual flow(seconds, heavy) {
+  time += seconds;
+  immortal turn = time * 0.13 - 1.5;
+  settle(seconds, float2(Math.cos(turn), Math.sin(turn)), float4(-1, -0.35, 0.35, 1) * heavy);
+  stream(seconds);
+  carry(seconds);
+}
+
+// Pushes the liquid at a place by so many cells.
+reveal ritual stir(x, y, byX, byY) {
+  immortal reach = 10;
+  chant (mortal row: int = 0; row < high; row++) chant (mortal column: int = 0; column < wide; column++) {
+    immortal toX = column + 0.5 - x;
+    immortal toY = row + 0.5 - y;
+    immortal near = Math.exp(-(toX * toX + toY * toY) / (2 * reach * reach));
+    touch[row * wide + column] = near * (toY * byX - toX * byY) / (reach * reach) * 40;
+  }
+  spin += backY @ touch.reshape(high, wide) @ alongX * (4 / (high * wide));
+}
+
+reveal ritual materials(): matrix { give matrix(much); }
+archetype Flow { right: vector, up: vector }
+reveal ritual motion(): Flow { give evoke Flow { right, up }; }
+// What a test wants to know: how much there is of each compared with the start, and the fastest motion.
+reveal ritual state(): number[] {
+  mortal all = float4(0);
+  chant (mortal y: int = 1; y <= high; y++) chant (mortal x: int = 1; x <= wide; x++) all += much[y * across + x];
+  immortal kept = all / wanted;
+  give [min(kept), max(kept), max(abs(right)), max(abs(up))];
+}

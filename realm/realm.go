@@ -289,7 +289,8 @@ func (s *service) running(ctx context.Context) (*host.Program, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, s.Timeout)
 	defer cancel()
-	p, err := host.Load(ctx, s.Wasm, host.Options{Funcs: funcs, Stdout: s.Stdout, MaxMemory: s.MaxMemory, Cores: s.Cores, Accelerator: s.Accelerator, AlwaysAccelerate: s.AlwaysAccelerate})
+	p, err := host.Load(ctx, s.Wasm, host.Options{Funcs: funcs, Stdout: s.Stdout, MaxMemory: s.MaxMemory, Cores: s.Cores, Accelerator: s.Accelerator, AlwaysAccelerate: s.AlwaysAccelerate,
+		Warn: func(message string) { fmt.Fprintln(s.Stdout, "warning:", message) }})
 	if err != nil {
 		return nil, err
 	}

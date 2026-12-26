@@ -8,17 +8,21 @@ summon { Generator, isMovable, kernel as kernelAt, moveLayout, reserve, said } f
 summon { logSize, regionHead, regionLog, slack } from "./regions.rit";
 summon { functions, tensorKernel } from "./tensors.rit";
 summon { gradientKernel, recording } from "./records.rit";
+summon { laneKernel } from "./lanes.rit";
 
 immortal loads: tome<words, words> = {
-  "3": "f64.load", "2": "f32.load f64.promote_f32", "1": "i32.load16_u $half_num", "0": "i32.load8_u f64.convert_i32_u", "t": "i32.load8_s f64.convert_i32_s"
+  "3": "f64.load", "2": "f32.load f64.promote_f32", "1": "i32.load16_u $half_num", "0": "i32.load8_u f64.convert_i32_u", "i": "i32.load f64.convert_i32_s", "t": "i32.load8_s f64.convert_i32_s"
 };
 immortal stores: tome<words, words> = {
-  "3": "f64.store", "2": "f32.demote_f64 f32.store", "1": "$num_half i32.store16", "0": "$to_int i32.store8", "t": "$to_int i32.store8"
+  "3": "f64.store", "2": "f32.demote_f64 f32.store", "1": "$num_half i32.store16", "0": "$to_int i32.store8", "i": "$to_int i32.store", "t": "$to_int i32.store8"
 };
 immortal verbs: tome<words, words> = { "add": "add", "sub": "subtract", "div": "divide", "mul": "multiply", "@": "multiply", "join": "join", "where": "choose from" };
 
 // How many multiplications of two numbers it takes until several cores are worth the trouble.
 immortal coresFrom = 3145728;
+
+// The shift of a code for a type of numbers.
+ritual sizeOf(code: words): number { give code === "i" ? 2 : whole(code); }
 
 // Makes a function; "calls" has the ones that it can call, or is void for those of g.
 ritual compiled(k: Kernel, name: words, g: Generator?, calls: tome<words, number>): WasmFunc {
@@ -66,6 +70,7 @@ reveal ritual coresModule(together: thuth): byte[] {
 
 // The code of a kernel by its name, such as "slot:0".
 ritual kernelCode(g: Generator, name: words): Kernel {
+  ask (immortal own := laneKernel(g, name)) give own;
   immortal part = name.split(":");
   immortal rank = part.length > 1 ? whole(part[part.length - 1]) : 0;
   immortal kind = part[0];
@@ -148,16 +153,32 @@ ritual kernelCode(g: Generator, name: words): Kernel {
       }
       give kernel(params, "i", "", `${body} #${shift} << a .data +`);
     }
+    "place" => { // place:shift:rank (grid, whole indices) -> address
+      mortal params = "a:i";
+      mortal body = "#0";
+      chant (immortal i := range(rank)) {
+        immortal d = dim("a", i, rank);
+        params += ` x${i}:i`;
+        body += ` ${d} * x${i} ${d} $inside +`;
+      }
+      give kernel(params, "i", "", `${body} #${shift} << a .data +`);
+    }
+    "inside" => give kernel("x:i n:i", "i", "", "n x i32.gt_u if:i32 x else x f64.convert_i32_s n $bounds end"); // (index, size) -> the index
     "half_num" => give kernel("h:i", "f", "", "h i32x4.splat $v_from_half f32x4.extract_lane 0 f64.promote_f32");
     "num_half" => give kernel("x:f", "i", "", "x f32.demote_f64 f32x4.splat $v_to_half i32x4.extract_lane 0");
     "fill" => { // fill:code (array, value)
+      ask (shift === "3") give kernel("a:i x:f", "", "i:i n:i", "a .len =n" + count("i", "n", "a .data i #3 << + x f64.store"));
+      ask (shift.startsWith("v")) {
+        give kernel("a:i x:v", "", "i:i n:i", "a .len =n" + count("i", "n", `a .data i #${shift.substring(1)} << + x ${shift === "v3" ? "v128.store64_lane 0" : "v128.store"}`));
+      }
       ask (shift === "1") give kernel("a:i x:f", "", "h:i i:i n:i", "x $num_half =h a .len =n" + count("i", "n", "a .data i #1 << + h i32.store16"));
+      ask (shift === "i") give kernel("a:i x:f", "", "h:i i:i n:i", "x $to_int =h a .len =n" + count("i", "n", "a .data i #2 << + h i32.store"));
       ask (shift !== "2") give kernel("a:i x:f", "", "", "a .data x $to_int a .len memory.fill");
       give kernel("a:i x:f", "", "p:i n:i s:v", "x f32.demote_f64 f32x4.splat =s a .data =p a .len =n" + each("n", "p", "p", "s"));
     }
     "convert" => { // convert:code:code:rank
       immortal to = part[2];
-      immortal from = whole(shift);
+      immortal from = sizeOf(shift);
       mortal four = "";
       divine (shift + to) { // the most common ones, 4 at a time
         "12" => four = "q p v128.load16x4_u $v_from_half v128.store";
@@ -166,16 +187,16 @@ ritual kernelCode(g: Generator, name: words): Kernel {
         "21" => four = "q p v128.load $v_to_half :h h i16x8.narrow_i32x4_u v128.store64_lane 0";
         else => { }
       }
-      ask (four !== "") four = `block loop n #4 < br_if 1 ${four} p #${4 << from} + =p q #${4 << whole(to)} + =q n #4 - =n br 0 end end`;
-      give kernel("a:i", "i", "c:i p:i q:i n:i h:v", `a $like:${whole(to)}:${part[3]} =c a .data =p c .data =q a .len =n
-        ${four} block loop n ! br_if 1 q p ${loads[shift]} ${stores[to]} p #${1 << from} + =p q #${1 << whole(to)} + =q n #1 - =n br 0 end end c`);
+      ask (four !== "") four = `block loop n #4 < br_if 1 ${four} p #${4 << from} + =p q #${4 << sizeOf(to)} + =q n #4 - =n br 0 end end`;
+      give kernel("a:i", "i", "c:i p:i q:i n:i h:v", `a $like:${sizeOf(to)}:${part[3]} =c a .data =p c .data =q a .len =n
+        ${four} block loop n ! br_if 1 q p ${loads[shift]} ${stores[to]} p #${1 << from} + =p q #${1 << sizeOf(to)} + =q n #1 - =n br 0 end end c`);
     }
     "gather" => { // gather:code (array of rows) -> matrix
       immortal row = `${said(g, "row ")} i f64.convert_i32_u $num_to_str $concat ${said(g, " has ")} $concat row .len f64.convert_i32_u $num_to_str $concat
         ${said(g, " values, not ")} $concat n f64.convert_i32_u $num_to_str $concat $doom unreachable`;
       give kernel("a:i", "i", "rows:i n:i i:i j:i c:i row:i q:i", "a .len =rows rows if a .data i32.load .len =n end rows n $grid:2:2 =c c .data =q" +
         count("i", "rows", `a .data i #3 << + i32.load =row row .len n != if ${row} end` +
-          count("j", "n", `q row .data j #${whole(shift)} << + ${loads[shift]} f32.demote_f64 f32.store q #4 + =q`)) + " c");
+          count("j", "n", `q row .data j #${sizeOf(shift)} << + ${loads[shift]} f32.demote_f64 f32.store q #4 + =q`)) + " c");
     }
     "words_join" => give kernel("a:i s:i", "i", "i:i n:i t:i r:i p:i w:i", "a .len =n n if n #1 - s .len * =t end " +
       count("i", "n", "t a .data i #3 << + i32.load .len + =t") + " t #1 << #4 + $alloc =r r t i32.store r #4 + =p " +

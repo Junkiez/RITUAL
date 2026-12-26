@@ -50,7 +50,7 @@ var wrapperTexts = strings.NewReplacer(
 	"//$ loader.js\n", strings.Replace(loaderJS, "export async function load", "async function load", 1),
 	"//$ formats.js\n", strings.Replace(formatsJS, "export const formats", "const formats", 1),
 	"//$ safetensors.js\n", strings.Replace(safetensorsJS, "export const safetensors", "const safetensors", 1),
-	"//$ webgpu.js\n", strings.Replace(strings.Replace(webgpuJS, "export const webgpu", "const webgpu", 1), `"$SHADER"`, quoteJS(shader.Multiply), 1),
+	"//$ webgpu.js\n", strings.Replace(shader.Fill(webgpuJS), "export const webgpu", "const webgpu", 1),
 )
 
 // compareWrappers reports a difference between the JavaScript or the typings of both.

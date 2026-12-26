@@ -440,7 +440,7 @@ func TestEffectErrors(t *testing.T) {
 		{`CSV.parse("")`, "'CSV.parse' is spelled 'reveal(csv, ...)' in ritual"},
 		{`Safetensors.pack(1)`, "'Safetensors.pack' is spelled 'imprint(safetensors, ...)' in ritual"},
 		{`JSON.eat("")`, "JSON.eat is not supported; there are imprint(json, value) and reveal(json, text)"},
-		{`reveal immortal x = 1; @a reveal(json, "1")`, "only a ritual can be enchanted"},
+		{`reveal immortal x = 1; @a reveal(json, "1")`, "only a ritual or an archetype can be enchanted"},
 		{`immortal f = reveal`, "'reveal' is not allowed here"},
 		{`imprint(toml, [1])`, "TOML always holds an archetype, not number[]"},
 		{`immortal x: words = reveal(toml, "") salvage ""`, "TOML always holds an archetype, not words"},

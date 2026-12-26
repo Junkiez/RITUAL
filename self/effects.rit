@@ -2,7 +2,7 @@
 // compiler/effects.go.
 
 summon { Pos, Problem } from "./lexer.rit";
-summon { isArray, num } from "./types.rit";
+summon { isArray, isVec, mat4, num } from "./types.rit";
 summon { Bury, Func, Node } from "./tree.rit";
 summon { bad } from "./program.rit";
 summon { Checker, isNumbers } from "./scope.rit";
@@ -96,7 +96,7 @@ ritual follow(c: Checker, pos: Pos, f: Func, seen: tome<number, thuth>) falters 
   ask (f.falters !== "") falter cannot(pos, f, "it may falter");
   ask (f.params.length > maxNodes) falter cannot(pos, f, "it has too many parameters");
   ask (f.declared) {
-    ask (num(f.result) === "number" || isNumbers(f.result) || c.archetypes.has(f.result) || isArray(f.result)) falter cannot(pos, f, "it is not written in Ritual");
+    ask (num(f.result) === "number" || isVec(f.result) || f.result === mat4 || isNumbers(f.result) || c.archetypes.has(f.result) || isArray(f.result)) falter cannot(pos, f, "it is not written in Ritual");
     give;
   }
   chant (immortal n of nodesOf(f.body)) divine (n) {

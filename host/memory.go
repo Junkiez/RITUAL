@@ -21,7 +21,12 @@ type metadata struct {
 	Spirits    []string               `json:"spirits"`
 	Texts      []string               `json:"texts"`
 	Globals    []slot                 `json:"globals"`
-	Frames     map[int32]struct {
+	Cards      *struct {
+		At    uint32
+		Kinds []string
+	}
+	Chants []chantInfo
+	Frames map[int32]struct {
 		Vars            uint32
 		Refs            []slot
 		Result, Falters string
@@ -74,12 +79,19 @@ func (p *Program) read(addr uint32, t string) uint64 {
 		v, _ := p.mod.Memory().ReadUint64Le(addr)
 		return v
 	}
+	if isVec(t) {
+		return uint64(addr)
+	}
 	return uint64(p.u32(addr))
 }
 
 func (p *Program) write(addr uint32, bits uint64, t string) {
 	if isNumber(t) {
 		p.mod.Memory().WriteUint64Le(addr, bits)
+	} else if isVec(t) {
+		for i := uint32(0); i < sizeOf(t); i += 4 {
+			p.setU32(addr+i, p.u32(uint32(bits)+i))
+		}
 	} else if t != "void" {
 		p.setU32(addr, uint32(bits))
 	}
@@ -181,13 +193,18 @@ func (h *heap) layout(p *Program, t string) *layout {
 	var l *layout
 	fields, isArchetype := p.types.Archetypes[t]
 	switch {
+	case isVec(t): // not a pointer
 	case isArray(t):
 		l = &layout{kind: kindArray, size: 12, each: uint32(elemSize(t))}
 		if isGrid(t) {
 			l.size = uint32(12+4*rank(t)+7) &^ 7
 		}
 	case isArchetype:
-		l = &layout{kind: kindArchetype, size: uint32(max(len(fields), 1)) * 8}
+		l = &layout{kind: kindArchetype}
+		for _, f := range fields {
+			l.size += sizeOf(f[1])
+		}
+		l.size = max(l.size, 8)
 		if slices.Contains(p.types.Kinds, t) {
 			l.before = 8
 		}
@@ -195,13 +212,15 @@ func (h *heap) layout(p *Program, t string) *layout {
 		l = &layout{kind: kindString}
 	}
 	h.layouts[t] = l // before looking at the parts, which may refer to it
-	if isArray(t) && !isPacked(t) {
+	if isArray(t) && !isPacked(t) && !isVec(t) {
 		l.elem = h.layout(p, elem(t))
 	}
-	for i, f := range fields {
+	at := uint32(0)
+	for _, f := range fields {
 		if part := h.layout(p, f[1]); part != nil {
-			l.refs = append(l.refs, ref{uint32(i) * 8, part})
+			l.refs = append(l.refs, ref{at, part})
 		}
+		at += sizeOf(f[1])
 	}
 	return l
 }
@@ -221,6 +240,9 @@ func (p *Program) collect() {
 	}
 	top := uint32(h.top.Get())
 	if h.min > 0 && top < h.limit {
+		return
+	}
+	if p.fetch(0, everything) != nil { // lists are about to move
 		return
 	}
 	p.setU32(regionHead, 0) // no loop is running

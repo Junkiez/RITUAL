@@ -42,9 +42,14 @@ type checker struct {
 	matmul     bool            // whether matrices are multiplied
 	fields     map[Type][]Param
 	gradients  []gradientCall
+	gpu        []Stmt // chants with @gpu
+	shaded     bool   // whether one of them can go to the graphics card
+	scripts    []*script
+	beholds    bool // whether it shows pictures
 	fn         *Func
 	scope      *scope
 	loops      int
+	top        *scope // of the whole program
 	catch      *catch // the closest salvage around, in the same function
 	burying    bool   // inside "bury"
 	buries     []*Bury
@@ -62,22 +67,29 @@ func check(p *Program) *checker {
 	for _, r := range p.Runes {
 		c.runes[r.Name] = r
 	}
-	for _, r := range p.Archetypes {
+	if p.study != nil {
+		p.study.c = c
+	}
+	p.study.stage(declaring)
+	archetype := func(r *Archetype) {
 		if c.archetypes[r.Name] != nil {
 			fail(r.Pos, "archetype '%s' is already declared", r.Name)
 		}
 		c.notNamed(r.Name, r.Pos)
 		c.archetypes[r.Name] = r
 	}
-	c.declareSpirits()
-	c.uniteSummoned(p)
-	for _, f := range p.Funcs {
+	for _, r := range p.Archetypes {
+		p.try(func() { archetype(r) })
+	}
+	p.try(c.declareSpirits)
+	p.try(func() { c.uniteSummoned(p) })
+	ritual := func(f *Func) {
 		if f.hidden {
-			continue
+			return
 		}
 		if f.op != "" {
 			c.declareSigil(f)
-			continue
+			return
 		}
 		key := p.key(f.Name, f.Pos)
 		if c.funcs[key] != nil {
@@ -92,16 +104,23 @@ func check(p *Program) *checker {
 		}
 		c.funcs[key] = f
 	}
+	for _, f := range p.Funcs {
+		p.try(func() { ritual(f) })
+	}
+	p.study.stage(checking)
 	// Top-level code goes first, so that function bodies see every global.
 	c.fn, c.changes = p.Main, changed(p.Main.Body)
 	c.push()
+	c.top = c.scope
 	c.stmts(p.Main.Body)
 	for i := 0; i < len(p.Funcs); i++ { // rituals for any type come up on the way
 		if f := p.Funcs[i]; !f.Declared {
-			c.function(f)
+			c.tried(func() { c.function(f) })
 		}
 	}
-	for _, f := range p.Funcs {
+	p.study.inside(nil)
+	p.study.stage(alone)
+	outside := func(f *Func) {
 		if f.Exported || f.Declared {
 			for _, prm := range f.Params {
 				c.noTomes(prm.Type, prm.Pos, "go to JavaScript or come from there")
@@ -109,6 +128,16 @@ func check(p *Program) *checker {
 			c.noTomes(f.Result, f.Pos, "go to JavaScript or come from there")
 		}
 		c.noTomes(f.Falters, f.Pos, "be the reason of a falter")
+		if f.Falters.isVec() {
+			fail(f.Pos, "a %s cannot be the reason of a falter; put it in an archetype", f.Falters)
+		}
+	}
+	for _, f := range p.Funcs {
+		p.try(func() { outside(f) })
+	}
+	if p.study != nil && p.study.trouble > 0 {
+		c.checkGPU()
+		return c // the rest needs a whole program
 	}
 	c.findWaiting(p)
 	c.findStopping(p)
@@ -116,6 +145,7 @@ func check(p *Program) *checker {
 	for _, cu := range p.Curses {
 		cu.sources = c.sources(cu.Cond)
 	}
+	c.checkGPU()
 	return c
 }
 
@@ -124,28 +154,38 @@ func (c *checker) function(f *Func) {
 		defer func() { // the same body may be fine on another ritual, so say which one it is
 			if r := recover(); r != nil {
 				if e, ok := r.(*Error); ok {
-					e.Msg += " (" + f.charm + ")"
-					if f.charmPos != nil {
-						e.Pos = *f.charmPos
-					}
+					f.blame(e)
 				}
+				c.prog.study.inside(nil) // it is said now
 				panic(r)
 			}
 		}()
 	}
+	c.prog.study.inside(f)
 	c.fn, c.known, c.changes = f, nil, changed(f.Body)
 	c.push()
+	trouble := c.prog.study.count()
 	for _, prm := range f.Params {
 		name := prm.Name
 		if f.inner != nil {
 			name = "#" + name // an enchantment does not see the parameters of the ritual
 		}
-		f.vars = append(f.vars, c.declare(name, prm.Pos, prm.Type, false))
+		v := c.declare(name, prm.Pos, prm.Type, false)
+		v.param = true
+		f.vars = append(f.vars, v)
 	}
 	c.stmts(f.Body)
 	c.pop()
-	if f.Result != Void && !terminates(&Block{f.Body}) {
+	if f.Result != Void && trouble == c.prog.study.count() && !terminates(&Block{f.Body}) {
 		fail(f.Pos, "%s must give %s on every path", f.title(), f.Result)
+	}
+}
+
+// blame says in an error where the code comes from.
+func (f *Func) blame(e *Error) {
+	e.Msg += " (" + f.charm + ")"
+	if f.charmPos != nil {
+		e.Pos = *f.charmPos
 	}
 }
 
@@ -176,6 +216,9 @@ func (c *checker) push() { c.scope = &scope{map[string]*Var{}, c.scope} }
 func (c *checker) pop()  { c.scope = c.scope.parent }
 
 func (c *checker) lookup(name string, pos Pos) *Var {
+	if c.prog.study.here(name) {
+		c.prog.study.offerNames(c, pos)
+	}
 	for s := c.scope; s != nil; s = s.parent {
 		if s.parent == nil {
 			name = c.prog.key(name, pos)
@@ -195,7 +238,8 @@ func (c *checker) declare(name string, pos Pos, t Type, isConst bool) *Var {
 	if c.scope.vars[key] != nil {
 		fail(pos, "'%s' is already declared in this scope", name)
 	}
-	v := &Var{Name: name, Type: t, Const: isConst, fn: c.fn}
+	v := &Var{Name: name, Type: t, Const: isConst, fn: c.fn, pos: pos}
+	c.prog.study.variable(pos, v, "")
 	if c.scope.parent == nil {
 		if c.funcs[key] != nil || c.prog.templates[key] != nil {
 			fail(pos, "'%s' is already declared as a ritual", name)
@@ -220,13 +264,13 @@ func (c *checker) stmts(list []Stmt) {
 	for _, s := range list {
 		b, ok := s.(*Bury)
 		if !ok {
-			c.stmt(s)
+			c.checked(s)
 			continue
 		}
 		loops, caught, burying := c.loops, c.catch, c.burying
 		c.loops, c.catch, c.burying = 0, nil, true
 		c.push()
-		c.stmt(b.Body)
+		c.checked(b.Body)
 		c.pop()
 		c.loops, c.catch, c.burying = loops, caught, burying
 		c.buries = append(c.buries, b)
@@ -237,7 +281,7 @@ func (c *checker) loopBody(s Stmt) (outer int) {
 	outer = len(c.fn.locals)
 	c.loops++
 	c.push()
-	c.stmt(s)
+	c.checked(s)
 	c.pop()
 	c.loops--
 	return outer
@@ -253,6 +297,9 @@ func (c *checker) stmt(s Stmt) {
 				it := c.expr(d.Init, t)
 				if t == "" {
 					t = it
+					if from := d.Init.from(); s.Const && t == Number && (from == Int || from == Float) {
+						t = from
+					}
 				}
 				if t == nothing {
 					fail(d.Pos, "say what '%s' is if it is not void, like this: mortal %s: words? = void", d.Name, d.Name)
@@ -261,10 +308,18 @@ func (c *checker) stmt(s Stmt) {
 			case s.Const:
 				fail(d.Pos, "immortal '%s' needs a value", d.Name)
 			case t.isMaybe():
-			case t == "" || t.isArray() || t.isGrid() || t.isNamed():
+			case t == "" || t.isArray() || t.isGrid() || t.isFixed() || t.isNamed():
 				fail(d.Pos, "mortal '%s' needs a value (only number, thuth and words have a default)", d.Name)
 			}
 			d.Var = c.declare(d.Name, d.Pos, t, s.Const)
+			if s.Const {
+				d.Var.start = d.Init
+			}
+			if v, ok := 0.0, false; s.Const && d.Type == "" && t == Number {
+				if v, ok = constant(d.Init); ok {
+					d.Var.value = &v
+				}
+			}
 		}
 	case *ExprStmt:
 		c.any(s.X, "")
@@ -279,14 +334,14 @@ func (c *checker) stmt(s Stmt) {
 		c.pop()
 	case *If:
 		if s.Divine != nil {
-			c.divined(s.Divine)
+			c.tried(func() { c.divined(s.Divine) })
 		}
-		c.cond(s.Cond)
+		c.tried(func() { c.cond(s.Cond) })
 		yes, no := c.learn(s.Cond)
 		part := func(s Stmt) func() {
 			return func() {
 				c.push()
-				c.stmt(s)
+				c.checked(s)
 				c.pop()
 			}
 		}
@@ -301,30 +356,36 @@ func (c *checker) stmt(s Stmt) {
 			c.known = c.known.and(no)
 		}
 	case *While:
-		c.cond(s.Cond)
+		c.tried(func() { c.cond(s.Cond) })
 		yes, _ := c.learn(s.Cond)
 		c.knowing(yes, func() { s.outer = c.loopBody(s.Body) })
 	case *DoWhile:
 		s.outer = c.loopBody(s.Body)
 		c.cond(s.Cond)
 	case *For:
+		if s.gpu != nil {
+			c.gpu = append(c.gpu, s)
+		}
 		c.push()
 		if s.Init != nil {
-			c.stmt(s.Init)
+			c.checked(s.Init)
 		}
 		var yes facts
 		if s.Cond != nil {
-			c.cond(s.Cond)
+			c.tried(func() { c.cond(s.Cond) })
 			yes, _ = c.learn(s.Cond)
 		}
 		c.knowing(yes, func() {
 			if s.Post != nil {
-				c.any(s.Post, "")
+				c.tried(func() { c.any(s.Post, "") })
 			}
 			s.outer = c.loopBody(s.Body)
 		})
 		c.pop()
 	case *ForOf:
+		if s.gpu != nil {
+			c.gpu = append(c.gpu, s)
+		}
 		if c.isFlow(s.X) {
 			c.chantFlow(s)
 			return
@@ -346,13 +407,17 @@ func (c *checker) stmt(s Stmt) {
 		}
 		c.push()
 		if s.Index != nil {
-			if s.Index.Type != "" && s.Index.Type != Number {
-				fail(s.Index.Pos, "the index is a number, not %s", s.Index.Type)
+			of := s.Index.Type
+			if of != "" && of != Number && of != Int {
+				fail(s.Index.Pos, "the index is a number, not %s", of)
+			}
+			if of == "" {
+				of = Number
 			}
 			if s.Index.Name == "_" {
 				s.Index = nil
 			} else {
-				s.Index.Var = c.declare(s.Index.Name, s.Index.Pos, Number, s.Cons)
+				s.Index.Var = c.declare(s.Index.Name, s.Index.Pos, of, s.Cons)
 			}
 		}
 		s.Decl.Var = c.declare(s.Decl.Name, s.Decl.Pos, t.elem(), s.Cons)
@@ -481,7 +546,7 @@ func (c *checker) truthy(e Expr, t Type) {
 	if c.archetypes[string(t)] != nil {
 		fail(e.position(), "%s is neither yes nor no; ask about one of its fields", t)
 	}
-	if t.isNamed() {
+	if t.isNamed() || t.isFixed() {
 		fail(e.position(), "%s is neither yes nor no; compare it with ===", t)
 	}
 }
@@ -502,7 +567,7 @@ func (c *checker) any(e Expr, hint Type) Type {
 	}
 	t := c.infer(e, hint)
 	e.setType(t)
-	c.tensors = c.tensors || t.isTensor()
+	c.tensors = c.tensors || t.isTensor() || t == Mat4
 	if e.from() == Float {
 		c.formats["FLOAT"] = true
 	}
@@ -536,6 +601,15 @@ func (c *checker) infer(e Expr, hint Type) Type {
 		if hint.isGrid() {
 			return c.gridLit(e, hint)
 		}
+		if hint.isVec() {
+			return c.pack(e.Pos, hint, e.Elems, true)
+		}
+		if hint == Mat4 {
+			if c.gridLit(e, "float[,]"); e.Dims[0] != 4 || e.Dims[1] != 4 {
+				fail(e.Pos, "a float4x4 has 4 rows with 4 numbers each, not %d with %d", e.Dims[0], e.Dims[1])
+			}
+			return Mat4
+		}
 		var et Type
 		if hint.isArray() {
 			et = hint.elem()
@@ -554,6 +628,10 @@ func (c *checker) infer(e Expr, hint Type) Type {
 	case *Ident:
 		if e.Var = c.lookup(e.Name, e.Pos); e.Var != nil {
 			known := c.known[e.Var]
+			c.prog.study.variable(e.Pos, e.Var, known)
+			if e.Var.broken {
+				panic(quiet{})
+			}
 			e.Var = e.Var.in(c.fn)
 			if known != "" {
 				return known
@@ -606,10 +684,13 @@ func (c *checker) infer(e Expr, hint Type) Type {
 			return e.readFrom(e.Call.Fn.Result)
 		}
 
-		if e.Op == "-" && t.isFloats() {
+		if e.Op == "-" && (t.isFloats() || t.isFixed()) {
 			return t
 		}
 		c.want(e.X, Number)
+		if from := e.X.from(); from == Int || from == Float && e.Op != "~" {
+			e.From = from
+		}
 		return Number
 	case *Binary:
 		var l, r Type
@@ -627,7 +708,14 @@ func (c *checker) infer(e Expr, hint Type) Type {
 		if isGridOp(e.Op) && l != String && r != String {
 			l, r = c.widen(&e.L), c.widen(&e.R)
 		}
-		return c.binary(e.Op, l, r, e.Pos)
+		if e.Op == "@" && l.isVec() && l == r {
+			e.From = Float
+		}
+		t := c.binary(e.Op, l, r, e.Pos)
+		if of := result32(e.Op, e.L, e.R); t == Number && of != "" {
+			e.From = of
+		}
+		return t
 	case *Logical:
 		if e.Op == "??" {
 			l := c.expr(e.L, "")
@@ -667,6 +755,9 @@ func (c *checker) infer(e Expr, hint Type) Type {
 			}
 			fail(e.Pos, "both branches of '?:' must have the same type, got %s and %s", t, u)
 		}
+		if of := round32(e.Then, e.Else); of != "" {
+			e.From = of
+		}
 		return t
 	case *Assign:
 		if x := c.tomeTarget(e.Target); x != nil {
@@ -683,6 +774,12 @@ func (c *checker) infer(e Expr, hint Type) Type {
 			t := c.expr(inner, hint)
 			e.Swap, e.From = &Flow{before, inner}, inner.From
 			return t
+		}
+		if flow := c.guarded(e.Target, e.Pos, false, func(to Expr) Expr {
+			return &Assign{exprBase: exprBase{Pos: e.Pos}, Op: e.Op, Target: to, Value: e.Value}
+		}); flow != nil {
+			e.Swap, e.From = flow, flow.Out.from()
+			return flow.Out.typ()
 		}
 		known := false // whether the value was checked
 		if e.Op != "" {
@@ -713,6 +810,7 @@ func (c *checker) infer(e Expr, hint Type) Type {
 			v = e.Call.T
 		} else if e.Op != "" {
 			v = c.binary(e.Op, t, v, e.Pos)
+			result32(e.Op, e.Target, e.Value)
 		}
 		if v != t && (e.Op != "" || !c.becomes(v, t)) {
 			if v.isMaybe() && !t.isMaybe() {
@@ -733,7 +831,13 @@ func (c *checker) infer(e Expr, hint Type) Type {
 			e.Swap = &Flow{before, inner}
 			return Number
 		}
-		if t := c.target(e.Target); t != Number {
+		if flow := c.guarded(e.Target, e.Pos, !e.Prefix, func(to Expr) Expr {
+			return &Update{exprBase: exprBase{Pos: e.Pos}, Op: e.Op, Prefix: e.Prefix, Target: to}
+		}); flow != nil {
+			e.Swap, e.From = flow, flow.Out.from()
+			return Number
+		}
+		if t := c.target(e.Target); t != Number || e.Target.swap() != nil {
 			fail(e.Pos, "expected number, got %s", t)
 		}
 		e.Target.setAs(e.Target.from())
@@ -741,7 +845,11 @@ func (c *checker) infer(e Expr, hint Type) Type {
 	case *Index:
 		return c.gridIndex(e)
 	case *Member:
+		if c.prog.study.here(e.Name) {
+			c.prog.study.offerMembers(c, e.X)
+		}
 		if r := c.runesNamed(e.X); r != nil {
+			c.prog.study.rune(e, r)
 			if e.Rune = slices.Index(r.Names, e.Name); e.Rune < 0 {
 				fail(e.Pos, "'%s' has no rune named '%s'", r.Name, e.Name)
 			}
@@ -758,10 +866,13 @@ func (c *checker) infer(e Expr, hint Type) Type {
 		}
 		t := c.expr(e.X, "")
 		c.solid(e.Pos, t)
+		c.prog.study.methodOf(e, t)
 		if s := c.spirits[t]; s != nil {
-			return e.readFrom(c.shared(s, e).Type)
+			f := c.shared(s, e)
+			c.prog.study.field(e.At, f)
+			return e.readFrom(f.Type)
 		}
-		if t.isTome() && e.Pos.File != c.prog.ready {
+		if t.isTome() && (c.prog.ready == 0 || e.Pos.File != c.prog.ready) {
 			if e.Name != "length" {
 				fail(e.Pos, "a tome has no property '%s', only length; for an entry, write: tome[\"%s\"]", e.Name, e.Name)
 			}
@@ -773,7 +884,11 @@ func (c *checker) infer(e Expr, hint Type) Type {
 			if e.Field = r.field(e.Name); e.Field < 0 {
 				fail(e.Pos, "archetype '%s' has no field '%s'", t, e.Name)
 			}
+			c.prog.study.field(e.At, r.Fields[e.Field])
 			return e.readFrom(r.Fields[e.Field].Type)
+		}
+		if t.isVec() {
+			return c.lane(e, t)
 		}
 		if t.isGrid() {
 			switch {
@@ -827,11 +942,18 @@ func (c *checker) runesNamed(e Expr) *Runes {
 
 func (c *checker) archetypeLit(e *ArchetypeLit) Type {
 	r := c.archetypes[c.prog.typeName(e.Name, e.Pos)]
+	if e.Bare {
+		r = c.archetypes[e.Name]
+	}
 	if r == nil {
 		fail(e.Pos, "no archetype is named '%s'", e.Name)
 	}
+	c.prog.study.top(e.At, e.Name)
 	given := make([]bool, len(r.Fields))
 	for _, f := range e.Fields {
+		if c.prog.study.here(f.Name) {
+			c.prog.study.offerFields(r, e)
+		}
 		if f.Index = r.field(f.Name); f.Index < 0 {
 			fail(f.Pos, "archetype '%s' has no field '%s'", r.Name, f.Name)
 		}
@@ -840,6 +962,7 @@ func (c *checker) archetypeLit(e *ArchetypeLit) Type {
 		}
 		given[f.Index] = true
 		c.need(f.Value, r.Fields[f.Index].Type)
+		c.prog.study.field(f.Pos, r.Fields[f.Index])
 	}
 	if r.Name == artifact && !given[1] { // the type may be unknown
 		none := &StrLit{exprBase: exprBase{Pos: e.Pos, T: String}}
@@ -848,6 +971,9 @@ func (c *checker) archetypeLit(e *ArchetypeLit) Type {
 	}
 	if i := slices.Index(given, false); i >= 0 {
 		fail(e.Pos, "this %s is missing '%s'", r.Name, r.Fields[i].Name)
+	}
+	if r.maker != nil && !e.Bare {
+		c.make(e, r)
 	}
 	return Type(r.Name)
 }
@@ -869,7 +995,24 @@ func (c *checker) target(e Expr) Type {
 		if e.Make != "" {
 			fail(e.Pos, "this makes a new %s, so it cannot be changed", e.Make)
 		}
+		if e.X.typ() == Mat4 {
+			fail(e.Pos, "a float4x4 is a value, like a number, and cannot be changed in place; copy() makes a matrix that can")
+		}
 	case *Member:
+		if len(e.Lanes) > 1 {
+			fail(e.Pos, "'%s' cannot be changed, only one of them at a time", e.Name)
+		}
+		if e.Lanes != nil {
+			if e.X.swap() != nil {
+				fail(e.Pos, "this is a copy of what the tome has; take it out, change it and put it back")
+			}
+			switch e.X.(type) {
+			case *Ident, *Index, *Member:
+				c.target(e.X)
+				return t
+			}
+			fail(e.Pos, "this %s has no place where a change would stay; put it in a variable first", e.X.typ())
+		}
 		if e.Field < 0 {
 			fail(e.Pos, "'%s' cannot be changed", e.Name)
 		}
@@ -888,7 +1031,7 @@ func (c *checker) joined(t, u, hint Type) Type {
 		if t == nothing {
 			t = u
 		}
-		if t.num() == Number || t == Boolean || c.runes[string(t)] != nil {
+		if t.num() == Number || t == Boolean || t.isFixed() || c.runes[string(t)] != nil {
 			return ""
 		}
 		return t.base() + "?"
@@ -916,6 +1059,9 @@ func (c *checker) binary(op string, l, r Type, pos Pos) Type {
 			return String
 		}
 	case "===", "!==":
+		if l == Mat4 && r == Mat4 {
+			fail(pos, "cannot compare float4x4; compare its rows: a.row(0) === b.row(0)")
+		}
 		if l == r {
 			return Boolean
 		}
@@ -928,6 +1074,9 @@ func (c *checker) binary(op string, l, r Type, pos Pos) Type {
 			return Boolean
 		}
 		fail(pos, "cannot compare %s with %s", l, r)
+	}
+	if l.isFixed() || r.isFixed() {
+		return c.smallBinary(op, l, r, pos)
 	}
 	if op == "@" || l.isNumbers() || r.isNumbers() {
 		return c.gridBinary(op, l, r, pos)
@@ -954,13 +1103,7 @@ func (c *checker) warnRelic(f *Func, pos Pos) {
 	if *f.relic != "" {
 		text += ": " + *f.relic
 	}
-	w := &Error{Pos: pos, Msg: text}
-	if pos.File < len(c.prog.files) {
-		w.File = c.prog.files[pos.File].path
-	}
-	if !slices.Contains(c.prog.warnings, w.Error()) { // enchantments are checked for every use
-		c.prog.warnings = append(c.prog.warnings, w.Error())
-	}
+	c.prog.warn(pos, text).Relic = true
 }
 
 // isNamespace recognizes objects such as Math, JSON and console, unless shadowed.
@@ -1033,7 +1176,7 @@ func (c *checker) mirror(e *Call, hint Type) Type {
 	x := e.Args[0]
 	t := c.expr(x, hint)
 	switch {
-	case t.num() == Number || t == Boolean || t.base() == String || t == nothing || c.runes[string(t)] != nil:
+	case t.num() == Number || t == Boolean || t.isFixed() || t.base() == String || t == nothing || c.runes[string(t)] != nil:
 		e.Flow = &Flow{Out: x}
 		e.From = x.from()
 		return t
@@ -1093,6 +1236,7 @@ func (c *checker) formatType(pos Pos, format string, t Type) {
 		if inner := strings.TrimSuffix(string(t), "[]"); c.archetypes[inner] == nil {
 			fail(pos, "safetensors hold an archetype with names for the matrices, not %s", t)
 		}
+
 		c.tensors, c.formats["FLOAT"] = true, true // for byte[] and for numbers in general
 	case "TOML":
 		if c.archetypes[string(t)] == nil {
@@ -1129,10 +1273,12 @@ func (c *checker) call(e *Call, hint Type) Type {
 		return c.pipeInto(e, callee, hint)
 	case *Ident:
 		if v := c.lookup(callee.Name, callee.Pos); v != nil {
+			c.prog.study.variable(callee.Pos, v, "")
 			fail(e.Pos, "'%s' is not a ritual", callee.Name)
 		}
 		if f := c.funcs[c.prog.key(callee.Name, callee.Pos)]; f != nil {
 			e.Fn = f
+			c.prog.study.ritual(callee.Pos, callee.Name, f)
 			c.warnRelic(f, callee.Pos)
 			var types []Type
 			for _, p := range f.Params {
@@ -1145,8 +1291,10 @@ func (c *checker) call(e *Call, hint Type) Type {
 			return e.readFrom(f.Result)
 		}
 		if list := c.templates(callee.Name, callee.Pos); list != nil {
+			c.prog.study.generic(callee.Pos, callee.Name, list[0])
 			return c.templated(e, list, 0)
 		}
+		c.prog.study.builtin(callee.Pos, callee.Name, callee.Name)
 		if callee.Name == "imprint" || callee.Name == "reveal" {
 			return c.written(e, callee.Name, hint)
 		}
@@ -1163,6 +1311,16 @@ func (c *checker) call(e *Call, hint Type) Type {
 			switch callee.Name {
 			case "$flip", "$stack", "$like", "$keep":
 				return c.shaped(e, callee.Name)
+			case "$behold":
+				e.Builtin = "$behold"
+				c.args(e, "float4[]", Number)
+				c.beholds = true
+				for _, f := range c.prog.Funcs {
+					if f.Exported && f.Name == "showOn" {
+						fail(f.Pos, "a program with behold() gives JavaScript a showOn(canvas) already; this ritual needs another name")
+					}
+				}
+				return Void
 			}
 		}
 		if callee.Name == "slumber" {
@@ -1198,6 +1356,14 @@ func (c *checker) call(e *Call, hint Type) Type {
 			c.args(e, Number)
 			return Boolean
 		}
+		if t := Type(callee.Name); t.isVec() {
+			e.Builtin = "pack"
+			return c.pack(e.Pos, t, e.Args, false)
+		} else if t == Mat4 {
+			e.Builtin = "pack"
+			c.tensors = true
+			return c.packMatrix(e)
+		}
 		if t := c.learningCall(e, callee.Name); t != "" {
 			c.tensors = true // for memory in loops
 			return t
@@ -1206,11 +1372,19 @@ func (c *checker) call(e *Call, hint Type) Type {
 			return t
 		}
 		if list := c.readyMade(callee.Name); list != nil && (callee.Name[0] != '$' || callee.Pos.File == c.prog.ready) {
+			c.prog.study.generic(callee.Pos, callee.Name, list[0])
+			if callee.Name == vision {
+				c.prog.useVision()
+			}
 			return c.templated(e, list, 0)
 		}
 		fail(e.Pos, "no ritual is named '%s'", callee.Name)
 	case *Member:
 		name := callee.Name
+		if c.prog.study.here(name) {
+			c.prog.study.offerMembers(c, callee.X)
+		}
+		c.prog.study.method(callee) // for map and the like, which are gone after this
 		if c.isNamespace(callee.X, "console") {
 			if name != "log" {
 				fail(e.Pos, "console.%s is not supported", name)
@@ -1249,6 +1423,7 @@ func (c *checker) call(e *Call, hint Type) Type {
 				for _, a := range e.Args {
 					c.need(a, Number)
 				}
+				e.From = round32(e.Args...)
 				return Number
 			}
 			arity, host := mathHost[name]
@@ -1265,6 +1440,9 @@ func (c *checker) call(e *Call, hint Type) Type {
 				types[i] = Number
 			}
 			c.args(e, types...)
+			if t := round32(e.Args...); !host && (t == Float || name == "abs") {
+				e.From = t
+			}
 			return Number
 		}
 		if t, ok := c.flow(e, hint); ok {
@@ -1272,9 +1450,16 @@ func (c *checker) call(e *Call, hint Type) Type {
 		}
 		t := c.expr(callee.X, "")
 		c.solid(e.Pos, t)
+		c.prog.study.methodOf(callee, t)
 		switch {
 		case t.isTome():
 			return c.tomeCall(e, callee)
+		case t == vision && name == "clear":
+			c.args(e, "float4")
+			return c.onVision(e, callee, "$clear")
+		case t == vision && name == "dot":
+			c.args(e, "float2", Number, "float4")
+			return c.onVision(e, callee, "$dot")
 		case t.isArray() && name == "slice" && !t.isNumbers():
 			if len(e.Args) != 2 {
 				fail(e.Pos, "slice() is used like this: list.slice(from, to)")
@@ -1321,8 +1506,16 @@ func (c *checker) call(e *Call, hint Type) Type {
 			e.Builtin = "array.pop"
 			c.args(e)
 			return t.elem().num()
-		case t.isNumbers():
+		case t.isNumbers() || t.isArray() && t.elem().isVec() && name == "fill":
 			return c.gridMethod(e, t, name)
+		case t == Mat4 && name == "copy":
+			e.Builtin = "grid.copy"
+			c.args(e)
+			return "float[,]"
+		case t == Mat4 && name == "row":
+			e.Builtin = "grid.row"
+			c.args(e, Number)
+			return "float4"
 		}
 		fail(e.Pos, "%s has no method '%s'", t, name)
 	}

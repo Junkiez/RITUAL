@@ -122,6 +122,7 @@ reveal ritual ruleOf(name: words): Rule? {
     "dot" => give ofNumber(both, gives("a", 1, 1, "b g #0 $bin:mul:1:0", yes) + gives("b", 1, 1, "a g #0 $bin:mul:1:0", yes));
     "matvec" => give rule(both, gives("a", 2, 2, "g b $outer", yes) + gives("b", 1, 1, "g a $vecmat", yes));
     "vecmat" => give rule(both, gives("a", 1, 1, "b g $matvec", yes) + gives("b", 2, 2, "a g $outer", yes));
+    "mul4" => give rule(both, gives("a", 2, 2, "g b $transpose:2 $mul4", yes) + gives("b", 2, 2, "a $transpose:2 g $mul4", yes));
     "matmul" => {
       immortal a = whole(second);
       immortal first = gives("a", a, a, `g b $transpose:${r} $matmul:${a}:${r}`, yes);
@@ -131,6 +132,8 @@ reveal ritual ruleOf(name: words): Rule? {
     "cross_entropy" => give ofNumber(both, gives("a", 2, 2, "g a b $back_entropy", yes));
     else => { }
   }
+  ask (kind === "pile") give prepared("a $ad_val if $ad_lost end", "", ""); // the table has it if it came with the first argument
+  ask (second.startsWith("v") && ["fill", "slot", "pop", "elem_w", "at_w"].includes(kind)) give prepared(touch, "", "");
   ask (second !== "2") give void; // the rest is about floats
   divine (kind) {
     "row" => give rule(withX, ` a $ad_on if a $ad_into:${r} .data x i32.trunc_sat_f64_u g .len * #2 << + g .data g .len $add_to end`);

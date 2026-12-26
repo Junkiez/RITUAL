@@ -1,0 +1,28 @@
+// Fireflies that dance around a point. A vision is a picture, and behold() shows it.
+immortal count: int = 400;
+immortal sky = vision(480, 300);
+immortal place = range(count).map(_ => float2(Math.random() * 480, Math.random() * 300));
+immortal speed = range(count).map(_ => float2(Math.random() * 4 - 2, Math.random() * 4 - 2));
+
+ritual dance(time) {
+  immortal middle = float2(240 + Math.cos(time) * 120, 150 + Math.sin(time * 1.7) * 70);
+  @gpu chant (immortal i := range(count)) {
+    speed[i] += (middle - place[i]) * (0.002 + i % 9 * 0.0005);
+    place[i] += speed[i];
+  }
+}
+
+ritual draw() {
+  sky.clear(float4(0.03, 0.02, 0.06, 1));
+  @gpu chant (immortal i, p of place) {
+    immortal warm = i % 5 / 4;
+    sky.dot(p, 14, float4(1, 0.35 + warm * 0.4, 0.2, 0.5)); // where, how wide, color
+  }
+  behold(sky);
+}
+
+chant (immortal i := range(600)) {
+  dance(i / 60);
+  draw();
+  slumber(16);
+}

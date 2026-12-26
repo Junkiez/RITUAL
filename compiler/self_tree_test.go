@@ -11,7 +11,6 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -322,15 +321,6 @@ func (o *shower) ritual(f *Func) {
 	}
 	o.stmts(f.Body)
 	o.close()
-}
-
-func sortedKeys[K ~string, V any](m map[K]V) []string {
-	var out []string
-	for k := range m {
-		out = append(out, string(k))
-	}
-	slices.Sort(out)
-	return out
 }
 
 func (o *shower) program(p *Program) {

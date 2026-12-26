@@ -151,6 +151,9 @@ func (p *Program) fromJSON(v any, t, path string, depth int) (any, error) {
 				}
 				return g, nil
 			}
+			if err := checkSize(len(v), t); err != nil {
+				return nil, fmt.Errorf("%s%w", where, err)
+			}
 			return v, nil
 		}
 	case map[string]any:

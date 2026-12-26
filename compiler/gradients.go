@@ -50,7 +50,7 @@ func learns(t Type, fields map[Type][]Param) bool {
 	var visit func(t Type) bool
 	visit = func(t Type) bool {
 		switch {
-		case t == Float || t.isFloats():
+		case t == Float || t.isFloats() || t.isFixed():
 			return true
 		case t.isNumbers():
 			return false
@@ -82,6 +82,9 @@ func fieldsOf(p *Program) map[Type][]Param {
 }
 
 func (c *checker) learning(e *Call, t Type) {
+	if t.isFixed() {
+		fail(e.Args[0].position(), "a %s is a value, like a number: write v = v - g * rate; this is for archetypes and arrays that have some", t)
+	}
 	if !learns(t, c.fields) {
 		fail(e.Args[0].position(), "there is nothing to learn in %s: only floats, vectors and matrices of them change", t)
 	}
@@ -121,6 +124,9 @@ func (c *checker) learningCall(e *Call, name string) Type {
 		t := call.Fn.Params[0].Type
 		if t.num() == Number && (t == Number || t == Float) {
 			return Number
+		}
+		if t.isFixed() {
+			return t
 		}
 		c.learning(call, t)
 		return t
@@ -181,7 +187,7 @@ func (c *checker) checkGradients() {
 				reject("it has too many parameters")
 			}
 			if f.Declared {
-				if f.Result.num() == Number || f.Result.isNumbers() || c.archetypes[string(f.Result)] != nil || f.Result.isArray() {
+				if f.Result.celled() || f.Result == Mat4 || f.Result.isNumbers() || c.archetypes[string(f.Result)] != nil || f.Result.isArray() {
 					reject("it is not written in Ritual")
 				}
 				return
@@ -320,7 +326,7 @@ func (g *generator) noCell() {
 
 // keepCell is for a number that was just computed for v.
 func (g *generator) keepCell(v *Var) {
-	if g.taping && v.Type.num() == Number {
+	if g.taping && v.Type.celled() {
 		if v.Global {
 			g.callKernel("ad_still")
 		} else {
@@ -379,7 +385,7 @@ func (g *generator) number(e Expr) {
 			return
 		}
 	case *Unary:
-		if e.Op == "-" {
+		if e.Op == "-" && e.From != Int {
 			g.arith("neg", func() { g.expr(e.X) }, nil, func() { g.op("f64.neg") })
 			return
 		}
@@ -388,6 +394,10 @@ func (g *generator) number(e Expr) {
 			return
 		}
 	case *Binary:
+		if e.From == Int {
+			g.plain(e)
+			break
+		}
 		if e.L.typ() != Number || e.R.typ() != Number { // vector @ vector
 			g.plain(e)
 			return
@@ -445,10 +455,16 @@ func (g *generator) number(e Expr) {
 			g.plain(e)
 			return
 		}
+		if e.Lanes != nil {
+			g.plain(e)
+			g.cell()
+			g.callKernel("ad_lane:%d", e.Lanes[0])
+			return
+		}
 		if e.Field >= 0 {
 			addr := g.temp(Boolean)
 			g.expr(e.X)
-			g.op("i32.const", e.Field*8)
+			g.op("i32.const", g.placeOf(e))
 			g.op("i32.add")
 			g.op("local.tee", addr)
 			g.op("f64.load")
@@ -463,7 +479,7 @@ func (g *generator) number(e Expr) {
 			g.plain(e)
 			return
 		}
-		if name, ok := strings.CutPrefix(e.Builtin, "Math."); ok && !flatMath[name] {
+		if name, ok := strings.CutPrefix(e.Builtin, "Math."); ok && !flatMath[name] && e.From != Int {
 			if name == "min" || name == "max" {
 				g.extreme(e, name)
 				return
@@ -484,7 +500,7 @@ func (g *generator) number(e Expr) {
 		}
 		g.plain(e)
 		switch e.Builtin {
-		case "grid.sum", "grid.mean", "grid.max", "grid.min", "grid.crossEntropy":
+		case "grid.sum", "grid.mean", "grid.max", "grid.min", "grid.crossEntropy", "lane.min", "lane.max":
 			return
 		}
 	default:
@@ -538,7 +554,7 @@ func (g *generator) extreme(e *Call, name string) {
 		g.op("local.get", cx)
 		g.op("local.get", best)
 		g.op("local.get", x)
-		g.op(map[string]string{"min": "f64.le", "max": "f64.ge"}[name])
+		g.op(winner[name])
 		g.op("select")
 		g.op("local.set", cell)
 		g.op("local.get", best)
@@ -559,7 +575,10 @@ func (g *generator) tapeCall(f *Func, count int, arg func(i int)) {
 	cells := make([]int, count)
 	for i := range count {
 		arg(i)
-		if f.Params[i].Type.num() != Number {
+		if f.Declared {
+			g.boxed(f.Params[i].Type)
+		}
+		if !f.Params[i].Type.celled() {
 			continue
 		}
 		if f.Declared {
@@ -570,11 +589,11 @@ func (g *generator) tapeCall(f *Func, count int, arg func(i int)) {
 		}
 	}
 	if f.Declared {
-		g.op("call", g.user[f])
+		g.callUser(f)
 		return
 	}
 	for i, cell := range cells {
-		if f.Params[i].Type.num() == Number {
+		if f.Params[i].Type.celled() {
 			g.op("i32.const", g.nodes(i))
 			g.op("local.get", cell)
 			g.op("i32.store")
@@ -582,6 +601,7 @@ func (g *generator) tapeCall(f *Func, count int, arg func(i int)) {
 		}
 	}
 	g.callKernel("%s", g.tape(f))
+	g.ranFn(f)
 	g.checkFault(f)
 }
 
@@ -595,7 +615,7 @@ func (g *generator) nodes(i int) int {
 
 func (g *generator) tapeStart() {
 	for i, p := range g.fn.Params {
-		if p.Type.num() == Number {
+		if p.Type.celled() {
 			g.op("i32.const", g.nodes(i))
 			g.op("i32.load")
 			g.op("local.set", g.cellOf(&Var{Index: i}))
@@ -622,19 +642,28 @@ func (g *generator) gradient(e *Call) {
 	}
 	g.callKernel("ad_open")
 	g.op("local.set", state)
-	scalar := f.Params[0].Type.num() == Number
-	if scalar {
-		g.op("i32.const", 8)
+	first := f.Params[0].Type
+	if first.celled() {
+		g.op("i32.const", 8*first.slots())
 		g.call("alloc")
 	} else {
 		g.op("local.get", args[0])
-		g.callKernel("watch:%s", f.Params[0].Type)
+		if first == Mat4 { // others may share it, and they are not the first argument
+			g.callKernel("copy:2:2")
+			g.op("local.tee", args[0])
+			first = "float[,]"
+		}
+		g.callKernel("watch:%s", first)
 	}
 	g.op("local.set", result)
 	for i, p := range f.Params {
-		if p.Type.num() == Number {
+		if p.Type.celled() {
 			g.op("i32.const", g.nodes(i))
-			if i == 0 {
+			if i == 0 && first.isVec() {
+				g.op("i32.const", 0)
+				g.op("local.get", result)
+				g.callKernel("ad_begin:%d", first.lanes())
+			} else if i == 0 {
 				g.op("local.get", result)
 			} else {
 				g.op("i32.const", 0)
@@ -646,6 +675,7 @@ func (g *generator) gradient(e *Call) {
 		g.op("local.get", i)
 	}
 	g.callKernel("%s", g.tape(f))
+	g.ranFn(f)
 	g.op("local.set", val)
 	if f.stops { // the records are of no use then
 		g.op("i32.const", 0)
@@ -667,8 +697,8 @@ func (g *generator) gradient(e *Call) {
 		g.notifyVar(v)
 	}
 	g.op("local.get", result)
-	if scalar {
-		g.op("f64.load")
+	if first.celled() {
+		g.load(first, 0)
 	}
 	for i, a := range call.Args {
 		g.release(a.typ(), args[i])
@@ -701,7 +731,7 @@ func (g *generator) learningCall(e *Call) {
 	var visit func(t Type)
 	visit = func(t Type) {
 		switch {
-		case t.isFloats():
+		case t.isFloats() || t.isArray() && t.elem().isFixed():
 			seen[arraySource(t)] = true
 		case t.isArray():
 			visit(t.elem())
@@ -895,6 +925,8 @@ func ruleOf(name string) (rule, bool) {
 		return rule{record: both, back: give("a", 2, 2, "g b $outer", true) + give("b", 1, 1, "g a $vecmat", true)}, true
 	case "vecmat":
 		return rule{record: both, back: give("a", 1, 1, "b g $matvec", true) + give("b", 2, 2, "a g $outer", true)}, true
+	case "mul4":
+		return rule{record: both, back: give("a", 2, 2, "g b $transpose:2 $mul4", true) + give("b", 2, 2, "a $transpose:2 g $mul4", true)}, true
 	case "matmul":
 		ra, rb := n(1), n(2)
 		back := give("a", ra, ra, fmt.Sprintf("g b $transpose:%d $matmul:%d:%d", rb, ra, rb), true)
@@ -906,17 +938,19 @@ func ruleOf(name string) (rule, bool) {
 		return rule{record: both, back: back}, true
 	case "cross_entropy":
 		return rule{number: true, record: both, back: give("a", 2, 2, "g a b $back_entropy", true)}, true
-	case "convert", "gather":
-		if part[1] != "2" {
+	case "convert", "gather", "pile":
+		if part[1] != "2" && part[0] != "pile" {
 			return rule{}, false
 		}
 		check := "a $ad_on"
 		if part[0] == "gather" {
 			check = "a $ad_any"
+		} else if part[0] == "pile" { // the table has it if it came with the first argument
+			check = "a $ad_val"
 		}
 		return rule{before: check + " if $ad_lost end"}, true
 	case "fill", "slot", "pop", "elem_w", "at_w":
-		if part[1] != "2" {
+		if part[1] != "2" && part[1][0] != 'v' {
 			return rule{}, false
 		}
 		return rule{before: touch}, true
@@ -954,6 +988,9 @@ func (g *generator) gradientKernels(part []string, rank int) (kernel, bool) {
 		return "#" + strconv.Itoa(g.tapeAt+4*i)
 	}
 	node := "#" + strconv.Itoa(adCell)
+	if k, ok := g.laneGradients(part); ok {
+		return k, true
+	}
 	switch part[0] {
 	case "t": // the kernel after it, and a record
 		return g.recording(strings.Join(part[1:], ":")), true
@@ -1126,7 +1163,7 @@ func (g *generator) recording(name string) kernel {
 		}
 	}
 	if part[0] == "fill" || part[0] == "slot" || part[0] == "pop" || part[0] == "elem_w" || part[0] == "at_w" || rl.record == "" {
-		if part[0] != "convert" && part[0] != "gather" {
+		if part[0] != "convert" && part[0] != "gather" && part[0] != "pile" {
 			first, _, _ := strings.Cut(k.params, ":")
 			if part[0] == "pop" { // there is no number
 				first = "#56 #0 i32.store " + first
@@ -1164,6 +1201,10 @@ func (g *generator) adKind(back string) string {
 //	zeros (net) -> the same without telling the table
 //	descend (net, gradient, rate)
 //	adam (net, gradient, first, second, settings)
+//
+// For a small vector, they get its address, and watch also where the gradient goes. For a
+// float4x4, they get the address of the pointer: it is a value, so what changes is a new
+// one for this place, and others that shared the old one keep it.
 func (g *generator) learningKernel(name string, t Type) kernel {
 	makes := name == "watch" || name == "zeros"
 	objects, params, rest := []string{"w"}, "w:i", ""
@@ -1184,7 +1225,42 @@ func (g *generator) learningKernel(name string, t Type) kernel {
 	for _, o := range objects[1:] {
 		same += fmt.Sprintf(" w .len %s .len != if w %s $misfit:compare:%d:%d unreachable end", o, o, t.rank(), t.rank())
 	}
+	// step changes a number of the net, and its first and second.
+	step := func(at int, load, store string) string {
+		text := " w w LOAD g LOAD rate f64.mul f64.sub STORE"
+		if name == "adam" {
+			text = ` m m LOAD s f64.load 8 f64.mul g LOAD f64.const 1 s f64.load 8 f64.sub f64.mul f64.add STORE
+				v v LOAD s f64.load 16 f64.mul g LOAD g LOAD f64.mul f64.const 1 s f64.load 16 f64.sub f64.mul f64.add STORE
+				w w LOAD w LOAD s f64.load 32 f64.mul m LOAD s f64.load 40 f64.div v LOAD s f64.load 48 f64.div f64.sqrt s f64.load 24 f64.add f64.div f64.add
+				s f64.load f64.mul f64.sub STORE`
+		}
+		return strings.ReplaceAll(strings.ReplaceAll(text, "LOAD", fmt.Sprintf(load, at)), "STORE", fmt.Sprintf(store, at))
+	}
 	switch {
+	case t.isVec():
+		if name == "watch" {
+			n := strconv.Itoa(t.lanes())
+			return kernel{"w:i c:i", "", "", "w $ad_seen:" + n + " ! if w c $ad_begin:" + n + " drop end"}
+		}
+		body := ""
+		for i := range t.lanes() {
+			body += step(4*i, "f32.load %d f64.promote_f32", "f32.demote_f64 f32.store %d")
+		}
+		return kernel{params, "", "", body}
+	case t == Mat4:
+		switch name {
+		case "watch":
+			return kernel{params, "i", "", "w $own4 w i32.load $watch:float[,]"}
+		case "zeros":
+			return kernel{params, "i", "", "w i32.load $like:2:2"}
+		}
+		body := ""
+		for _, o := range objects {
+			if o != "g" {
+				body += o + " $own4 "
+			}
+		}
+		return kernel{params, "", "", body + inner("float[,]", func(o string) string { return o + " i32.load" })}
 	case t.isFloats():
 		like := "w $like:2:" + strconv.Itoa(t.rank())
 		switch name {
@@ -1209,29 +1285,49 @@ func (g *generator) learningKernel(name string, t Type) kernel {
 				return "q " + load + " =G a " + load + " b1 f* G c1 f* f+ =M a M " + store + " b " + load + " b2 f* G G f* c2 f* f+ =V b V " + store +
 					" p " + load + " p " + load + " decay f* M f1 f/ V f2 f/ f32x4.sqrt eps f+ f/ f+ rate f* f-"
 			})}
+	case t.isArray() && t.elem().isVec():
+		shift := strconv.Itoa(t.elem().shift())
+		elem := func(o string) string { return o + " .data i #" + shift + " << +" }
+		switch name {
+		case "watch": // its elements have to stay where they are
+			return kernel{params, "i", "c:i i:i", "w .len $new_array:" + shift + " =c w #2 $ad_put" + count("i", "w .len", elem("w")+" "+elem("c")+" $watch:"+string(t.elem())) + "c"}
+		case "zeros":
+			return kernel{params, "i", "", "w .len $new_array:" + shift}
+		}
+		return kernel{params, "", "i:i", same + count("i", "w .len", inner(t.elem(), elem))}
 	case t.isArray():
 		elem := func(o string) string { return o + " .data i #3 << + i32.load" }
+		if t.elem() == Mat4 {
+			elem = func(o string) string { return o + " .data i #3 << +" }
+		}
 		if makes {
 			return kernel{params, "i", "c:i i:i", "w .len $new_array =c" + count("i", "w .len", "c .data i #3 << +"+inner(t.elem(), elem)+" i32.store") + "c"}
 		}
 		return kernel{params, "", "i:i", same + count("i", "w .len", inner(t.elem(), elem))}
 	}
 	body := ""
-	for i, f := range g.fields[t] {
-		at := strconv.Itoa(8 * i)
+	size := 0
+	for _, f := range g.fields[t] {
+		at := strconv.Itoa(size)
+		size += 8 * f.Type.slots()
 		switch {
+		case f.Type.isVec() && name == "watch":
+			body += " w #" + at + " + c #" + at + " + $watch:" + string(f.Type)
+		case f.Type.isVec() && name == "zeros":
+		case f.Type.isVec():
+			body += inner(f.Type, func(o string) string { return o + " #" + at + " +" })
 		case f.Type == Float && name == "watch":
 			body += " w #" + at + " + $ad_val ! if w #" + at + " + c #" + at + " + $ad_put end"
 		case f.Type == Float && name == "zeros":
-		case f.Type == Float && name == "descend":
-			body += " w w f64.load " + at + " g f64.load " + at + " rate f64.mul f64.sub f32.demote_f64 f64.promote_f32 f64.store " + at
 		case f.Type == Float:
-			body += fmt.Sprintf(` m m f64.load %s s f64.load 8 f64.mul g f64.load %s f64.const 1 s f64.load 8 f64.sub f64.mul f64.add f32.demote_f64 f64.promote_f32 f64.store %s
-				v v f64.load %s s f64.load 16 f64.mul g f64.load %s g f64.load %s f64.mul f64.const 1 s f64.load 16 f64.sub f64.mul f64.add f32.demote_f64 f64.promote_f32 f64.store %s
-				w w f64.load %s w f64.load %s s f64.load 32 f64.mul m f64.load %s s f64.load 40 f64.div v f64.load %s s f64.load 48 f64.div f64.sqrt s f64.load 24 f64.add f64.div f64.add
-				s f64.load f64.mul f64.sub f32.demote_f64 f64.promote_f32 f64.store %s`, at, at, at, at, at, at, at, at, at, at, at, at)
+			body += step(size-8, "f64.load %d", "f32.demote_f64 f64.promote_f32 f64.store %d")
 		case learns(f.Type, g.fields):
-			part := inner(f.Type, func(o string) string { return o + " i32.load " + at })
+			part := inner(f.Type, func(o string) string {
+				if f.Type == Mat4 {
+					return o + " #" + at + " +"
+				}
+				return o + " i32.load " + at
+			})
 			if makes {
 				body += " c" + part + " i32.store " + at
 			} else {
@@ -1242,9 +1338,9 @@ func (g *generator) learningKernel(name string, t Type) kernel {
 		}
 	}
 	if makes {
-		made := "#" + strconv.Itoa(8*len(g.fields[t])) + " $alloc =c"
+		made := "#" + strconv.Itoa(size) + " $alloc =c"
 		if tag := g.tags[t]; tag != 0 { // see spirits.go
-			made = "#" + strconv.Itoa(8*len(g.fields[t])+8) + " $alloc =c c #" + strconv.Itoa(tag) + " i32.store c #8 + =c"
+			made = "#" + strconv.Itoa(size+8) + " $alloc =c c #" + strconv.Itoa(tag) + " i32.store c #8 + =c"
 		}
 		return kernel{params, "i", "c:i", made + body + " c"}
 	}

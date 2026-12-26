@@ -117,6 +117,13 @@ The syntax is a subset of JavaScript, plus TypeScript-style annotations, with so
 Everything is statically typed:
 
 - **Types:** `number` (f64), `thuth` (`yes` or `no`), `words` (UTF-16 text), and arrays such as `number[]` or `words[][]`.
+- **Whole numbers:** `int` has 32 bits, from -2147483648 to 2147483647, and starts over at the end. It is quicker than a `number` for
+  counting and for places in arrays that you calculate: `chant (mortal i: int = 0; i < n; i++)`, `list[y * across + x]`.
+  - `+ - * % & | ^ << >>` of two ints give an int, and so do `Math.min`, `max` and `abs`. `/` gives a `number`, because 5 / 2 is 2.5;
+    storing it in an `int` cuts the fraction off. `x % 0` is 0.
+  - The same goes for `float`: two of them calculate with 32 bits, also for `/` and `Math.sqrt`. With a `number`, the result is a `number`.
+  - Numbers that you write adapt: `i + 1` is an int and `x * 0.5` a float. So does an `immortal` that only stands for one, and a `length` next to an int.
+  - An `immortal` without a type is an int or float if its value is. A `mortal` without a type is a `number`, so write `mortal i: int = 0`.
 - **Inference:** variables take the type of their initializer. Parameters default to `number`. So does the
   result of a function that returns a value; annotate anything else: `ritual isOdd(n): thuth`.
 - **Statements:** `mortal`, `immortal`, `ask`/`else`, `chant`, `do`/`chant`,
@@ -147,7 +154,7 @@ Everything is statically typed:
     also with a `chant` over it, or if you only ask for its `length`.
   - Each element goes all the way before the next one starts, and `some`, `every` and `findIndex` stop as soon as they know.
     This only matters for functions that change or print something.
-  - `map` on a `float[]` or `half[]` gives the same type. `byte[]` and `tiny[]` give `number[]`, unless another type is wanted.
+  - `map` on a `float[]` or `half[]` gives the same type, and so does an `int[]` if the function gives an int. `byte[]` and `tiny[]` give `number[]`, unless another type is wanted.
   - Matrices only have `map`, whose function also gets every index.
   - The functions are not values: a variable or a ritual of yours cannot take one.
 - **Pipelines:** `|>` gives a value to a ritual as its first argument, so that steps read in the order they happen:
@@ -360,6 +367,38 @@ Everything is statically typed:
     that gives nothing, `give unleash()` is fine but `immortal result = unleash()` is not. Its values must be
     fixed ones: a number, words, `yes`, `no`, a rune or an `immortal`.
   - A ward sees the parameters of the ritual that have the same names as its own, and the types must match.
+- **On archetypes,** both run once for every `evoke`, and a ward also whenever a field gets another value:
+
+  ```ts
+  mortal born = 0;
+
+  enchantment numbered {
+    immortal it = unleash(); // the new one, with the values of the evoke
+    it.id = ++born;
+    give it;
+  }
+
+  ward alive(hp, max) {
+    ask (hp < 0 || hp > max) doom `${hp} is not between 0 and ${max}`;
+  }
+
+  @numbered
+  @alive
+  archetype Hero { id, hp, max, name: words }
+
+  immortal ada = evoke Hero { id: 0, hp: 5, max: 10, name: "Ada" };
+  ada.hp -= 9; // Doom: -4 is not between 0 and 10
+  ```
+
+  - The names of a ward say which fields it is for: `alive` runs for `hp` and `max`, but not for `name`. It sees the new value before that
+    is stored, and the other fields as they are. A ward without names runs for every field.
+  - `=`, `+=`, `++` and a change of one part, as in `hero.at.x = 1`, all count, also through a spirit. A change
+    inside of a list, such as `hero.items.push(x)`, does not. `hero.weights *= 2` changes a vector in place, so there the ward comes after it.
+  - `mirror`, `reveal(json, …)` and JavaScript make archetypes without `evoke`, so neither runs.
+  - On `evoke`, a ward runs once and sees the values that were given, before there is a new one.
+  - If a ward falters, so do the assignment and the `evoke`. All wards of an archetype have to falter with the same type.
+    An enchantment can only falter if a ward does, and otherwise use `doom`.
+  - It is all worked out when compiling: archetypes without any of this, and changes of fields that no ward names, are as fast as before.
 - **`@relic`** marks a ritual that should not be used anymore: `@relic("use greetAll()") ritual greet() { }`, or just `@relic`. It still
   works, but the compiler warns wherever it is used, except in other relics. In the typings it is `@deprecated`.
 - **Ready-made enchantments,** which a program can replace with its own:
@@ -406,11 +445,11 @@ Everything is statically typed:
   tell(w.rows, w.columns, hidden.row(0), sum(hidden));
   ```
 
-  - Smaller numbers take less memory in an array: `float` 4 bytes, `half` 2 (about 3 digits, up to 65504), `byte` 1 (0 to 255)
-    and `tiny` 1 (-128 to 127), instead of 8. You calculate with them as with every `number`, and what you store in one is
-    rounded; a `byte` or `tiny` starts over at the end.
+  - Smaller numbers take less memory in an array: `int` and `float` 4 bytes, `half` 2 (about 3 digits, up to 65504), `byte` 1 (0 to 255)
+    and `tiny` 1 (-128 to 127), instead of 8. What you store in one is
+    rounded; an `int`, `byte` or `tiny` starts over at the end.
   - `float[]` is a vector, `float[,]` a matrix and `float[,,]` a cube. The words `vector`, `matrix` and `cube` mean the
-    same. Up to 8 directions work, such as `float[,,,]`, and `half`, `byte` and `tiny` as well. A matrix is one block of memory, so all rows are equally long and cannot grow;
+    same. Up to 8 directions work, such as `float[,,,]`, and `half`, `int`, `byte` and `tiny` as well. A matrix is one block of memory, so all rows are equally long and cannot grow;
     `float[][]` is an array of separate rows, and `matrix(rows)` makes one block of it.
   - `@` multiplies matrices and vectors; for two vectors it gives a number. It has to be on the same line as its left side.
     With more than two directions, it multiplies the matrices in the last two.
@@ -427,11 +466,40 @@ Everything is statically typed:
     seed on every computer.
   - Moving: `transpose(m)`, `permute(c, 2, 0, 1)`, `join(a, b, direction)`, `take(m, [3, 0])` for some rows, `m.row(i)`,
     `slice(from, to)`, `reshape(…)`, `copy()`, `fill(x)`, `shape`, `rows`, `columns`, `length`.
-  - `floats(a)`, `halves(a)`, `bytes(a)`, `tinies(a)` and `numbers(a)` convert. Operators turn small numbers into floats by
+  - `floats(a)`, `halves(a)`, `ints(a)`, `bytes(a)`, `tinies(a)` and `numbers(a)` convert. Operators turn small numbers into floats by
     themselves, but not a `number[]`.
   - Hex is a way to write numbers: `0xFF`. `toHex(bytes)` makes words of a `byte[]`, and `fromHex(words)` falters if it cannot.
   - These run on vector instructions, 4 floats at a time, and give the same bits in every browser and in Go. Big multiplications can use several
     cores: see "JavaScript module" and "Realm". Nothing in the source changes for that.
+- **Small vectors**, for graphics and simulations:
+
+  ```ts
+  archetype Particle { place: float3, speed: float3 }
+
+  immortal p = evoke Particle { place: [0, 10, 0], speed: float3(1, 0, 0) };
+  p.speed.y -= 9.81 * dt;
+  p.place += p.speed * dt;                            // goes lane by lane
+
+  immortal view = lookAt(float3(0, 2, 8), p.place, float3(0, 1, 0));
+  immortal seen = perspective(1, 16 / 9, 0.1, 100) @ view @ float4(p.place, 1);
+  tell(seen.xy / seen.w, length(p.speed), p.speed.zyx);
+  ```
+
+  - `float2`, `float3` and `float4` are values, like numbers: `=` copies them, and they sit right inside an archetype or array, without
+    memory of their own. A wrong size is an error while compiling, not a doom.
+  - `float3(1, 2, 3)`, `float3(0)` for the same everywhere, and `float4(v, 1)` from parts. Where one is wanted, `[1, 2, 3]` works as well.
+  - The names are `x y z w`, or `r g b a`. Several at once give a new vector, such as `v.xz` or `v.bgr`; you can change one at a time.
+  - `+ - * /` go lane by lane, also with a number. `a @ b` is the dot product, and `===` compares all lanes.
+  - `float4x4` is a matrix with 4 rows and 4 columns, and a value too. `m @ v` and `m @ m` multiply, `transpose(m)` turns it,
+    `m[row, column]` and `m.row(i)` read it, `m.copy()` makes a `matrix` of it and `float4x4(matrix)` the reverse. Its numbers go row by row; WebGPU
+    and WebGL want columns, so give them `transpose(m)`.
+  - `abs sqrt floor round` work on every lane, `min(v, w)`, `max(v, 0)` and `clamp(v, low, high)` take vectors or numbers, and `max(v)` is the largest number.
+  - Ready-made: `dot length distance normalize cross mix reflect`, and `translation scaling rotation lookAt perspective`. `inverse(m)` undoes a
+    `float4x4`, for example to find what is under the mouse; it dooms if there is none.
+  - Gradients go through them, so the parts of a simulation can learn: a `float3` or a `float4x4` in an archetype changes like a `float`.
+  - `list.fill(v)` sets all of a list, and `matrix(places)` makes a table of a `float3[]`, which JavaScript gets as one `Float32Array`. In safetensors, a
+    `float3` has the shape `[3]`, a `float3[]` `[n, 3]` and a `float4x4` `[4, 4]`.
+  - Moving a million particles by their speed takes about 4 ms, and about 20 ms with a `float[]` for each place and speed.
 - **Learning:**
 
   ```ts
@@ -478,6 +546,11 @@ Everything is statically typed:
   - `examples/gpt` is a small language model with its own tokenizer, which learns a tale in a few seconds: `ritual run examples/gpt/learn.rit`. The network itself is in `gpt.rit`.
   - `examples/mnist` learns the real MNIST digits in under 3 minutes and gets 99.2% of the test pictures right.
     It is made of several files and runs both in Node and with `ritual run`. `ritual serve examples/mnist` has a page where you draw a digit and the model reads it.
+  - `examples/liquid` moves thousands of drops of a liquid in a glass box, with small vectors: `ritual build examples/liquid/liquid.rit`, then
+    `ritual serve examples/liquid`. 6,000 drops take about 12 ms for each picture, on one core. Drag to stir it.
+  - `examples/suspension` has four materials of different weight and texture that push each other around without mixing: `ritual build
+    examples/suspension/suspension.rit`, then `ritual serve examples/suspension`. Each cell is a `float4`, and the flow comes from multiplying matrices.
+  - `examples/galaxy` lets two galaxies meet, on the graphics card, which also draws them: see [Chants of your own](#chants-of-your-own) and [Pictures](#pictures).
   - `examples/digits.rit` learns to read digits in a few seconds; `examples/neurons.rit` works out its gradients by hand.
 - **Sigils** give a meaning to operators:
 
@@ -593,7 +666,7 @@ summon ritual circle(x, y, radius, hue) from "./page.js"; // a named export of t
 summon ritual alert(message: words);                       // without "from": a global
 ```
 
-In JavaScript, a `float[]` is a `Float32Array`, a `half[]` as well, a `byte[]` a `Uint8Array`, a `tiny[]` an `Int8Array`, and a matrix `{ shape: [rows, columns], data }`. Your functions may
+In JavaScript, a `float[]` is a `Float32Array`, a `half[]` as well, an `int[]` an `Int32Array`, a `byte[]` a `Uint8Array`, a `tiny[]` an `Int8Array`, and a matrix `{ shape: [rows, columns], data }`, as is a `float4x4`. A `float3` is `[x, y, z]`. Your functions may
 give plain arrays instead.
 
 Big matrix multiplications use up to 8 cores by themselves, in workers that start while the module loads. A browser only allows that on pages that are "cross-origin isolated":
@@ -607,7 +680,7 @@ which all current browsers and Node support. `build` refuses to replace a `.js` 
 
 ## Graphics card
 
-Big matrix multiplications (`@`) can run on the graphics card, through WebGPU. It is off unless you ask for it:
+Big matrix multiplications (`@`) and chants with `@gpu` can run on the graphics card, through WebGPU. It is off unless you ask for it:
 
 | | off (default) | where it is faster | always; an error if there is none |
 |---|---|---|---|
@@ -617,7 +690,7 @@ Big matrix multiplications (`@`) can run on the graphics card, through WebGPU. I
 | Service in a realm | `"accelerator": "off"` | `"auto"` | `"webgpu"` |
 | Go | | `host.Options{Accelerator: gpu.Default}` | and `AlwaysAccelerate: true` |
 
-- **What runs there:** multiplications of about 150 × 150 × 150 and more. Everything else stays on the processor, and so do matrices that are too large for the card.
+- **What runs there:** multiplications of about 150 × 150 × 150 and more, and [chants of your own](#chants-of-your-own). Everything else stays on the processor, and so do lists that are too large for the card.
   If the card fails, the processor does the work.
 - **"auto"** tries both twice for each size, and then takes the faster one.
 - **Results** can differ from those of the processor in the last digits, because the card adds in another order.
@@ -636,6 +709,108 @@ Milliseconds for n × n × n, copying included, on a laptop (i5-11320H with 4 co
 | 512 | 27 | 6 | 4 | 3 | 7 |
 | 1024 | 216 | 45 | 13 | 21 | 19 |
 | 2048 | 1750 | 326 | 93 | 153 | 110 |
+
+### Chants of your own
+
+Put `@gpu` in front of a chant to say that its rounds may run at the same time. The compiler then writes a shader for it, and the chant runs on
+the graphics card if the program may use one, as in the table above. Otherwise it is a usual chant.
+
+```ts
+ritual bounce(p: Particle) { ask (p.place.y < 0) p.speed.y *= -1; }
+
+ritual step(all: Particle[], dt: float) {
+  @gpu
+  chant (immortal p of all) {      // each p is a round of its own
+    p.speed.y -= gravity * dt;     // what comes from outside is the same for all of them
+    p.place += p.speed * dt;
+    bounce(p);
+  }
+}
+```
+
+The program goes on when the chant is over, so there is nothing to wait for, and it works anywhere: in a curse, for example, or under `bury`.
+A drawing loop can work through a list that curses add to, which is better than starting a chant in each of them.
+
+The lists stay on the card: the next chant with `@gpu` finds them there, and they only come back when the program looks at them, or
+hands them to JavaScript or Go. That goes by what a statement mentions: reading `p.mass` gets the masses of all lists of particles back, but
+not their places. So a program is quickest if it does everything in between with `@gpu` as well and only looks at the result.
+
+It pays off if a round has a lot to do, or if several chants follow each other. In `examples/galaxy` every star pulls every other one
+(`ritual build examples/galaxy/galaxy.rit`, then `ritual serve examples/galaxy`). Milliseconds for a step in the browser, on the laptop from above:
+
+| stars | one core | graphics card |
+|---|---|---|
+| 2,000 | 13 | 10 |
+| 8,000 | 201 | 12 |
+| 16,000 | 805 | 23 |
+
+With `auto`, a program tries both for each chant and about the same number of rounds, and then takes the faster one.
+
+`@gpu` never changes what a program does, so nothing about it is an error. What cannot go to the graphics card gets a warning, in the editors
+too, and the chant runs on the processor. If the reason is inside of a ritual that the chant calls, the warning is at the call.
+
+- **A round changes only what is its own:** the archetype it got, and its own place in other lists, such as `out[i]`, `out[i * 4 + 1]` or
+  `picture[y, x]`. With `total += x` or `-=`, all rounds can add to a variable from outside; it has its value after the last one.
+- **Rounds can add to any place** of a list of `float`, `int` or small vectors: `cells[where(p)] += p.mass` counts what is in each cell. If one
+  round does that, no round may use the list in another way.
+- **It reads what no round changes.** To look at neighbours that change as well, read from one list and write into another.
+- **What fits:** `float`, `int`, `thuth`, runes, small vectors, `float4x4`, and archetypes of these; `ask`, chants inside, `Math` and rituals of yours.
+- **What does not:** words, tomes, spirits, new lists, `tell`, `doom`, `falter`, `banish` from the chant itself, rituals from JavaScript, and those
+  that call themselves. Nor changes that a curse watches, or a ward that dooms.
+- **Numbers** have 64 bits and the graphics card has 32, so a field or list that a round uses has to hold `float` or `int`. A `number` that is only
+  a step in between is fine, but has 32 bits there, so results can differ after about 6 digits. It stays a whole number as long as only whole
+  numbers get into it, which is what an index needs: make sizes from outside `int`. `NaN` and `Infinity` are not reliable there.
+- **If something goes wrong there,** nothing of it counts and the processor does the chant: an index beyond the end, for example, which then gives
+  the usual error, or a whole number over 2 billion. The same goes for a list that has an archetype twice. After three such times, a chant stays
+  on the processor, and there is a message in the console, or in `host.Options.Warn`.
+- **If the card itself fails** while results are only there, they are lost. The program ends with an error then, and has to be started again.
+- **How many lists:** at least 7, counting each one with archetypes as one list. If a chant uses more than the card allows, the processor does it.
+- Chants over a list or a range can go there, and `chant (mortal i = 0; i < n; i++)` if nothing else changes `i`. With `i += 4`, `out[i]` to
+  `out[i + 3]` belong to a round.
+
+### Pictures
+
+A `vision` is a picture. Chants with `@gpu` draw it on the graphics card, and it goes to the page from there, without a way through the memory
+of the program. Without a card, the processor draws the same picture.
+
+```ts
+immortal sky = vision(800, 600);               // starts out black
+
+reveal ritual draw() {
+  sky.clear(float4(0.03, 0.02, 0.05, 1));      // red, green, blue and 1, each from 0 to 1
+  @gpu chant (immortal i, p of place) {
+    sky.dot(p.xy, 4, float4(1, 0.6, 0.3, 0.5)); // where, how wide, and the color; the last number is how bright
+  }
+  behold(sky);                                 // shows it
+}
+```
+
+```js
+import { draw, showOn } from "./sky.js";
+showOn(document.querySelector("canvas"));      // once; every behold() shows its picture there
+draw();
+```
+
+- **Dots** are soft at the edge and add their light to what is there, so the order does not matter. `(0, 0)` is the upper left corner, and `wide` is
+  at least 2 pixels. What is outside of the picture is left out.
+- **Pixels:** `sky[y, x]` reads and changes one, as a `float4`. For effects over all of them, `chant (immortal i, c of sky.pixels)` has a round for each,
+  and `chant (immortal y := range(sky.high))` one for each row. A chant that adds dots cannot do anything else with the same picture.
+- `sky.wide` and `sky.high` are its size. For another size, make another vision.
+- **`behold`** needs nothing on the other side: until there is a canvas, only the last picture is kept. `showOn` sets the size of the canvas,
+  which must not be in use for something else. If pictures come faster than the page can show them, some are left out.
+- **In Go**, `host.Options{Behold: func(picture *image.RGBA) { }}` gets them, and `ritual run sky.rit -picture sky.png` saves the last one.
+- Looking at a pixel in between, or changing one without `@gpu`, brings the picture back from the card, which takes a few milliseconds.
+- There are no triangles or textures.
+
+Milliseconds in the browser for a picture of 1280 × 720 pixels: clearing it, dots that are 5 pixels wide, and showing it.
+
+| dots | one core | graphics card |
+|---|---|---|
+| 8,000 | 12 | 8 |
+| 100,000 | 47 | 13 |
+| 500,000 | 195 | 28 |
+
+`examples/galaxy` draws its stars like that.
 
 ## Go
 
@@ -656,7 +831,7 @@ result, err := program.Call(ctx, "fib", 20) // 6765.0
 - **Values:** numbers are `float64`, words and runes `string`, arrays `[]any` and archetypes `map[string]any`. Parameters of your
   functions, and arguments, can also have more precise types: `int`, `[]string`, or a struct for an archetype. `host.Convert`
   does the same for a result.
-- **Matrices:** a `float[]` or `half[]` is a `[]float32`, a `byte[]` a `[]byte`, a `tiny[]` an `[]int8`, and a matrix a `*host.Grid` or, if you ask for it, `[][]float32`.
+- **Matrices:** a `float[]` or `half[]` is a `[]float32`, an `int[]` an `[]int32`, a `byte[]` a `[]byte`, a `tiny[]` an `[]int8`, and a matrix a `*host.Grid` or, if you ask for it, `[][]float32`. A `float3` is a `[]float32` or `[3]float32`, and a `float4x4` a `*host.Grid`.
   `host.Options.Cores` lets several cores work on big multiplications; each needs memory of its own.
 - **Errors:** a doom is a `*host.Error`, a falter a `*host.Falter` with its `Reason`. When your function returns an error, a
   summoned ritual falters if it is declared to falter with `words`; otherwise the call fails with that error.
@@ -764,19 +939,57 @@ reveal ritual post(r: Join): Found falters Problem {
 
 ## Zed
 
-Syntax highlighting for `.rit` files is in `editors/zed`, with its own tree-sitter grammar in `editors/tree-sitter-ritual`.
+The extension in `editors/zed` colors `.rit` files, underlines mistakes, says what a name means, goes to where it comes from, offers what could
+be written, and has an outline.
 
 1. Run `go run ./editors/zed/setup`. Zed only loads grammars from Git, so this puts a copy into a throwaway
-   repository (`editors/.grammar-repo`) and writes `extension.toml`, which points at it.
-2. In Zed, run `zed: install dev extension` from the command palette and choose `editors/zed`. The first time, Zed
-   downloads a C toolchain (wasi-sdk) to compile the grammar.
+   repository (`editors/.grammar-repo`) and writes `extension.toml`, which points at it. It also makes `extension.wasm`.
+2. Run `go install .`, so that Zed finds `ritual` on the `PATH`. If the project folder has a `ritual` from `go build`, that one is used.
+   Repeat this after changes to the compiler.
+3. In Zed, run `zed: install dev extension` from the command palette and choose `editors/zed`. The first time, Zed
+   downloads a C toolchain (wasi-sdk) to compile the grammar. In a folder that is new to it, Zed asks whether you trust it before it starts anything.
+
+What Zed runs is written in Ritual as well: `editors/zed/extension.rit` says how to start [the language server](#other-editors). Zed only loads
+WebAssembly components, so `editors/zed/setup/component.go` wraps the compiled program as one. That takes no other language or tool.
 
 The extension also has two themes, **Ritual Night** (dark) and **Ritual Dawn** (light), in `editors/zed/themes/ritual.json`.
 Pick one with `theme selector: toggle`. They work for every language, and color ritual's own words by meaning: `immortal`
 is gold, `mortal` is ash, `ritual`, `archetype` and `runes` are blood red.
 
 After changing `grammar.js`, run `npx tree-sitter-cli generate --abi 14` in its folder, repeat step 1 and rebuild the
-extension in Zed.
+extension in Zed. After changing `extension.rit`, do the same.
+
+## IntelliJ
+
+`editors/intellij` is a plugin for IntelliJ IDEA and the other JetBrains editors, 2026.1 or newer.
+
+1. Run `go run ./editors/intellij/build`. That makes `editors/intellij/ritual.zip` with the Java compiler of an installed
+   JetBrains editor, so it needs no Gradle and no JDK. If it finds none, say where one is: `-ide <folder>`.
+2. In the editor, open Settings | Plugins, choose Install Plugin from Disk… behind the gear, and pick the zip.
+
+- **Colors:** the same as in Zed, each to be changed in Settings | Editor | Color Scheme | Ritual. The themes **Ritual Night** and
+  **Ritual Dawn** are there as well, for the whole window and all languages.
+- **Running:** use the arrow next to the first line. It takes the `ritual` program from the project folder, where `go build` puts it, or
+  from the `PATH`; the run configuration can name another one, and options such as `-cores 4`. The place in a mistake is a link.
+- **Typing:** brackets and quotes close themselves, new lines are indented, and comments work with the usual keys.
+- **While you type:** it underlines mistakes, says what a name means when you point at it, goes to where the name comes from (Ctrl+B),
+  offers what could be written, and has an outline. That comes from the `ritual` program as well, so run `go build` first, and again
+  after changes to the compiler. Only files of an open project get this.
+
+## Other editors
+
+`ritual lsp` is a language server: it talks to an editor over standard input and output in the
+[Language Server Protocol](https://microsoft.github.io/language-server-protocol/). Any editor that can start such a server for `.rit` files
+gets the same mistakes, explanations, definitions, offers and outline. For Neovim 0.11 or newer:
+
+```lua
+vim.filetype.add({ extension = { rit = "ritual" } })
+vim.lsp.config("ritual", { cmd = { "ritual", "lsp" }, filetypes = { "ritual" }, root_markers = { ".git" } })
+vim.lsp.enable("ritual")
+```
+
+It is the compiler itself, which goes on after a mistake instead of stopping. The extensions for Zed and
+IntelliJ start it by themselves.
 
 ## Layout
 
@@ -784,10 +997,19 @@ extension in Zed.
 | --- | --- |
 | `compiler/lexer.go`, `parser.go`, `ast.go` | source text to syntax tree |
 | `compiler/checker.go` | names and types |
+| `compiler/study.go`, `builtins.go` | going on after a mistake, and what an editor wants to know |
+| `lsp/` | the language server, `ritual lsp` |
 | `compiler/signals.go` | what curses depend on, and when they are checked |
+| `compiler/charms.go` | enchantments and wards on archetypes |
 | `compiler/effects.go` | `falter`, `salvage`, `bury`, `coven`, `clash` and the ready-made enchantments |
 | `compiler/waiting.go` | how rituals that wait are compiled, and cleanup |
 | `compiler/grids.go`, `kernels.go`, `tensors.go` | vectors and matrices: their types and operators, and the functions behind them |
+| `compiler/lanes.go`, `lanes_gradients.go` | small vectors such as `float3`, and gradients through them |
+| `compiler/whole.go` | calculating with 32 bits: which numbers are ints or floats |
+| `compiler/counters.go` | loops that only count: their index is an integer too, so `list[i]` is quick |
+| `compiler/gpu.go` | which chants with `@gpu` can run on the graphics card |
+| `compiler/shaders.go` | writes their shaders |
+| `compiler/cards.go` | when a program needs lists back from the graphics card |
 | `compiler/flows.go` | `range`, `map`, `filter`, `reduce` and their functions |
 | `realm/artifacts.go`, `host/artifact.go` | files in messages and forms |
 | `compiler/pipes.go` | pipelines |
@@ -807,11 +1029,15 @@ extension in Zed.
 | `compiler/formats.js`, `host/toml.go`, `host/csv.go` | TOML and CSV, once for JavaScript and once for Go; tests check that both agree |
 | `host/` | runs programs inside Go: values, waiting and freeing memory, like `loader.js` |
 | `host/cores.go` | big multiplications on several cores |
-| `gpu/`, `gpu/shader` | the graphics card for Go, and the shader for both |
+| `host/chants.go` | chants with `@gpu`: what the graphics card needs, and when it is faster |
+| `host/pictures.go` | what a program beholds |
+| `host/cards.go` | the lists that are on the graphics card, and getting them back |
+| `gpu/`, `gpu/shader` | the graphics card for Go, and the shaders for both |
 | `compiler/webgpu.js` | the graphics card for JavaScript |
 | `realm/`, `examples/realm` | isolated services: virtual files and network, limits; an example |
 | `web/index.html`, `web/page.js` | test page, and the functions it provides to the demo |
-| `editors/zed`, `editors/tree-sitter-ritual` | Zed extension and its grammar |
+| `editors/zed`, `editors/tree-sitter-ritual` | Zed extension and its grammar; `extension.rit` starts the language server, and `setup/component.go` wraps it for Zed |
+| `editors/intellij` | plugin for JetBrains editors; `Colors.java` does the same as `playground/colors.js` |
 
 ## License
 

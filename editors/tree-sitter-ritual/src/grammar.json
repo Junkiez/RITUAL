@@ -75,10 +75,6 @@
             },
             {
               "type": "SYMBOL",
-              "name": "archetype_declaration"
-            },
-            {
-              "type": "SYMBOL",
               "name": "spirit_declaration"
             },
             {
@@ -853,6 +849,25 @@
     "archetype_declaration": {
       "type": "SEQ",
       "members": [
+        {
+          "type": "REPEAT",
+          "content": {
+            "type": "SYMBOL",
+            "name": "charm"
+          }
+        },
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "STRING",
+              "value": "reveal"
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
+        },
         {
           "type": "STRING",
           "value": "archetype"
@@ -1742,6 +1757,13 @@
     "chant_statement": {
       "type": "SEQ",
       "members": [
+        {
+          "type": "REPEAT",
+          "content": {
+            "type": "SYMBOL",
+            "name": "charm"
+          }
+        },
         {
           "type": "STRING",
           "value": "chant"

@@ -1,0 +1,56 @@
+{
+  "name": "Ritual Night",
+  "dark": true,
+  "author": "KAZE",
+  "parentTheme": "ExperimentalDark",
+  "editorScheme": "Ritual Night",
+  "colors": {
+    "Gray1": "#140e18",
+    "Gray2": "#0f0a13",
+    "Gray3": "#2a1e33",
+    "Gray4": "#35263f",
+    "Gray5": "#443350",
+    "Gray6": "#5a4866",
+    "Gray7": "#75647f",
+    "Gray8": "#8d7c93",
+    "Gray9": "#a596a8",
+    "Gray10": "#b8aab6",
+    "Gray11": "#d0c4be",
+    "Gray12": "#ddd2c3",
+    "Gray13": "#ece3d8",
+    "Gray14": "#fff8ee",
+    "Blue1": "#31131f",
+    "Blue2": "#4f1a2b",
+    "Blue3": "#712338",
+    "Blue4": "#932d44",
+    "Blue5": "#b53a50",
+    "Blue6": "#cf4456",
+    "Blue7": "#e8505f",
+    "Blue8": "#ec6572",
+    "Blue9": "#f07d87",
+    "Blue10": "#f4959d",
+    "Blue11": "#f7adb3",
+    "Blue12": "#fac6ca",
+    "Blue13": "#fde0e2"
+  },
+  "ui": {
+    "MainWindow": {
+      "background": "#0f0a13"
+    },
+    "MainToolbar": {
+      "background": "#0f0a13"
+    },
+    "EditorTabs": {
+      "underlinedTabBackground": "#140e18",
+      "underlineColor": "#e8505f"
+    }
+  },
+  "icons": {
+    "ColorPalette": {
+      "Checkbox.Background.Selected.Dark": "#cf4456",
+      "Checkbox.Border.Selected.Dark": "#cf4456",
+      "Checkbox.Focus.Wide.Dark": "#e8505f",
+      "Checkbox.Focus.Thin.Selected.Dark": "#f07d87"
+    }
+  }
+}

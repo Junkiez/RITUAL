@@ -48,7 +48,9 @@ section { position: relative; min-width: 0; min-height: 0; background: var(--pan
 #files button + button { padding: .4rem .6rem .4rem 0; }
 #files input { width: 16ch; border: 0; background: none; color: var(--text); padding: .4rem .8rem; font: var(--code); font-size: 13px; }
 .field { position: relative; flex: 1; min-height: 0; }
-.result { border-left: 1px solid var(--line); background: var(--back); }
+.result { display: flex; flex-direction: column; border-left: 1px solid var(--line); background: var(--back); }
+#picture { flex: none; align-self: center; max-width: 100%; max-height: 65%; object-fit: contain; }
+#picture[hidden] { display: none; }
 pre, textarea { margin: 0; padding: 1rem; font: var(--code); tab-size: 2; }
 .field { --digits: 2; --gutter: calc(var(--digits) * 1ch + 1.8rem); font: var(--code); }
 #lines { position: absolute; inset: 0 auto 0 0; width: var(--gutter); padding: 1rem .8rem 3rem 0; overflow: hidden; text-align: right; color: var(--faint); user-select: none; }
@@ -59,10 +61,10 @@ textarea { resize: none; background: none; color: transparent; caret-color: var(
 textarea:focus-visible { outline: none; }
 .editor:focus-within { box-shadow: inset 2px 0 var(--accent); }
 textarea::selection { background: var(--select); }
-#out { height: 100%; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+#out { flex: 1; min-height: 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 #out .note { color: var(--muted); }
 #out .bad { color: var(--blood); }
-.status { border: 0; background: none; padding: 0; text-align: left; font: var(--code); font-size: 13px; }
+.status { border: 0; background: none; padding: 0; text-align: left; font: var(--code); font-size: 13px; white-space: pre-line; max-height: 9.5em; overflow: auto; }
 .status.bad { color: var(--blood); }
 footer { min-height: 2.8rem; justify-content: space-between; font-size: 13px; color: var(--muted); }
 mark { background: var(--mark); color: inherit; border-radius: 2px; }

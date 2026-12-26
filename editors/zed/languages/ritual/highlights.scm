@@ -13,7 +13,7 @@
 (type) @type.builtin
 (type_identifier) @type
 ((type_identifier) @type.builtin
-  (#any-of? @type.builtin "artifact" "float" "half" "byte" "tiny" "vector" "matrix" "cube" "tome"))
+  (#any-of? @type.builtin "artifact" "vision" "int" "float" "half" "byte" "tiny" "vector" "matrix" "cube" "float2" "float3" "float4" "float4x4" "tome"))
 
 ; Themes without these finer names use their "keyword" color.
 ["ask" "bury" "chant" "clash" "continue" "coven" "divine" "do" "else" "is" "evoke" "as" "from" "of" "salvage"] @keyword.control
@@ -60,7 +60,7 @@
   name: (identifier) @type)
 ((archetype
   name: (identifier) @type.builtin)
-  (#eq? @type.builtin "artifact"))
+  (#any-of? @type.builtin "artifact" "vision"))
 (spirit_declaration
   name: (identifier) @type)
 (field
@@ -81,7 +81,7 @@
 ; float[2, 3] makes a matrix.
 (index_expression
   . (identifier) @type.builtin
-  (#any-of? @type.builtin "float" "half" "byte" "tiny" "vector" "matrix" "cube"))
+  (#any-of? @type.builtin "int" "float" "half" "byte" "tiny" "vector" "matrix" "cube"))
 
 ; Functions
 (parameter
@@ -101,12 +101,14 @@
   function: (identifier) @function)
 ((call_expression
   function: (identifier) @function.builtin)
-  (#any-of? @function.builtin "range" "slumber" "tell" "mirror" "imprint" "reveal" "String" "Number" "isNaN"
+  (#any-of? @function.builtin "range" "slumber" "tell" "mirror" "behold" "imprint" "reveal" "String" "Number" "isNaN"
     "exp" "log" "sqrt" "tanh" "sigmoid" "relu" "abs" "softmax" "logSoftmax" "sum" "mean" "max" "min" "argmax" "transpose"
     "sin" "cos" "erf" "floor" "round" "clamp" "gelu" "silu" "softplus" "elu" "leakyRelu" "dropout" "crossEntropy"
     "equal" "where" "join" "take" "permute" "uniform" "normal" "gradient" "zeros" "descend" "adam"
     "transmute" "condense" "clip" "toUtf8" "fromUtf8" "attention" "past" "rotate" "layerNorm" "rmsNorm"
-    "floats" "halves" "bytes" "tinies" "numbers" "matrix" "toHex" "fromHex"))
+    "float2" "float3" "float4" "float4x4" "dot" "length" "distance" "normalize" "cross" "mix" "reflect"
+    "translation" "scaling" "rotation" "lookAt" "perspective" "inverse"
+    "floats" "halves" "ints" "bytes" "tinies" "numbers" "matrix" "toHex" "fromHex"))
 (call_expression
   function: (member_expression
     property: (property_identifier) @function))

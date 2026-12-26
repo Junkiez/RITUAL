@@ -17,7 +17,12 @@ const (
 )
 
 func (t Type) isArray() bool { return strings.HasSuffix(string(t), "[]") }
-func (t Type) elem() Type    { return t[:max(strings.LastIndexByte(string(t), '['), 0)] }
+func (t Type) elem() Type {
+	if t == Mat4 {
+		return Float
+	}
+	return t[:max(strings.LastIndexByte(string(t), '['), 0)]
+}
 
 // js returns the name of the type for the loader: as in TypeScript, but with
 // float, byte and so on, and grids.
@@ -46,10 +51,14 @@ func (t Type) ts() string {
 		return "Float32Array"
 	case t == "byte[]":
 		return "Uint8Array"
+	case t == "int[]":
+		return "Int32Array"
 	case t == "tiny[]":
 		return "Int8Array"
-	case t.isGrid():
+	case t.isGrid() || t == Mat4:
 		return "Grid<" + (t.elem() + "[]").ts() + ">"
+	case t.isVec():
+		return "[number" + strings.Repeat(", number", t.lanes()-1) + "]"
 	case t.isArray():
 		return t.elem().ts() + "[]"
 	}
@@ -58,20 +67,26 @@ func (t Type) ts() string {
 
 // isNamed reports whether t was declared with "runes" or "archetype".
 func (t Type) isNamed() bool {
-	return !t.isArray() && !t.isGrid() && t != Number && !t.isSmall() && t != Boolean && t != String && t != Void
+	return !t.isArray() && !t.isGrid() && !t.isFixed() && t != Number && !t.isSmall() && t != Boolean && t != String && t != Void
 }
 
 // Runes is an enumeration. A value is stored as the index of its name.
 type Runes struct {
 	Name  string
 	Names []string
+	at    []Pos // of the names
 }
 
-// Archetype is a structure. A value is a pointer to its fields, 8 bytes each.
+// Archetype is a structure. A value is a pointer to its fields, 8 bytes each, or 16 for
+// a float3 or float4.
 type Archetype struct {
 	Name   string
 	Pos    Pos
 	Fields []Param
+
+	charms []charm
+	maker  *Func   // what "evoke" calls, if there are enchantments or wards; see charms.go
+	wards  []*Func // for changes of its fields
 }
 
 // field returns the index of a field, or -1.
@@ -87,8 +102,15 @@ type Var struct {
 	Global bool
 	Index  int
 
-	fn       *Func // that has the variable, unless it is global
-	captured bool  // a copy, in an arm of a coven, of a variable around it
+	fn       *Func    // that has the variable, unless it is global
+	captured bool     // a copy, in an arm of a coven, of a variable around it
+	whole    int      // what a top-level immortal always is, if that is a small whole number, or 0; see counters.go
+	value    *float64 // of an immortal that only stands for a written number; see whole.go
+	start    Expr     // the value of an immortal, for shaders.go
+
+	pos    Pos
+	param  bool
+	broken bool // its value is a mistake, so nothing is known about it; see study.go
 }
 
 type Param struct {
@@ -127,7 +149,7 @@ type Func struct {
 	charmPos *Pos    // of a ready-made enchantment, whose own positions mean nothing
 	charm    string  // where a wrapper comes from, for error messages
 	op       string  // for a sigil: its operator
-	kind     string  // "ward" or "curse"; otherwise a ritual
+	kind     string  // "ward" or "curse", or "archetype" for one that makes it; otherwise a ritual
 
 	explicitResult bool
 	locals         []Type // params first; filled in by the checker and codegen
@@ -161,6 +183,7 @@ type Program struct {
 	Main         *Func // top-level statements
 	Enchantments map[string]*Enchantment
 	Wards        map[string]*Func
+	warded       bool // whether an archetype has wards
 
 	templates map[string][]*template // rituals for any type; see anytype.go
 	ready     int                    // the file with the ready-made ones, or 0 if it was not needed
@@ -171,6 +194,7 @@ type Program struct {
 
 	files    []*sourceFile // the main one first; see files.go
 	warnings []string
+	study    *Study // for an editor, or nil; see study.go
 }
 
 // ---- Expressions ----
@@ -294,7 +318,9 @@ type (
 		Name  string
 		Rune  int   // index of the rune, if X names a runes declaration; otherwise -1
 		Field int   // index of the field, if X is an archetype; otherwise -1
+		Lanes []int // of a small vector, such as 0 for v.x; see lanes.go
 		Flow  *Flow // instead, for the length of a flow
+		At    Pos   // of the name; Pos is that of the dot
 	}
 	// Pass calls Fn with the parameters of the current wrapper, by index.
 	// It is what "unleash()" means, and how a ward gets its arguments.
@@ -339,7 +365,9 @@ type (
 	ArchetypeLit struct { // evoke Name { field: value }
 		exprBase
 		Name   string
+		At     Pos // of the name
 		Fields []*FieldInit
+		Bare   bool // inside of the enchantments
 	}
 	FieldInit struct {
 		Name  string
@@ -353,6 +381,7 @@ type (
 		More []Expr // the other indices of a grid
 		Make Type   // for float[n] and the like: what it makes
 		Flat bool   // in a loop over all floats of a vector or grid; see expand.go
+		adds bool   // rounds add to it that also add to others; see gpu.go
 	}
 )
 
@@ -396,6 +425,8 @@ type (
 		Body Stmt
 
 		outer int
+		gpu   *Pos // as in ForOf
+		card  *script
 	}
 	ForOf struct {
 		Index *Declarator // or nil
@@ -406,6 +437,8 @@ type (
 		As    Stmt // what to run instead, if X is a flow; see flows.go
 
 		outer int
+		gpu   *Pos    // of "@gpu" in front of it, or nil; see gpu.go
+		card  *script // how the graphics card does it, or nil; see shaders.go
 	}
 	Return struct {
 		Pos Pos

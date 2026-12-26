@@ -1,0 +1,94 @@
+// Small vectors, float4x4 and the functions for them, like compiler/lanes.go. What needs the
+// value of an expression is in generator.rit.
+
+summon { Func, Member } from "./tree.rit";
+summon { base, isVec, mat4, shiftOf } from "./types.rit";
+summon { functions } from "./tensors.rit";
+summon { slotAt } from "./scope.rit";
+summon { Kernel, count, kernel, whole } from "./notation.rit";
+summon { Generator, demote, moveLayout, op, opWith, release, said, temp } from "./emit.rit";
+
+// The offset of a field in bytes.
+reveal ritual fieldAt(g: Generator, given: words, field): number {
+  mortal t = base(given);
+  ask (g.c.spirits.has(t)) t = g.c.spirits[t].of[0].t; // the others have it at the same place
+  give 8 * slotAt(g.c.archetypes[t], field);
+}
+reveal ritual placeOf(g: Generator, m: Member): number { give fieldAt(g, m.x.t, m.field); }
+
+// Makes a small vector of the number on the stack.
+reveal ritual toLanes(g: Generator) { demote(g); op(g, "f32x4.splat"); }
+// Reads a number from the vector on the stack.
+reveal ritual getLane(g: Generator, i) { opWith(g, "f32x4.extract_lane", i); op(g, "f64.promote_f32"); }
+// Reads one from memory.
+reveal ritual laneAt(g: Generator, offset) { opWith(g, "f32.load", offset); op(g, "f64.promote_f32"); }
+
+// Takes lanes from the two vectors on the stack: 0 to 3 from the first, and 4 to 7 from the
+// second.
+reveal ritual shuffle(g: Generator, from: number[]) {
+  op(g, "i8x16.shuffle");
+  chant (immortal i := range(4)) chant (immortal b := range(4)) g.code.bytes.push((i < from.length ? 4 * from[i] : 0) + b);
+}
+
+// Reads one or more lanes of the vector on the stack.
+reveal ritual swizzle(g: Generator, from: number[]) {
+  ask (from.length === 1) { getLane(g, from[0]); give; }
+  immortal v = temp(g, "float4");
+  opWith(g, "local.tee", v);
+  opWith(g, "local.get", v);
+  shuffle(g, from);
+  release(g, "float4", v);
+}
+
+reveal immortal laneOps: tome<words, words> = { "+": "f32x4.add", "-": "f32x4.sub", "*": "f32x4.mul", "/": "f32x4.div" };
+
+// Whether the host needs a function of its own to call f.
+reveal ritual needsDoor(f: Func): thuth { give f.params.some(d => isVec(d.t)) || isVec(f.result) && !f.waits; }
+
+// The sum of the rows of b times lane 0 to 3 of v.
+ritual rows(): words {
+  mortal out = "";
+  chant (immortal i := range(4)) out += ` v f32x4.extract_lane ${i} f32x4.splat b v128.load ${16 * i} f*${i > 0 ? " f+" : ""}`;
+  give out;
+}
+
+// pile:lanes (array of small vectors) -> a matrix with a row for each
+ritual pile(n): Kernel {
+  immortal copies = n === 2 ? "f64.load f64.store" : n === 3 ? "f64.load f64.store q p f32.load 8 f32.store 8" : "v128.load v128.store";
+  give kernel("a:i", "i", "c:i i:i p:i q:i", `a .len #${n} $grid:2:2 =c a .data =p c .data =q` +
+    count("i", "a .len", ` q p ${copies} p #1 #${shiftOf(`float${n}`)} << + =p q #${4 * n} + =q`) + "c");
+}
+
+reveal ritual laneKernel(g: Generator, name: words): Kernel? {
+  ask (name.startsWith("pile:")) give pile(whole(name.substring(5)));
+  divine (name) {
+    "round_lanes" => give kernel("v:v", "v", "t:v one:v", "f32.const 1 f32x4.splat =one v " + functions["round"]);
+    "own4" => give kernel("at:i", "", "", // (address of a float4x4): gives that place one of its own, which can change
+      "at at i32.load $copy:2:2 i32.store" + (g.regions ? ` at #${moveLayout(mat4)} $remember` : ""));
+    "box" => give kernel("v:v", "i", "p:i", "#16 $alloc :p v v128.store p"); // (vector) -> its address
+    "mul4" => { // (a, b) -> a @ b
+      mortal body = "#4 #4 $grid:2:2 :o .data =c a .data =a b .data =b";
+      chant (immortal r := range(4)) body += ` a v128.load ${16 * r} =v c ${rows()} v128.store ${16 * r}`;
+      give kernel("a:i b:i", "i", "o:i c:i v:v", body + " o");
+    }
+    "vec_mat" => give kernel("v:v b:i", "v", "", "b .data =b" + rows()); // (v, b) -> v @ b
+    "mat_vec" => { // (b, v) -> b @ v
+      mortal body = "b .data =b";
+      chant (immortal i := range(4)) body += ` b v128.load ${16 * i} v f* =r${i}`;
+      // Turned around, the products of each column can be added.
+      give kernel("b:i v:v", "v", "r0:v r1:v r2:v r3:v s:v t:v", body + `
+        r0 r1 f32x4.zip_low =s r2 r3 f32x4.zip_low =t
+        s t i64x2.lows s t i64x2.highs f+
+        r0 r1 f32x4.zip_high =s r2 r3 f32x4.zip_high =t
+        s t i64x2.lows f+ s t i64x2.highs f+`);
+    }
+    "rows4" => give kernel("a:v b:v c:v d:v", "i", "o:i p:i", // (4 rows) -> float4x4
+      "#4 #4 $grid:2:2 :o .data =p p a v128.store p b v128.store 16 p c v128.store 32 p d v128.store 48 o");
+    "check4" => give kernel("m:i", "i", "", // (matrix) -> the same, if it can become a float4x4
+      `m .d0 #4 != m .d1 #4 != | if ${said(g, "a float4x4 needs a matrix with 4 rows and 4 columns")} $doom unreachable end m`);
+    "row4" => give kernel("m:i i:f", "v", "", "m .data i #4 $bounds #4 << + v128.load"); // (float4x4, row) -> float4
+    "kids_results:4" => give kernel("f:i", "i", "o:i i:i n:i", "f .len =n n $new_array:4 =o" +
+      count("i", "n", "o .data i #4 << + f .data i #3 << + i32.load v128.load 16 v128.store") + "o");
+    else => give void;
+  }
+}

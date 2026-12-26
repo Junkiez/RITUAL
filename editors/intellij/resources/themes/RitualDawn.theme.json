@@ -1,0 +1,48 @@
+{
+  "name": "Ritual Dawn",
+  "dark": false,
+  "author": "KAZE",
+  "parentTheme": "ExperimentalLight",
+  "editorScheme": "Ritual Dawn",
+  "colors": {
+    "Gray1": "#1e1418",
+    "Gray2": "#3a2a30",
+    "Gray3": "#4a383d",
+    "Gray4": "#57444a",
+    "Gray5": "#625054",
+    "Gray6": "#6d5a5e",
+    "Gray7": "#8a7672",
+    "Gray8": "#a8968c",
+    "Gray9": "#cbb99f",
+    "Gray10": "#d9c9b1",
+    "Gray11": "#e4d8c3",
+    "Gray12": "#f0e7d6",
+    "Gray13": "#f8f2e6",
+    "Gray14": "#fbf7ee",
+    "Blue1": "#7d1023",
+    "Blue2": "#8f1428",
+    "Blue3": "#9a162b",
+    "Blue4": "#a5182f",
+    "Blue5": "#b93247",
+    "Blue6": "#c74d5f",
+    "Blue7": "#d47080",
+    "Blue8": "#df929d",
+    "Blue9": "#e8b0b6",
+    "Blue10": "#efc6c8",
+    "Blue11": "#f3d3d1",
+    "Blue12": "#f7e3de",
+    "Blue13": "#faeeea"
+  },
+  "ui": {
+    "MainWindow": {
+      "background": "#f0e7d6"
+    },
+    "MainToolbar": {
+      "background": "#f0e7d6"
+    },
+    "EditorTabs": {
+      "underlinedTabBackground": "#f8f2e6",
+      "underlineColor": "#a5182f"
+    }
+  }
+}

@@ -2,7 +2,7 @@
 
 summon { Pos, Problem, Token } from "./lexer.rit";
 summon { Archetype, Link, Param, Program, Summons } from "./tree.rit";
-summon { artifact } from "./types.rit";
+summon { artifact, vision } from "./types.rit";
 
 reveal ritual bad(pos: Pos, text: words): Problem { give evoke Problem { pos, text }; }
 
@@ -26,9 +26,21 @@ reveal ritual typeNamed(prog: Program, name: words, pos: Pos): words {
   immortal l = find(prog, name, pos);
   ask (l.file >= prog.files.length) give "";
   immortal t = prog.files[l.file].types.get(l.name, "");
-  ask (t !== "" || l.name !== artifact) give t;
-  give prog.archetypes.some(r => r.name === artifact) ? artifact : "";
+  ask (t !== "" || l.name !== artifact && l.name !== vision) give t;
+  give l.name === vision && isReady(prog, pos) || prog.archetypes.some(r => r.name === l.name) ? l.name : "";
 }
+
+// Whether something is in the ready-made rituals.
+reveal ritual isReady(prog: Program, pos: Pos): thuth { give prog.ready > 0 && pos.file === prog.ready; }
+
+// Adds a warning, unless it is there already: enchantments are checked for every use.
+reveal ritual warn(prog: Program, pos: Pos, text: words) {
+  immortal path = pos.file < prog.files.length ? prog.files[pos.file].path : "";
+  immortal line = `${path === "" ? "" : path + ":"}${pos.line}:${pos.col}: ${text}`;
+  ask (!prog.warnings.includes(line)) prog.warnings.push(line);
+}
+
+reveal immortal uncounted = "only a chant over a list or with a counter can run on the graphics card, such as: chant (immortal i := range(n)); this one runs on the processor";
 
 // Files are an archetype that a program has if it uses it.
 reveal ritual useArtifact(prog: Program) {
@@ -36,7 +48,17 @@ reveal ritual useArtifact(prog: Program) {
   ask (prog.files.length > 0 && typeNamed(prog, artifact, pos) === "") {
     prog.archetypes.push(evoke Archetype { name: artifact, pos, fields: [
       evoke Param { name: "name", t: "words", pos }, evoke Param { name: "type", t: "words", pos }, evoke Param { name: "bytes", t: "byte[]", pos },
-    ] });
+    ], charms: [], maker: void, wards: [] });
+  }
+}
+
+// Visions are an archetype too. The ready-made rituals mention it even if the program has none.
+reveal ritual useVision(prog: Program) {
+  immortal pos = evoke Pos { line: 0, col: 0, file: 0 };
+  ask (prog.files.length > 0 && typeNamed(prog, vision, pos) === "") {
+    prog.archetypes.push(evoke Archetype { name: vision, pos, fields: [
+      evoke Param { name: "wide", t: "int", pos }, evoke Param { name: "high", t: "int", pos }, evoke Param { name: "pixels", t: "float4[]", pos },
+    ], charms: [], maker: void, wards: [] });
   }
 }
 

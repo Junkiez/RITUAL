@@ -17,6 +17,8 @@ type Error struct {
 	Pos  Pos
 	Msg  string
 	File string // its path, or "" if there is only a text
+
+	Relic bool // for a warning: that something should not be used anymore
 }
 
 func (e *Error) Error() string {
@@ -117,10 +119,19 @@ type lexer struct {
 	off       int
 	line      int
 	lineStart int
+
+	// about the token that is being read, for study.go:
+	started bool
+	nl      bool
+	startAt int
+}
+
+func newLexer(src string, file int) *lexer {
+	return &lexer{file: file, src: strings.TrimPrefix(src, "\uFEFF"), line: 1}
 }
 
 func tokenize(src string, file int) []token {
-	lx := &lexer{file: file, src: strings.TrimPrefix(src, "\uFEFF"), line: 1}
+	lx := newLexer(src, file)
 	var toks []token
 	for {
 		t := lx.next()
@@ -193,6 +204,7 @@ func isDigit(c byte) bool      { return c >= '0' && c <= '9' }
 func (lx *lexer) next() token {
 	nl := lx.skipSpace()
 	t := token{pos: lx.pos(), nl: nl}
+	lx.started, lx.nl, lx.startAt = true, nl, lx.off
 	if lx.off >= len(lx.src) {
 		return t
 	}

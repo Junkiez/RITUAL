@@ -48,7 +48,7 @@ async function check() {
   mistake = res.mistake ?? null;
   const where = mistake && files.length > 1 ? mistake.path + ":" : "";
   if (mistake) say((mistake.line ? `${where}${mistake.line}:${mistake.col}: ` : "") + mistake.text, true);
-  else say([`Compiled to ${res.wasm.length.toLocaleString("en")} bytes in ${amount(res.ms)}`, ...res.warnings.map((w) => `warning: ${w}`)].join(" · "));
+  else say([`Compiled to ${res.wasm.length.toLocaleString("en")} bytes in ${amount(res.ms)}`, ...res.warnings.map((w) => `warning: ${w}`)].join("\n"));
   show();
   tabs();
   return mistake ? null : res.wasm;
@@ -75,9 +75,21 @@ function stop() {
   $("stop").disabled = true;
 }
 
+// Shows what the program beholds.
+function showPicture(picture) {
+  const canvas = $("picture");
+  [canvas.hidden, canvas.width, canvas.height] = [false, picture.width, picture.height];
+  canvas.getContext("2d").putImageData(picture, 0, 0);
+}
+
+function clearOutput() {
+  out.replaceChildren();
+  $("picture").hidden = true;
+}
+
 async function run() {
   stop();
-  out.replaceChildren();
+  clearOutput();
   const wasm = await check();
   if (!wasm) return;
   stop(); // another one may have started meanwhile
@@ -85,6 +97,7 @@ async function run() {
   $("stop").disabled = false;
   worker.onmessage = ({ data }) => {
     if (worker !== program) return;
+    if (data.picture) showPicture(data.picture);
     data.lines?.slice(-keep).forEach((line) => print(line));
     if (!data.done) return;
     if (data.error) print(data.error, "bad");
@@ -149,7 +162,7 @@ $("export").addEventListener("keydown", (e) => {
 async function compileItself() {
   $("self").disabled = true;
   stop();
-  out.replaceChildren();
+  clearOutput();
   try {
     const [files, own] = await Promise.all([
       fetch("sources.json").then((r) => r.json()),
@@ -337,7 +350,7 @@ function rename(file, tab) {
 
 const examples = {
   Candles: ["candles.rit"], Shapes: ["shapes.rit"], Omens: ["omens.rit"], Primes: ["primes.rit"],
-  "Moon (two files)": ["moon/main.rit", "moon/phases.rit"], "Coven (waiting)": ["coven.rit"], "Circle (learning)": ["circle.rit"],
+  Fireflies: ["fireflies.rit"], "Moon (two files)": ["moon/main.rit", "moon/phases.rit"], "Coven (waiting)": ["coven.rit"], "Circle (learning)": ["circle.rit"],
 };
 for (const name in examples) example.add(new Option(name));
 async function openExample() {

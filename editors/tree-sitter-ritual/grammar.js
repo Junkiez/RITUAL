@@ -25,7 +25,7 @@ module.exports = grammar({
     program: ($) => repeat(choice($.function_declaration, $.sigil_declaration, $.host_declaration, $.runes_declaration, $.archetype_declaration, $.spirit_declaration,
       $.enchantment_declaration, $.ward_declaration, $.curse, $.import_declaration, $._revealed, $.statement)),
 
-    _revealed: ($) => seq("reveal", choice($.runes_declaration, $.archetype_declaration, $.spirit_declaration, $.enchantment_declaration, $.ward_declaration,
+    _revealed: ($) => seq("reveal", choice($.runes_declaration, $.spirit_declaration, $.enchantment_declaration, $.ward_declaration,
       $.variable_declaration)),
     import_declaration: ($) => prec.right(seq(
       "summon", "{", commaSep($.imported), "}", "from", field("path", $.string), optional(";"))),
@@ -61,7 +61,7 @@ module.exports = grammar({
     runes_declaration: ($) => seq("runes", field("name", $.identifier), "{", commaSep($.rune), "}"),
     rune: ($) => $.identifier,
 
-    archetype_declaration: ($) => seq("archetype", field("name", $.identifier), "{", commaSep($.field), "}"),
+    archetype_declaration: ($) => seq(repeat($.charm), optional("reveal"), "archetype", field("name", $.identifier), "{", commaSep($.field), "}"),
     field: ($) => seq(field("name", $.identifier), optional($.type_annotation)),
 
     // spirit Shape { Circle, Box }
@@ -103,7 +103,7 @@ module.exports = grammar({
     _negative: ($) => seq("-", $.number),
     _rune_path: ($) => seq(field("object", $.identifier), ".", field("property", alias($.identifier, $.property_identifier))),
     void: () => "void",
-    chant_statement: ($) => seq("chant", choice(
+    chant_statement: ($) => seq(repeat($.charm), "chant", choice(
       $.block,
       seq($._condition, $.statement),
       seq("(", $._loop_clauses, ")", $.statement),

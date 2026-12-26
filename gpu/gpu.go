@@ -54,6 +54,7 @@ type Card struct {
 	buffers  [4]*wgpu.Buffer // a, b, c, and c for reading
 	sizes    [4]uint64
 	limit    uint64 // for a buffer
+	chants   chants
 	failures int
 	timer    *time.Timer
 }
@@ -358,6 +359,7 @@ func (c *Card) rest() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.free(bufferA, bufferB, bufferC, bufferBack)
+	c.chants.free()
 	c.device.Poll(true)
 }
 

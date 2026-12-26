@@ -1,0 +1,116 @@
+// Gradients through small vectors, like compiler/lanes_gradients.go, which explains them.
+
+summon { isVec, lanes, num } from "./types.rit";
+summon { Kernel, count, kernel, whole } from "./notation.rit";
+summon { Generator } from "./emit.rit";
+summon { laneOps } from "./lanes.rit";
+
+reveal immortal node = "#56"; // the address with the cell of the last value
+
+// Whether values of this type have a cell of their own.
+reveal ritual celled(t: words): thuth { give num(t) === "number" || isVec(t); }
+
+// The number for records that the given kernel goes through.
+reveal ritual adKind(g: Generator, back: words): number {
+  mortal i = g.adKinds.indexOf(back);
+  ask (i < 0) {
+    i = g.adKinds.length;
+    g.adKinds.push(back);
+  }
+  give i + 1;
+}
+
+// Code for each lane, with its number and offset.
+ritual perLane(n, body: words): words {
+  give range(n).map(i => " " + body.split("<i>").join(`${i}`).split("<at>").join(`${4 * i}`)).join("");
+}
+ritual cellIn(list: words): words { give `${list} if:i32 ${list} i32.load <at> else #0 end`; }
+ritual valueIn(v: words): words { give v + " f32x4.extract_lane <i> f64.promote_f32"; }
+
+// Compares two numbers for min and max; the first wins if both are the same.
+reveal immortal winner: tome<words, words> = { "min": "f64.le", "max": "f64.ge" };
+
+reveal ritual laneGradient(g: Generator, part: words[]): Kernel? {
+  immortal n = part.length > 1 ? whole(part[part.length - 1]) : 0;
+  immortal none = node + " #0 i32.store";
+  divine (part[0]) {
+    "ad_splat" => give kernel("v:v", "v", "c:i b:i", // (vector) -> the same; its cell is that of the number it was made of
+      `${node} i32.load =c c if #16 $alloc =b${perLane(4, "b c i32.store <at>")} ${node} b i32.store end v`);
+    "ad_part" => { // ad_part:lanes:at (list): takes the cells of the last value
+      immortal many = whole(part[1]);
+      give kernel("b:i", "", "c:i", `${node} i32.load =c b #${4 * n} + =b` + perLane(many, `b ${many > 1 ? cellIn("c") : "c"} i32.store <at>`));
+    }
+    "ad_packed" => give kernel("b:i", "", "", node + " b #0 b i32.load b i32.load 4 | b i32.load 8 | b i32.load 12 | select i32.store"); // (list): of the new vector
+    "ad_swizzle" => { // ad_swizzle:lane:lane...
+      mortal body = node + " i32.load =c c ! if return end #16 $alloc =b";
+      chant (immortal i := range(1, part.length)) body += ` b c i32.load ${4 * whole(part[i])} i32.store ${4 * i - 4}`;
+      give kernel("", "", "b:i c:i", body + " b $ad_packed");
+    }
+    "ad_lane" => give kernel("c:i", "", "", `${node} ${cellIn("c").split("<at>").join(`${4 * n}`)} i32.store`); // ad_lane:lane (list): that of a number in it
+    "ad_with" => give kernel("c:i x:i", "", "b:i", `#16 $alloc =b c if b c #16 memory.copy end b x i32.store ${4 * n} b $ad_packed`); // ad_with:lane (list, cell): of a vector with another number there
+    "ad_neg" => give kernel("v:v", "v", "c:i b:i", `v f32x4.neg =v ${node} i32.load =c c ! if v return end #16 $alloc =b` +
+      perLane(n, `c i32.load <at> f64.const 0 f64.const 0 f64.const 0 $ad_one:neg b ${node} i32.load i32.store <at>`) + ` ${node} b i32.store v`);
+    "ad_lanes" => give kernel("x:v y:v cx:i cy:i", "v", "r:v b:i", // ad_lanes:operator:lanes (x, y, their cells) -> the result
+      `x y ${laneOps[part[1]]} =r cx cy | ! if ${none} r return end #16 $alloc =b` +
+      perLane(n, `${cellIn("cx")} ${valueIn("x")} ${valueIn("y")} ${valueIn("r")} ${cellIn("cy")} $ad_two:${part[1]} b ${node} i32.load i32.store <at>`) + ` ${node} b i32.store r`);
+    "ad_each" => give kernel("v:v", "v", "c:i r:v b:i", // ad_each:function:lanes (vector): abs or sqrt
+      `v f32x4.${part[1]} =r ${node} i32.load =c c ! if r return end #16 $alloc =b` +
+      perLane(n, `${cellIn("c")} ${valueIn("v")} f64.const 0 ${valueIn("r")} $ad_one:${part[1]} b ${node} i32.load i32.store <at>`) + ` ${node} b i32.store r`);
+    "ad_pick" => give kernel("x:v y:v cx:i cy:i", "v", "b:i", // ad_pick:min or max:lanes (x, y, their cells): each lane has the cell of the winner
+      `${none} cx cy | if #16 $alloc =b` +
+      perLane(n, `b ${cellIn("cx")} ${cellIn("cy")} ${valueIn("x")} ${valueIn("y")} ${winner[part[1]]} select i32.store <at>`) + ` b $ad_packed end x y f32x4.${part[1]}`);
+    "ad_best" => { // ad_best:min or max:lanes (vector, its cells) -> that number
+      mortal body = `v f32x4.extract_lane 0 f64.promote_f32 =r ${cellIn("c").split("<at>").join("0")} =b`;
+      chant (immortal i := range(1, n)) {
+        body += ` ${valueIn("v")} =x b ${cellIn("c")} r x ${winner[part[1]]} select =b r x f64.${part[1]} =r`.split("<i>").join(`${i}`).split("<at>").join(`${4 * i}`);
+      }
+      give kernel("v:v c:i", "f", "r:f x:f b:i", `${body} ${node} b i32.store r`);
+    }
+    "ad_vdot" => { // ad_vdot:lanes (x, y, their cells) -> x @ y
+      immortal rest = range(1, n).map(i => ` r f32x4.extract_lane ${i} f32.add`).join("");
+      give kernel("x:v y:v cx:i cy:i", "f", "r:v b:i", "x y f32x4.mul =r cx cy | if" +
+        perLane(n, `b ${cellIn("cx")} ${valueIn("x")} ${cellIn("cy")} ${valueIn("y")} $ad_sum =b`) + ` end ${node} b i32.store r f32x4.extract_lane 0${rest} f64.promote_f32`);
+    }
+    "ad_sum" => give kernel("c:i cx:i x:f cy:i y:f", "i", "p:i", // (cell, cell of x, x, cell of y, y) -> that of the first number + x * y
+      `cx x y f64.const 0 cy $ad_two:* ${node} i32.load =p c f64.const 0 f64.const 0 f64.const 0 p $ad_two:+ ${node} i32.load`);
+    "ad_mat_vec", "ad_vec_mat" => { // (matrix, vector) -> matrix @ vector, or the other way around
+      immortal turned = part[0] === "ad_vec_mat";
+      immortal row = turned ? 4 : 16;
+      immortal column = turned ? 16 : 4;
+      mortal body = `${turned ? "v m $vec_mat" : "m v $mat_vec"} =r ${node} i32.load =c m $ad_on c | ! if ${none} r return end #16 $alloc =b`;
+      chant (immortal i := range(4)) {
+        body += " #0 =s";
+        chant (immortal k := range(4)) {
+          body += ` m m .data #${row * i + column * k} + :p $ad_elem:2 s ${node} i32.load p f32.load f64.promote_f32 ` +
+            `${cellIn("c").split("<at>").join(`${4 * k}`)} v f32x4.extract_lane ${k} f64.promote_f32 $ad_sum =s`;
+        }
+        body += ` b s i32.store ${4 * i}`;
+      }
+      give kernel("m:i v:v", "v", "r:v c:i b:i s:i p:i", `${body} ${node} b i32.store r`);
+    }
+    "ad_row" => give kernel("m:i i:f", "", "b:i p:i", // (float4x4, row)
+      `m $ad_on ! if ${none} return end #16 $alloc =b m .data i i32.trunc_sat_f64_u #4 << + =p` +
+      perLane(4, `m p #<at> + $ad_elem:2 b ${node} i32.load i32.store <at>`) + ` ${node} b i32.store`);
+    "ad_rows" => { // (float4x4, the cells of its rows) -> the same float4x4
+      mortal body = "a b | c | d | ! if m return end #64 $alloc =k";
+      chant (immortal i, r of ["a", "b", "c", "d"]) body += ` ${r} if k #${16 * i} + ${r} #16 memory.copy end`;
+      give kernel("m:i a:i b:i c:i d:i", "i", "k:i", `${body} #${adKind(g, "back_rows")} m #0 #0 #0 f64.const 0 f64.const 0 k $ad_push m #1 $ad_put m`);
+    }
+    "back_rows" => give kernel("r:i", "", "g:i k:i i:i c:i", "r i32.load 8 $ad_val =g g #3 < if return end r i32.load 40 =k" +
+      count("i", "#16", "k i #2 << + i32.load =c c if c c f64.load g .data i #2 << + f32.load f64.promote_f32 f64.add f64.store end"));
+    "ad_vfield" => give kernel("p:i", "", "b:i", // ad_vfield:lanes (address of a small vector)
+      `${none} p $ad_seen:${n} ! if return end #16 $alloc =b` + perLane(n, "b p #<at> + $ad_val i32.store <at>") + ` ${node} b i32.store`);
+    "ad_seen" => give kernel("p:i", "i", "", perLane(n, "p #<at> + $ad_val") + range(n - 1).map(_ => " |").join("")); // ad_seen:lanes (address of a small vector) -> whether a lane has a cell
+    "ad_vstore" => give kernel("p:i", "", "c:i", // the same, after storing one there
+      `${node} i32.load =c c p $ad_seen:${n} | if` + perLane(n, `p #<at> + ${cellIn("c")} $ad_put`) + " end");
+
+    // ---- The first argument ----
+
+    "ad_begin" => give kernel("p:i to:i", "i", "o:i b:i", // ad_begin:lanes (address, or 0; where the gradient goes) -> the list of its cells
+      "#32 $alloc =o #16 $alloc =b" + perLane(n, "b o #<at> #1 << + i32.store <at> p if p #<at> + b i32.load <at> $ad_put end") +
+      ` #${adKind(g, `back_out:${n}`)} o to #0 #0 f64.const 0 f64.const 0 #0 $ad_push b`);
+    "back_out" => give kernel("r:i", "", "o:i to:i", "r i32.load 8 =o r i32.load 12 =to" + // the last thing that happens: the gradient becomes floats
+      perLane(n, "to o #<at> #1 << + f64.load f32.demote_f64 f32.store <at>"));
+    else => give void;
+  }
+}

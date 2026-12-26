@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image"
 	"io"
 	"math"
 	"os"
@@ -50,16 +51,23 @@ type Options struct {
 	// be as much as MaxMemory.
 	Cores int
 
-	// Accelerator is a graphics card for big multiplications of matrices, such as
-	// gpu.Default; none if nil. It is only used where it turns out to be faster than
+	// Accelerator is a graphics card for big multiplications of matrices and chants
+	// with @gpu, such as gpu.Default; none if nil. It is only used where it turns out to be faster than
 	// the processor, unless AlwaysAccelerate is set. The last digits of the results
 	// can differ from those of the processor.
 	Accelerator      Accelerator
 	AlwaysAccelerate bool
+
+	// Behold gets the pictures that the program shows with behold(). It must not call
+	// the program.
+	Behold func(picture *image.RGBA)
+
+	// Warn gets a message if a chant with @gpu does not work on the graphics card.
+	Warn func(message string)
 }
 
-// Accelerator multiplies matrices. Package gpu has one. It is used by several
-// goroutines if several programs have it.
+// Accelerator multiplies matrices, and may be a Chanter as well. Package gpu has one. It
+// is used by several goroutines if several programs have it.
 type Accelerator interface {
 	// Open prepares it, or says why it cannot be used. It is called before each use.
 	Open() error
@@ -96,6 +104,10 @@ type Program struct {
 	timers    timers
 	heap      heap
 	team      team
+	chants    []chantState
+	cards     cards
+	warn      func(string)
+	behold    func(*image.RGBA)
 	maxMemory int             // in bytes
 	unusable  error           // why nothing can run anymore
 	running   context.Context // of the innermost call into the module; its end kills that
@@ -145,7 +157,7 @@ func Load(ctx context.Context, wasm []byte, opts Options) (_ *Program, err error
 	if err != nil {
 		return nil, err
 	}
-	p := &Program{types: types, running: quick, stdout: opts.Stdout, started: time.Now(), roots: map[uint32]*root{}}
+	p := &Program{warn: opts.Warn, behold: opts.Behold, types: types, running: quick, stdout: opts.Stdout, started: time.Now(), roots: map[uint32]*root{}}
 	if p.stdout == nil {
 		p.stdout = os.Stdout
 	}
@@ -192,6 +204,9 @@ func (p *Program) Close() error {
 	defer p.mu.Unlock()
 	p.timers.stop()
 	p.fail(errors.New("the program was closed"))
+	for len(p.cards.lists) > 0 {
+		p.dropCard(p.cards.lists[0])
+	}
 	return p.runtime.Close(context.Background())
 }
 
@@ -346,6 +361,9 @@ func (p *Program) enter(ctx context.Context, fn func() error) error {
 	p.depth++
 	p.since = p.now()
 	err = fn()
+	if p.depth > 1 { // the ritual underneath may be in the middle of using a list
+		err = cmp.Or(p.fetch(0, everything), err)
+	}
 	if p.unusable == nil {
 		p.setU32(current, below)
 		p.busy(below, ^uint32(0))
@@ -630,6 +648,26 @@ func (p *Program) env(name string) api.GoModuleFunc {
 		return func(_ context.Context, _ api.Module, stack []uint64) {
 			stack[0] = str(formatOfType(api.DecodeF64(stack[0]), t))
 		}
+	case "gpu":
+		return func(_ context.Context, _ api.Module, stack []uint64) {
+			done := p.chant(int(uint32(stack[0])), uint32(stack[1]) != 0)
+			stack[0] = 0
+			if done {
+				stack[0] = 1
+			}
+		}
+	case "settle":
+		return func(_ context.Context, _ api.Module, stack []uint64) {
+			if err := p.fetch(uint32(stack[0]), uint32(stack[1])); err != nil {
+				stop(err)
+			}
+		}
+	case "behold":
+		return func(_ context.Context, _ api.Module, stack []uint64) {
+			if err := p.present(uint32(stack[0]), int(int32(stack[1]))); err != nil {
+				stop(err)
+			}
+		}
 	case "cores":
 		return func(_ context.Context, _ api.Module, stack []uint64) {
 			done := p.cores(uint32(stack[0]), uint32(stack[1]), uint32(stack[2]), uint32(stack[3]), uint32(stack[4]), uint32(stack[5]))
@@ -675,7 +713,7 @@ func (p *Program) env(name string) api.GoModuleFunc {
 			if err != nil {
 				stop(err)
 			}
-			slot, err := low.alloc(8)
+			slot, err := low.alloc(int(sizeOf(t)))
 			if err != nil {
 				stop(err)
 			}

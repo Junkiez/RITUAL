@@ -65,6 +65,9 @@ func (f *Func) title() string {
 	if f.op != "" {
 		return "sigil '" + f.Name + "'"
 	}
+	if f.kind == "archetype" {
+		return "archetype '" + f.Name + "'"
+	}
 	return "ritual '" + f.Name + "'"
 }
 
@@ -122,6 +125,9 @@ func (c *checker) overloads(op string, operands ...Type) bool {
 // a vector, unless that is an archetype with a sigil for number[].
 func (c *checker) listHint(op string, x Expr, other Type, left bool) Type {
 	t := literal(x)
+	if other.isVec() && t == "float[]" {
+		return other
+	}
 	if own := c.archetypes[string(other)] != nil; other == String || !own && !isGridOp(op) {
 		return ""
 	} else if own && t != "" {
@@ -198,7 +204,7 @@ func (g *generator) hold(h *Held, x Expr) func() {
 	val, cell := g.temp(x.typ()), -1
 	g.expr(x)
 	g.op("local.set", val)
-	if g.taping && x.typ() == Number {
+	if g.taping && x.typ().celled() {
 		cell = g.temp(Boolean)
 		g.loadCell(cell)
 	}

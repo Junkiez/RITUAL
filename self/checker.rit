@@ -5,11 +5,15 @@ summon { Kind, Pos, Problem, Token, tokenize } from "./lexer.rit";
 summon {
   Archetype, ArchetypeLit, Arm, ArrayLit, Assign, Binary, Block, Call, Capture, Coven, Curse, Declarator, Divine, Doom, Expr, ExprStmt, Falter, FieldInit,
   Flow, For, ForOf, Func, Ident, If, Index, Is, Lambda, Logical, Member, NumLit, Pass, Program, Return, Runes, Salvage, Stmt, StrLit, Template, Unary, Var,
-  VarDecl, Branch, arrayLit, archetypeLit, assign, boolLit, declarator, held, ident, indexed, logical, makeCall, member, strLit, title, update
+  VarDecl, Branch, arrayLit, archetypeLit, assign, boolLit, declarator, held, ident, indexed, isA, logical, makeCall, member, strLit, title, update
 } from "./tree.rit";
-summon { aliased, artifact, base, elem, gridOf, isArray, isGrid, isMarked, isMaybe, isSmall, isTome, mark, maxRank, nothing, num, rankOf } from "./types.rit";
-summon { bad, key, typeNamed } from "./program.rit";
+summon {
+  aliased, artifact, base, elem, gridOf, isArray, isFixed, isGrid, isMarked, isMaybe, isSmall, isTome, isVec, lanes, mark, mat4, maxRank, nothing, num, rankOf,
+  vision
+} from "./types.rit";
+summon { bad, key, typeNamed, useVision, warn } from "./program.rit";
 summon { allEnd, diverts } from "./walk.rit";
+summon { constantOf, isWhole, mathConst, result32, round32 } from "./whole.rit";
 summon { expr as parseExpr, loadReady, makeInstance, makeParser, statement, tome_ } from "./parser.rit";
 summon {
   Caught, Checker, Fact, Gradient, Scope, addTo, becomes, both, changedIn, compared, declareSpirits, enter, entryOf, fieldOf, finished, funcNamed, hidden, holdsTome,
@@ -26,16 +30,14 @@ reveal immortal mathHost: tome<words, number> = {
   "sin": 1, "cos": 1, "tan": 1, "asin": 1, "acos": 1, "atan": 1, "atan2": 2, "exp": 1, "log": 1, "log2": 1, "log10": 1, "pow": 2, "random": 0, "round": 1,
   "sign": 1, "hypot": 2, "cbrt": 1
 };
-reveal immortal mathConst: tome<words, number> = {
-  "PI": 3.141592653589793, "E": 2.718281828459045, "SQRT2": 1.4142135623730951, "LN2": 0.6931471805599453, "LN10": 2.302585092994046
-};
+
 
 // ---- The program ----
 
 reveal ritual check(p: Program): Checker falters Problem {
   immortal c = evoke Checker {
     prog: p, funcs: {}, sigils: {}, runes: {}, archetypes: {}, spirits: {}, globals: [], mathUsed: {}, formats: {}, tensors: no,
-    fn: p.main, scope: evoke Scope { vars: {}, parent: void }, loops: 0, caught: void, burying: no, arms: [], buries: [], matmul: no, gradients: [], instances: 0, known: [], changes: {},
+    fn: p.main, scope: evoke Scope { vars: {}, parent: void }, loops: 0, caught: void, burying: no, arms: [], buries: [], matmul: no, gradients: [], gpu: [], shaded: no, scripts: [], beholds: no, instances: 0, known: [], changes: {},
   };
   chant (immortal r of p.runes) c.runes[r.name] = r;
   chant (immortal r of p.archetypes) {
@@ -68,6 +70,7 @@ reveal ritual check(p: Program): Checker falters Problem {
       noTomes(c, f.result, f.pos, "go to JavaScript or come from there");
     }
     noTomes(c, f.falters, f.pos, "be the reason of a falter");
+    ask (isVec(f.falters)) falter bad(f.pos, `a ${f.falters} cannot be the reason of a falter; put it in an archetype`);
   }
   give c;
 }
@@ -162,13 +165,16 @@ ritual stmt(c: Checker, s: Stmt) falters Problem {
       immortal start = d.start;
       ask (start !== void) {
         immortal it = expr(c, start, t);
-        ask (t === "") t = it;
+        ask (t === "") t = x.fixed && it === "number" && (start.from === "int" || start.from === "float") ? start.from : it;
         ask (t === nothing) falter bad(d.pos, `say what '${d.name}' is if it is not void, like this: mortal ${d.name}: words? = void`);
         want(c, start, t);
       }
       else ask (x.fixed) falter bad(d.pos, `immortal '${d.name}' needs a value`);
-      else ask (!isMaybe(t) && (t === "" || isArray(t) || isDeclared(t) || t.endsWith("]"))) falter bad(d.pos, `mortal '${d.name}' needs a value (only number, thuth and words have a default)`);
-      d.v = enter(c, d.name, d.pos, t, x.fixed);
+      else ask (!isMaybe(t) && (t === "" || isArray(t) || isDeclared(t) || isFixed(t) || t.endsWith("]"))) falter bad(d.pos, `mortal '${d.name}' needs a value (only number, thuth and words have a default)`);
+      immortal v = enter(c, d.name, d.pos, t, x.fixed);
+      ask (x.fixed && d.t === "" && t === "number" && start !== void) v.value = constantOf(start);
+      ask (x.fixed) v.start = start;
+      d.v = v;
     }
     ExprStmt x => {
       any(c, x.x, "");
@@ -199,6 +205,7 @@ ritual stmt(c: Checker, s: Stmt) falters Problem {
     }
     DoWhile x => { x.outer = loopBody(c, x.body); cond(c, x.cond); }
     For x => {
+      ask (x.gpu !== void) c.gpu.push(x);
       push(c);
       immortal before = c.known;
       ask (immortal init := x.init) stmt(c, init);
@@ -223,6 +230,7 @@ ritual stmt(c: Checker, s: Stmt) falters Problem {
 }
 
 ritual chantOver(c: Checker, s: ForOf) falters Problem {
+  ask (s.gpu !== void) c.gpu.push(s);
   ask (isFlow(c, s.x)) { chantFlow(c, s); give; }
   immortal t = expr(c, s.x, s.decl.t + "[]");
   solid(s.x.pos, t);
@@ -232,9 +240,9 @@ ritual chantOver(c: Checker, s: ForOf) falters Problem {
   ask (s.decl.t !== "" && s.decl.t !== elem(t) && s.decl.t !== num(elem(t))) falter bad(s.decl.pos, `the array holds ${elem(t)}, not ${s.decl.t}`);
   push(c);
   ask (immortal i := s.index) {
-    ask (i.t !== "" && i.t !== "number") falter bad(i.pos, `the index is a number, not ${i.t}`);
+    ask (i.t !== "" && i.t !== "number" && i.t !== "int") falter bad(i.pos, `the index is a number, not ${i.t}`);
     ask (i.name === "_") s.index = void;
-    else i.v = enter(c, i.name, i.pos, "number", s.fixed);
+    else i.v = enter(c, i.name, i.pos, i.t === "" ? "number" : i.t, s.fixed);
   }
   s.decl.v = enter(c, s.decl.name, s.decl.pos, elem(t), s.fixed);
   s.outer = loopBody(c, s.body);
@@ -288,6 +296,7 @@ ritual faltering(c: Checker, s: Falter) falters Problem {
   immortal t = expr(c, s.x, f.falters);
   ask (c.caught === void && f.outer === void && !c.burying && f.falters !== t) {
     ask (f.name === "$main" || f.kind === "curse") falter bad(s.pos, "only a ritual can falter; use doom here");
+    ask (f.kind === "archetype" && f.falters === "") falter bad(s.pos, "'evoke' only falters if a ward of the archetype does; use doom here");
     ask (f.falters !== "") falter bad(s.x.pos, `${title(f)} falters with ${f.falters}, not ${t}`);
     immortal what = f.kind === "" ? "ritual" : f.kind;
     falter bad(s.pos, `${what} '${f.name}' has to say that it falters: ${what} ${f.name}(...) falters ${t}`);
@@ -342,7 +351,7 @@ ritual seenIn(v: Var, f: Func): Var {
   ask (v.global || v.fn === f || around === void) give v;
   immortal from = seenIn(v, around);
   chant (immortal cp of f.captures) ask (cp.from === from) give cp.to;
-  immortal to = evoke Var { name: v.name, t: v.t, fixed: v.fixed, global: no, index: f.locals.length, fn: f, captured: yes };
+  immortal to = evoke Var { name: v.name, t: v.t, fixed: v.fixed, global: no, index: f.locals.length, fn: f, captured: yes, whole: 0, value: v.value, start: void };
   f.locals.push(v.t);
   f.captures.push(evoke Capture { from, to });
   give to;
@@ -446,7 +455,7 @@ ritual giveFromArm(c: Checker, s: Return) falters Problem {
 ritual accepts(c: Checker, e: Expr, t: words): thuth falters Problem {
   ask (becomes(c, e.t, t)) give yes;
   ask (num(t) !== "number" || e.t !== "number") give no;
-  ask (t !== "number" && e.from !== t) e.to = t;
+  ask (t !== "number" && e.from !== t && !(t === "int" && isWhole(e.from))) e.to = t;
   give yes;
 }
 
@@ -488,7 +497,7 @@ ritual truthy(c: Checker, e: Expr, t: words) falters Problem {
   solid(e.pos, t);
   ask (c.spirits.has(t)) falter bad(e.pos, `${t} is neither yes nor no; ask what it is: x is ${c.spirits[t].of[0].name}`);
   ask (c.archetypes.has(t)) falter bad(e.pos, `${t} is neither yes nor no; ask about one of its fields`);
-  ask (isDeclared(t)) falter bad(e.pos, `${t} is neither yes nor no; compare it with ===`);
+  ask (isDeclared(t) || isFixed(t)) falter bad(e.pos, `${t} is neither yes nor no; compare it with ===`);
 }
 
 // Checks an expression that must have a value. The hint is the type that would be good
@@ -503,7 +512,7 @@ ritual any(c: Checker, e: Expr, hint: words): words falters Problem {
   ask (e.done) give e.t;
   immortal t = infer(c, e, hint);
   e.t = t;
-  ask (isTensor(t)) c.tensors = yes;
+  ask (isTensor(t) || t === mat4) c.tensors = yes;
   ask (e.from === "float") c.formats["FLOAT"] = yes;
   ask (e.from === "half") c.formats["HALF"] = yes;
   give t;
@@ -523,6 +532,12 @@ ritual infer(c: Checker, e: Expr, hint: words): words falters Problem {
     }
     ArrayLit x => {
       ask (isGrid(hint)) give gridLit(c, x, hint);
+      ask (isVec(hint)) give pack(c, x.pos, hint, x.elems, yes);
+      ask (hint === mat4) {
+        gridLit(c, x, "float[,]");
+        ask (immortal dims := x.dims) ask (dims[0] !== 4 || dims[1] !== 4) falter bad(x.pos, `a float4x4 has 4 rows with 4 numbers each, not ${dims[0]} with ${dims[1]}`);
+        give mat4;
+      }
       mortal one = isArray(hint) ? elem(hint) : "";
       chant (immortal v of x.elems) {
         immortal t = expr(c, v, one);
@@ -553,8 +568,9 @@ ritual infer(c: Checker, e: Expr, hint: words): words falters Problem {
         give by.t;
       }
 
-      ask (x.op === "-" && isFloats(t)) give t;
+      ask (x.op === "-" && (isFloats(t) || isFixed(t))) give t;
       want(c, x.x, "number");
+      ask (x.x.from === "int" || x.x.from === "float" && x.op !== "~") x.from = x.x.from;
       give "number";
     }
     Binary x => give binaryOf(c, x);
@@ -569,10 +585,14 @@ ritual infer(c: Checker, e: Expr, hint: words): words falters Problem {
       immortal wanted = hint === "" ? t : hint;
       immortal u = expr(c, x.nay, wanted);
       c.known = before;
-      ask (t === u) give t;
-      immortal one = joined(c, t, u, wanted);
-      ask (one === "") falter bad(x.pos, `both branches of '?:' must have the same type, got ${t} and ${u}`);
-      give one;
+      ask (t !== u) {
+        immortal one = joined(c, t, u, wanted);
+        ask (one === "") falter bad(x.pos, `both branches of '?:' must have the same type, got ${t} and ${u}`);
+        give one;
+      }
+      immortal of_ = round32([x.yea, x.nay]);
+      ask (of_ !== "") x.from = of_;
+      give t;
     }
     Assign x => give assigning(c, x, hint);
     Update x => {
@@ -584,8 +604,13 @@ ritual infer(c: Checker, e: Expr, hint: words): words falters Problem {
         x.swap = evoke Flow { body: change.before, out: inside };
         give "number";
       }
+      ask (immortal flow := guarded(c, x.target, x.pos, x.op, void, x.prefix)) {
+        x.swap = flow;
+        ask (immortal out := flow.out) x.from = out.from;
+        give "number";
+      }
       immortal t = target(c, x.target);
-      ask (t !== "number") falter bad(x.pos, `expected number, got ${t}`);
+      ask (t !== "number" || x.target.swap !== void) falter bad(x.pos, `expected number, got ${t}`);
       x.target.to = x.target.from;
       give "number";
     }
@@ -681,7 +706,7 @@ ritual runesNamed(c: Checker, e: Expr): Runes? {
 }
 
 ritual archetypeOf(c: Checker, e: ArchetypeLit): words falters Problem {
-  immortal t = typeNamed(c.prog, e.name, e.pos);
+  immortal t = e.bare ? e.name : typeNamed(c.prog, e.name, e.pos);
   ask (!c.archetypes.has(t)) falter bad(e.pos, `no archetype is named '${e.name}'`);
   immortal r = c.archetypes[t];
   immortal given = r.fields.map(_ => no);
@@ -700,7 +725,120 @@ ritual archetypeOf(c: Checker, e: ArchetypeLit): words falters Problem {
   }
   immortal i = given.indexOf(no);
   ask (i >= 0) falter bad(e.pos, `this ${r.name} is missing '${r.fields[i].name}'`);
+  ask (immortal by := r.maker) ask (!e.bare) make(c, e, r, by);
   give t;
+}
+
+// ---- Enchantments and wards on archetypes; see compiler/charms.go ----
+
+// Turns "evoke Hero { }", which has been checked, into a call of its enchantments and wards.
+ritual make(c: Checker, e: ArchetypeLit, r: Archetype, by: Func) falters Problem {
+  ask (by.falters !== "") mayFalter(c, e.pos, by.falters, `'evoke ${r.name}'`);
+  immortal body: Stmt[] = [];
+  immortal args: Expr[] = e.fields.map(f => f.value);
+  mortal sorted = yes;
+  chant (immortal i, f of e.fields) ask (f.index !== i) sorted = no;
+  ask (!sorted) chant (immortal f of e.fields) { // the values still come in the order they are written in
+    immortal v = hidden(c, r.fields[f.index].t);
+    body.push(setTo(v, f.value));
+    args[f.index] = useVar(v);
+  }
+  immortal made = makeCall(e.pos, ident(nowhere, r.name), args);
+  made.t = r.name;
+  made.fn = by;
+  e.swap = evoke Flow { body, out: made };
+}
+
+// A ward that a change of a field has to pass. It has a kind if the field is one of a
+// spirit, and only that archetype has the ward.
+archetype Guard { kind: words, ward: Func }
+
+ritual guardsOf(r: Archetype, kind: words, field: words): Guard[] {
+  give r.wards.filter(w => w.params.length === 0 || w.params.some(prm => prm.name === field)).map(w => evoke Guard { kind, ward: w });
+}
+ritual guards(c: Checker, t: words, field: words): Guard[] {
+  ask (c.archetypes.has(t)) give guardsOf(c.archetypes[t], "", field);
+  immortal out: Guard[] = [];
+  ask (immortal s := spiritOf(c, t)) chant (immortal o of s.of) chant (immortal one of guardsOf(c.archetypes[o.t], o.t, field)) out.push(one);
+  give out;
+}
+
+// Field i of the archetype or spirit in a variable, which is known to be of that kind.
+ritual heldField(o: Var, kind: words, place: Member, name: words, t: words, i): Expr {
+  immortal x = useVar(o);
+  ask (kind !== "") x.t = kind;
+  immortal m = member(place.pos, x, name);
+  m.field = i;
+  m.t = readFrom(m, t);
+  give finished(m);
+}
+// The variable with the new value, or the lane of it that changes.
+ritual heldValue(c: Checker, n: Var, pos: Pos, lane: words): Expr falters Problem {
+  immortal x = ident(pos, n.name);
+  x.v = n;
+  x.t = readFrom(x, n.t);
+  finished(x);
+  ask (lane === "") give x;
+  immortal m = member(pos, x, lane);
+  expr(c, m, "");
+  give finished(m);
+}
+
+// Checks an assignment or ++ whose target is a field with a ward, and gives what to do
+// instead, or void for any other. For ++, the value is void.
+ritual guarded(c: Checker, to: Expr, pos: Pos, op: words, value: Expr?, prefix: thuth): Flow? falters Problem {
+  ask (!c.prog.warded || !(to is Member)) give void;
+  expr(c, to, "");
+  finished(to);
+  immortal under = to.x;
+  immortal lane = to.lanes.length > 0 ? to.name : "";
+  ask (lane !== "" && !(under is Member)) give void;
+  immortal place: Member = lane !== "" && under is Member ? under : to;
+  ask (place.field < 0) give void;
+  immortal of_ = base(place.x.t);
+  immortal all = guards(c, of_, place.name);
+  ask (all.length === 0) give void;
+  target(c, to);
+
+  immortal o = hidden(c, of_);
+  immortal t = place.from === "" ? place.t : place.from;
+  immortal n = hidden(c, t);
+  immortal body = [setTo(o, place.x), setTo(n, heldField(o, "", place, place.name, t, place.field))];
+  mortal out = heldValue(c, n, to.pos, lane);
+  immortal goal = heldValue(c, n, to.pos, lane);
+  immortal inner: Expr = value === void ? update(pos, op, prefix, goal) : assign(pos, op, goal, value);
+  immortal it = expr(c, inner, "");
+  ask (value === void && !prefix) { // x++ gives what was there
+    immortal was = hidden(c, it);
+    body.push(setTo(was, inner));
+    out = useVar(was);
+  } else body.push(evoke ExprStmt { x: inner });
+  chant (immortal one of all) {
+    immortal by = one.ward;
+    immortal r = c.archetypes[one.kind === "" ? of_ : one.kind];
+    immortal args: Expr[] = [];
+    chant (immortal prm of by.params) {
+      immortal i = fieldOf(r, prm.name);
+      args.push(prm.name === place.name ? useVar(n) : heldField(o, one.kind, place, prm.name, r.fields[i].t, i));
+    }
+    immortal made = makeCall(pos, ident(nowhere, by.name), args);
+    made.t = "void";
+    made.fn = by;
+    ask (by.falters !== "") mayFalter(c, pos, by.falters, `ward '${by.name}'`);
+    immortal s = evoke ExprStmt { x: made };
+    ask (one.kind === "") { body.push(s); continue; }
+    immortal is_ = isA(pos, useVar(o), one.kind);
+    is_.t = "thuth";
+    is_.kind = one.kind;
+    is_.tag = c.prog.tags.get(one.kind, 0);
+    body.push(evoke If { cond: is_, then: s, other: void, divined: void });
+  }
+  immortal there = heldField(o, "", place, place.name, t, place.field);
+  there.to = there.from;
+  immortal store = assign(pos, "", there, useVar(n));
+  store.t = readFrom(store, t);
+  body.push(evoke ExprStmt { x: store });
+  give evoke Flow { body, out };
 }
 
 ritual memberOf(c: Checker, e: Member): words falters Problem {
@@ -720,7 +858,7 @@ ritual memberOf(c: Checker, e: Member): words falters Problem {
     e.field = shared(c, s, e.name, e.pos);
     give readFrom(e, c.archetypes[s.of[0].t].fields[e.field].t);
   }
-  ask (isTome(t) && e.pos.file !== c.prog.ready) {
+  ask (isTome(t) && (c.prog.ready === 0 || e.pos.file !== c.prog.ready)) {
     ask (e.name !== "length") falter bad(e.pos, `a tome has no property '${e.name}', only length; for an entry, write: tome["${e.name}"]`);
     e.x = fieldAt(e.pos, e.x, c.archetypes[t], 0);
     give "number";
@@ -730,12 +868,91 @@ ritual memberOf(c: Checker, e: Member): words falters Problem {
     ask (e.field < 0) falter bad(e.pos, `archetype '${t}' has no field '${e.name}'`);
     give readFrom(e, c.archetypes[t].fields[e.field].t);
   }
+  ask (isVec(t)) {
+    e.lanes = lanesNamed(e.name, t);
+    ask (e.lanes.length === 0) {
+      immortal all = t === "float2" ? "x and y" : t === "float3" ? "x, y and z" : "x, y, z and w";
+      falter bad(e.pos, `${t} has no '${e.name}', only ${all}, or several of them, such as ${"xyzw".substring(0, lanes(t))}`);
+    }
+    give e.lanes.length === 1 ? readFrom(e, "float") : `float${e.lanes.length}`;
+  }
   ask (isGrid(t)) {
     ask (e.name === "shape") give "number[]";
     ask (e.name === "length" || rankOf(t) === 2 && (e.name === "rows" || e.name === "columns")) give "number";
   }
   ask (e.name === "length" && (t === "words" || isArray(t))) give "number";
   falter bad(e.pos, `${t} has no property '${e.name}'`);
+}
+
+// Reads the name of one or more lanes, such as x or zyx; gives none if t does not have them.
+ritual lanesNamed(name: words, t: words): number[] {
+  ask (name.length <= 4) chant (immortal names of ["xyzw", "rgba"]) {
+    immortal own = names.substring(0, lanes(t));
+    immortal out = range(name.length).map(i => own.indexOf(name[i]));
+    ask (!out.includes(-1)) give out;
+  }
+  give [];
+}
+
+// Checks float3(1, 2, 3), float3(0), float4(v, 1) and [1, 2, 3] where a float3 is wanted.
+ritual pack(c: Checker, pos: Pos, t: words, parts: Expr[], list: thuth): words falters Problem {
+  mortal n = 0;
+  chant (immortal x of parts) {
+    immortal u = expr(c, x, "");
+    ask (!isVec(u) || list) { want(c, x, "number"); n++; }
+    n += lanes(u);
+  }
+  ask (n !== lanes(t) && (list || n !== 1)) falter bad(pos, `a ${t} has ${lanes(t)} numbers, got ${n}`);
+  give t;
+}
+
+// Checks float4x4(rows), with 4 rows that are float4, or a matrix.
+ritual packMatrix(c: Checker, e: Call): words falters Problem {
+  ask (e.args.length === 1) need(c, e.args[0], e.args[0].done || listed(e.args[0]) === "" ? "float[,]" : mat4);
+  else ask (e.args.length === 4) chant (immortal a of e.args) need(c, a, "float4");
+  else falter bad(e.pos, "float4x4() takes 4 rows, each a float4, or a matrix");
+  give mat4;
+}
+
+// The type of an operator if there is a small vector or a float4x4.
+ritual smallOperated(op: words, l: words, r: words, pos: Pos): words falters Problem {
+  immortal both4 = l === mat4 && r === mat4;
+  ask (op === "@") {
+    ask (isVec(l) && l === r) give "number";
+    ask (l === mat4 && (r === mat4 || r === "float4")) give r;
+    ask (l === "float4" && r === mat4) give l;
+    ask (l === mat4 && r === "float3") falter bad(pos, "a float4x4 needs a float4: use float4(v, 1) for a place, or float4(v, 0) for a direction");
+  }
+  immortal times = op === "*" || op === "/";
+  ask ((l === r || l === "number" || r === "number") && (op === "+" || op === "-" || times && !both4) && !(l === "number" && r === mat4 && op === "/")) {
+    give l === "number" ? r : l;
+  }
+  immortal hint = both4 && op === "*" ? "; to multiply matrices, use @"
+    : isTensor(l) || isTensor(r) ? "; a float4x4 becomes a matrix with copy(), and a matrix a float4x4 with float4x4(m)" : "";
+  falter bad(pos, `operator '${op}' cannot be applied to ${l} and ${r}${hint}`);
+}
+
+// Checks the functions that also work lane by lane, such as max(v, 0). Gives "" if there is no
+// small vector among the arguments.
+ritual laneCall(c: Checker, e: Call, name: words): words falters Problem {
+  ask (!["abs", "sqrt", "floor", "round", "min", "max", "clamp"].includes(name)) give "";
+  immortal two = name === "min" || name === "max";
+  mortal t = "";
+  chant (immortal i, a of e.args) ask (i === 0 || i === 1 && two) { // the others are numbers for a vector
+    ask (listed(a) !== "") continue;
+    immortal u = expr(c, a, "");
+    ask (isVec(u) && t === "") t = u;
+  }
+  ask (t === "") give "";
+  immortal low = name === "clamp" ? 3 : 1;
+  immortal high = name === "clamp" ? 3 : two ? 2 : 1;
+  ask (e.args.length < low || e.args.length > high) {
+    immortal usage = two ? `${name}(v), ${name}(v, w) or ${name}(v, ${name === "min" ? 1 : 0})` : name === "clamp" ? "clamp(v, low, high), with numbers or vectors" : name + "(v)";
+    falter bad(e.pos, `for a small vector, ${name}() is used like this: ${usage}`);
+  }
+  chant (immortal a of e.args) ask (expr(c, a, t) !== "number") want(c, a, t);
+  e.builtin = "lane." + name;
+  give two && e.args.length === 1 ? "number" : t;
 }
 
 // Reads field i of an r, which has been checked.
@@ -774,20 +991,44 @@ ritual indexOf(c: Checker, e: Index): words falters Problem {
   }
   need(c, e.i, "number");
   chant (immortal i of e.more) need(c, i, "number");
+  ask (t === vision) {
+    ask (e.more.length !== 1) falter bad(e.pos, "a vision needs 2 indices: sky[y, x]");
+    ask (!isPlace(e.x)) falter bad(e.pos, "put the vision in a variable first"); // it is there twice then
+    immortal spot = askReady(c, "$spot", e.pos, [e.x, e.i, e.more[0]]);
+    immortal pixels = member(e.pos, e.x, "pixels");
+    pixels.t = "float4[]";
+    pixels.field = 2;
+    e.x = finished(pixels);
+    e.i = finished(spot);
+    e.more = [];
+    give "float4";
+  }
   ask (x is Ident && isFloats(t) && e.more.length === 0 && x.name.startsWith(" ")) { // see eachFloat
     e.flat = yes;
     give readFrom(e, elem(t));
   }
-  ask (isGrid(t)) {
+  ask (isGrid(t) || t === mat4) {
     immortal rank = rankOf(t);
     ask (e.more.length + 1 === rank) give readFrom(e, elem(t));
     immortal usage = rank > 2 ? `c[i, j, k${range(rank - 3).map(_ => ", …").join("")}]` : "m[row, column]" + (e.more.length === 0 ? ", or m.row(i) for a whole row" : "");
     falter bad(e.pos, `a ${t} needs ${rank} indices: ${usage}`);
   }
+  ask (isVec(t)) falter bad(e.pos, `the numbers of a ${t} have names: v.x, v.y and so on`);
   ask (e.more.length > 0) falter bad(e.pos, `a ${t} has only one index`);
   ask (t === "words") give t;
   ask (!isArray(t)) falter bad(e.pos, `cannot index a ${t}`);
   give readFrom(e, elem(t));
+}
+
+// Whether x only looks at something, such as all[i].sky.
+ritual isPlace(x: Expr): thuth {
+  divine (x) {
+    Ident y => give yes;
+    NumLit y => give yes;
+    Member y => give y.flow === void && isPlace(y.x);
+    Index y => give y.swap === void && y.make === "" && y.more.length === 0 && isPlace(y.x) && isPlace(y.i);
+    else => give no;
+  }
 }
 
 // Checks what gets a new value.
@@ -802,8 +1043,17 @@ ritual target(c: Checker, e: Expr): words falters Problem {
     Index x => {
       ask (x.x.t === "words") falter bad(x.pos, "words cannot be changed in place");
       ask (x.make !== "") falter bad(x.pos, `this makes a new ${x.make}, so it cannot be changed`);
+      ask (x.x.t === mat4) falter bad(x.pos, "a float4x4 is a value, like a number, and cannot be changed in place; copy() makes a matrix that can");
     }
-    Member x => { ask (x.field < 0) falter bad(x.pos, `'${x.name}' cannot be changed`); }
+    Member x => {
+      ask (x.lanes.length > 1) falter bad(x.pos, `'${x.name}' cannot be changed, only one of them at a time`);
+      ask (x.lanes.length > 0) {
+        ask (x.x.swap !== void) falter bad(x.pos, "this is a copy of what the tome has; take it out, change it and put it back");
+        ask (x.x is Ident || x.x is Index || x.x is Member) { target(c, x.x); give t; }
+        falter bad(x.pos, `this ${x.x.t} has no place where a change would stay; put it in a variable first`);
+      }
+      ask (x.field < 0) falter bad(x.pos, `'${x.name}' cannot be changed`);
+    }
     else => { }
   }
   give t;
@@ -827,6 +1077,10 @@ ritual assigning(c: Checker, e: Assign, hint: words): words falters Problem {
     e.from = inside.from;
     give t;
   }
+  ask (immortal flow := guarded(c, e.target, e.pos, e.op, e.value, no)) {
+    e.swap = flow;
+    ask (immortal out := flow.out) { e.from = out.from; give out.t; }
+  }
   mortal checked = no; // whether the value was
   ask (e.op !== "") {
     immortal t = expr(c, e.target, "");
@@ -848,7 +1102,10 @@ ritual assigning(c: Checker, e: Assign, hint: words): words falters Problem {
     immortal by = invoke(c, e.op, e.pos, [held(e.target.pos, t), e.value]);
     e.call = by;
     v = by.t;
-  } else ask (e.op !== "") v = operated(c, e.op, t, v, e.pos);
+  } else ask (e.op !== "") {
+    v = operated(c, e.op, t, v, e.pos);
+    result32(e.op, e.target, e.value);
+  }
   ask (v !== t && (e.op !== "" || !becomes(c, v, t))) {
     ask (isMaybe(v) && !isMaybe(t)) want(c, e.value, t);
     falter bad(e.value.pos, `cannot assign ${v} to ${t}`);
@@ -886,7 +1143,11 @@ ritual binaryOf(c: Checker, e: Binary): words falters Problem {
     e.l = widened(e.l);
     e.r = widened(e.r);
   }
-  give operated(c, e.op, e.l.t, e.r.t, e.pos);
+  ask (e.op === "@" && isVec(l) && l === r) e.from = "float";
+  immortal t = operated(c, e.op, e.l.t, e.r.t, e.pos);
+  immortal of_ = result32(e.op, e.l, e.r);
+  ask (t === "number" && of_ !== "") e.from = of_;
+  give t;
 }
 
 // The type of an operator on two types.
@@ -896,6 +1157,7 @@ ritual operated(c: Checker, op: words, l: words, r: words, pos: Pos): words falt
 
   ask (op === "+" && (l === "words" || r === "words")) give "words";
   ask (op === "===" || op === "!==") {
+    ask (l === mat4 && r === mat4) falter bad(pos, "cannot compare float4x4; compare its rows: a.row(0) === b.row(0)");
     ask (l === r) give "thuth";
     falter bad(pos, `cannot compare ${l} with ${r}`);
   }
@@ -904,9 +1166,8 @@ ritual operated(c: Checker, op: words, l: words, r: words, pos: Pos): words falt
     ask (l === r && (l === "number" || l === "words")) give "thuth";
     falter bad(pos, `cannot compare ${l} with ${r}`);
   }
-  ask (lists) {
-    give gridOperated(c, op, l, r, pos);
-  }
+  ask (isFixed(l) || isFixed(r)) give smallOperated(op, l, r, pos);
+  ask (lists) give gridOperated(c, op, l, r, pos);
   ask (l !== "number" || r !== "number" || op === "@") falter bad(pos, `operator '${op}' cannot be applied to ${l} and ${r}`);
   ask (op === "**") c.mathUsed["pow"] = yes;
   give "number";
@@ -951,6 +1212,7 @@ ritual listed(given: Expr): words {
 ritual listHint(c: Checker, op: words, x: Expr, other: words, left: thuth): words {
   immortal t = listed(x);
   immortal own = c.archetypes.has(other);
+  ask (isVec(other) && t === "float[]") give other;
   ask (other === "words" || !own && !gridOps.has(op)) give "";
   ask (own && t !== "" && !c.sigils.has(left ? sigilKey(op, [t, other]) : sigilKey(op, [other, t]))) give "";
   give t;
@@ -1076,15 +1338,18 @@ ritual floatsAt(c: Checker, e: Call, name: words, i): words falters Problem {
   e.args[i] = widened(e.args[i]);
   immortal t = e.args[i].t;
   ask (isFloats(t)) give t;
-  immortal hint = t === "number" && (mathNative.has(name) || mathHost.has(name)) ? "; for a number, use Math." + name : isNumbers(t) ? "; use floats(...) first" : "";
+  immortal hint = t === "number" && (mathNative.has(name) || mathHost.has(name)) ? "; for a number, use Math." + name
+    : isNumbers(t) ? "; use floats(...) first" : isVec(t) ? "; for small vectors, there are abs, sqrt, floor, round, min, max and clamp" : "";
   falter bad(e.args[i].pos, `${name}() works with vectors and matrices, not ${t}${hint}`);
 }
 
-immortal small: tome<words, words> = { "floats": "float", "halves": "half", "bytes": "byte", "tinies": "tiny", "numbers": "number" };
+immortal small: tome<words, words> = { "floats": "float", "halves": "half", "ints": "int", "bytes": "byte", "tinies": "tiny", "numbers": "number" };
 
 // Checks a call to one of the functions for vectors and matrices. Gives "" if there is none
 // with that name.
 ritual gridCall(c: Checker, e: Call, name: words): words falters Problem {
+  immortal small_ = laneCall(c, e, name);
+  ask (small_ !== "") give small_;
   divine (name) {
     "exp", "log", "sqrt", "tanh", "sigmoid", "relu", "abs", "softmax", "logSoftmax", "sin", "cos", "erf", "gelu", "silu", "softplus", "elu", "floor", "round" => {
       counts(e, name, 1, 1);
@@ -1145,23 +1410,25 @@ ritual gridCall(c: Checker, e: Call, name: words): words falters Problem {
     }
     "transpose" => {
       counts(e, name, 1, 1);
+      ask (expr(c, e.args[0], listed(e.args[0])) === mat4) give mat4;
       immortal t = floatsAt(c, e, name, 0);
       ask (!isGrid(t)) falter bad(e.pos, `transpose() needs a matrix, not ${t}`);
       give t;
     }
-    "floats", "halves", "bytes", "tinies", "numbers" => {
+    "floats", "halves", "ints", "bytes", "tinies", "numbers" => {
       counts(e, name, 1, 1);
       immortal to = small[name];
       mortal hint = listed(e.args[0]);
       ask (hint !== "" && to !== "number") hint = gridOf(to, rankOf(hint));
       immortal t = expr(c, e.args[0], hint);
       ask (!isNumbers(t)) falter bad(e.args[0].pos, `${name}() needs an array of numbers or a matrix, not ${t}`);
-      ask (to === "number" && isGrid(t)) falter bad(e.pos, "number[] has only one direction; use float, half, byte or tiny");
+      ask (to === "number" && isGrid(t)) falter bad(e.pos, "number[] has only one direction; use float, half, int, byte or tiny");
       give gridOf(to, rankOf(t));
     }
     "matrix" => {
       counts(e, name, 1, 1);
       immortal t = expr(c, e.args[0], "");
+      ask (isArray(t) && isVec(elem(t))) give "float[,]";
       ask (!isArray(t) || !isArray(elem(t)) || num(elem(elem(t))) !== "number") falter bad(e.pos, `matrix() needs an array of rows, not ${t}; make an empty one with matrix[rows, columns]`);
       give "float[,]";
     }
@@ -1179,11 +1446,12 @@ ritual gridCall(c: Checker, e: Call, name: words): words falters Problem {
 // Checks a method of an array of numbers or a grid.
 ritual gridMethod(c: Checker, e: Call, t: words, name: words): words falters Problem {
   e.builtin = "grid." + name;
+  ask (name === "fill") { args(c, e, [num(elem(t))]); give "void"; }
   ask (name === "copy") { args(c, e, []); give t; }
   ask (name === "slice") { args(c, e, ["number", "number"]); give t; }
   ask (elem(t) !== "number") {
     ask (name === "row" && isGrid(t)) { args(c, e, ["number"]); give gridOf(elem(t), rankOf(t) - 1); }
-    ask (name === "fill") { args(c, e, ["number"]); give "void"; }
+
     ask (name === "reshape") {
       ask (e.args.length < 1 || e.args.length > maxRank) falter bad(e.pos, `reshape() takes 1 to ${maxRank} sizes, got ${e.args.length}`);
       numbersFrom(c, e, 0);
@@ -1267,7 +1535,7 @@ ritual gridMap(c: Checker, e: Expr, t: words, by: Call, new_: thuth): Expr falte
   inside.push(doing(put));
   chant (mortal i = rank - 1; i >= 0; i--) {
     immortal loop: Stmt = evoke For {
-      init: setTo(at[i], number(0)), cond: operator("<", useVar(at[i]), useVar(sizes[i])), post: addTo(at[i], number(1)), body: evoke Block { body: inside }, outer,
+      init: setTo(at[i], number(0)), cond: operator("<", useVar(at[i]), useVar(sizes[i])), post: addTo(at[i], number(1)), body: evoke Block { body: inside }, outer, gpu: void, card: void,
     };
     inside = [loop];
   }
@@ -1336,6 +1604,7 @@ ritual given(c: Checker, e: Expr, name: words, usage: words, count): Body falter
 }
 
 ritual learning(c: Checker, e: Call, t: words) falters Problem {
+  ask (isFixed(t)) falter bad(e.args[0].pos, `a ${t} is a value, like a number: write v = v - g * rate; this is for archetypes and arrays that have some`);
   ask (!learns(c, t, {})) falter bad(e.args[0].pos, `there is nothing to learn in ${t}: only floats, vectors and matrices of them change`);
 }
 
@@ -1361,6 +1630,8 @@ ritual eachFloat(c: Checker, f: Formula, t: words, values: words[], around: word
     chant (immortal i, v of values) ask (i > 0) out += `ask (${values[0]}.length !== ${v}.length) doom "${f.name}() needs values with the same shape"; `;
     out += `immortal $n${n} = ${values[0]}.length; chant (mortal $i${n} = 0; $i${n} < $n${n}; $i${n}++) `;
     immortal at = values.map(v => `${v}[$i${n}]`);
+    ask (elem(t) === mat4) give out + eachFixed(c, f, at, around) + " }";
+    ask (isVec(elem(t))) give out + "{ " + eachLane(f, elem(t), at) + "} }";
     give out + (isFloats(t) ? oneFloat(f, at) : eachPart(c, f, elem(t), at, around)) + " }";
   }
   ask (around.slice(0, n - 1).includes(t)) falter bad(f.pos, `${f.name}() does not work with ${t}, which contains others of its kind`);
@@ -1368,9 +1639,25 @@ ritual eachFloat(c: Checker, f: Formula, t: words, values: words[], around: word
   ask (c.archetypes.has(t)) chant (immortal one of c.archetypes[t].fields) {
     immortal at = values.map(v => v + "." + one.name);
     ask (one.t === "float") out += oneFloat(f, at) + " ";
+    else ask (isVec(one.t)) out += eachLane(f, one.t, at);
+    else ask (one.t === mat4) out += eachFixed(c, f, at, around) + " ";
     else ask (learns(c, one.t, {})) out += eachPart(c, f, one.t, at, around) + " ";
   }
   give out + "}";
+}
+// The same for float4x4. Those cannot change, so transmute makes a new one.
+ritual eachFixed(c: Checker, f: Formula, at: words[], around: words[]): words falters Problem {
+  immortal parts = at.map((_, i) => `$m${around.length}_${i}`);
+  mortal out = "{ ";
+  chant (immortal i, p of parts) out += `immortal ${p} = ${at[i]}.copy(); `;
+  immortal more = around.map(x => x);
+  more.push("float[,]");
+  out += eachFloat(c, f, "float[,]", parts, more);
+  give out + (f.name === "transmute" ? ` ${at[0]} = float4x4(${parts[0]});` : "") + " }";
+}
+// The same for each number of a small vector.
+ritual eachLane(f: Formula, t: words, at: words[]): words {
+  give range(lanes(t)).map(i => oneFloat(f, at.map(v => v + "." + "xyzw"[i])) + " ").join("");
 }
 ritual eachPart(c: Checker, f: Formula, t: words, at: words[], around: words[]): words falters Problem {
   mortal out = "{ ";
@@ -1475,6 +1762,7 @@ ritual learningCall(c: Checker, e: Call, name: words): words falters Problem {
       c.gradients.push(evoke Gradient { pos: e.pos, fn: f });
       immortal t = f.params[0].t;
       ask (t === "number" || t === "float") give "number";
+      ask (isFixed(t)) give t;
       learning(c, by, t);
       give t;
     }
@@ -1509,9 +1797,7 @@ ritual warnRelic(c: Checker, f: Func, pos: Pos) {
   immortal why = f.relic;
   ask (why === void || outermost(c.fn).relic !== void) give;
   immortal text = `'${f.name}' is a relic${why === "" ? "" : ": " + why}`;
-  immortal path = pos.file < c.prog.files.length ? c.prog.files[pos.file].path : "";
-  immortal line = `${path === "" ? "" : path + ":"}${pos.line}:${pos.col}: ${text}`;
-  ask (!c.prog.warnings.includes(line)) c.prog.warnings.push(line); // enchantments are checked for every use
+  warn(c.prog, pos, text);
 }
 
 // Recognizes objects such as Math, JSON and console, unless a variable has that name.
@@ -1561,7 +1847,7 @@ ritual mirrored(c: Checker, e: Call, hint: words): words falters Problem {
   ask (e.args.length !== 1) falter bad(e.pos, "mirror() takes exactly one argument");
   immortal x = e.args[0];
   immortal t = expr(c, x, hint);
-  ask (num(t) === "number" || t === "thuth" || base(t) === "words" || t === nothing || c.runes.has(t)) {
+  ask (num(t) === "number" || t === "thuth" || isFixed(t) || base(t) === "words" || t === nothing || c.runes.has(t)) {
     e.flow = evoke Flow { body: [], out: x };
     e.from = x.from;
     give t;
@@ -1614,6 +1900,7 @@ ritual formatType(c: Checker, pos: Pos, kind: words, t: words) falters Problem {
   ask (kind === "TOML" && !c.archetypes.has(t)) falter bad(pos, `TOML always holds an archetype, not ${t}`);
   ask (kind === "SAFETENSORS") {
     ask (!c.archetypes.has(isArray(t) ? elem(t) : t)) falter bad(pos, `safetensors hold an archetype with names for the matrices, not ${t}`);
+
     c.tensors = yes; // for byte[], and numbers in general
     c.formats["FLOAT"] = yes;
   }
@@ -1657,6 +1944,15 @@ ritual callNamed(c: Checker, e: Call, callee: Ident, hint: words): words falters
   divine (name) {
     "transmute", "condense" => give formula(c, e, name);
     "$flip", "$stack", "$like", "$keep" => { ask (c.prog.ready > 0 && callee.pos.file === c.prog.ready) give shaped(c, e, name); }
+    "$behold" => ask (c.prog.ready > 0 && callee.pos.file === c.prog.ready) {
+      e.builtin = name;
+      args(c, e, ["float4[]", "number"]);
+      c.beholds = yes;
+      chant (immortal f of c.prog.funcs) {
+        ask (f.exported && f.name === "showOn") falter bad(f.pos, "a program with behold() gives JavaScript a showOn(canvas) already; this ritual needs another name");
+      }
+      give "void";
+    }
     "slumber" => { e.builtin = name; args(c, e, ["number"]); give "void"; }
     "String" => {
       ask (e.args.length !== 1) falter bad(e.pos, "String() takes exactly one argument");
@@ -1681,6 +1977,12 @@ ritual callNamed(c: Checker, e: Call, callee: Ident, hint: words): words falters
     "isNaN" => { e.builtin = name; args(c, e, ["number"]); give "thuth"; }
     else => { }
   }
+  ask (isFixed(name)) {
+    e.builtin = "pack";
+    ask (isVec(name)) give pack(c, e.pos, name, e.args, no);
+    c.tensors = yes;
+    give packMatrix(c, e);
+  }
   immortal learned = learningCall(c, e, name);
   ask (learned !== "") {
     c.tensors = yes; // for memory in loops
@@ -1693,7 +1995,10 @@ ritual callNamed(c: Checker, e: Call, callee: Ident, hint: words): words falters
   }
   ask (!name.startsWith("$") || callee.pos.file === c.prog.ready) {
     immortal list = readyMade(c, name);
-    ask (list.length > 0) give templated(c, e, list, 0);
+    ask (list.length > 0) {
+      ask (name === vision) useVision(c.prog);
+      give templated(c, e, list, 0);
+    }
   }
   falter bad(e.pos, `no ritual is named '${name}'`);
 }
@@ -1733,11 +2038,14 @@ ritual callMethod(c: Checker, e: Call, callee: Member, hint: words): words falte
     ask (name === "min" || name === "max") {
       ask (e.args.length === 0) falter bad(e.pos, `Math.${name} needs at least one argument`);
       chant (immortal a of e.args) need(c, a, "number");
+      e.from = round32(e.args);
       give "number";
     }
     ask (!mathHost.has(name) && !mathNative.has(name)) falter bad(e.pos, `Math.${name} is not supported`);
     ask (mathHost.has(name)) c.mathUsed[name] = yes;
     args(c, e, range(mathHost.get(name, 1)).map(_ => "number"));
+    immortal of_ = round32(e.args);
+    ask (!mathHost.has(name) && (of_ === "float" || name === "abs")) e.from = of_;
     give "number";
   }
   ask (isFlow(c, e)) give collect(c, e, hint);
@@ -1746,6 +2054,8 @@ ritual callMethod(c: Checker, e: Call, callee: Member, hint: words): words falte
   immortal t = expr(c, callee.x, "");
   solid(e.pos, t);
   ask (isTome(t)) give tomeCall(c, e, callee);
+  ask (t === vision && name === "clear") { args(c, e, ["float4"]); give onVision(c, e, callee, "$clear"); }
+  ask (t === vision && name === "dot") { args(c, e, ["float2", "number", "float4"]); give onVision(c, e, callee, "$dot"); }
   immortal list = isArray(t);
   ask (t === "words") divine (name) {
     "charCodeAt" => { e.builtin = "string.charCodeAt"; args(c, e, ["number"]); give "number"; }
@@ -1775,7 +2085,9 @@ ritual callMethod(c: Checker, e: Call, callee: Member, hint: words): words falte
     "pop" => { e.builtin = "array.pop"; args(c, e, []); give num(elem(t)); }
     else => { }
   }
-  ask (isNumbers(t)) give gridMethod(c, e, t, name);
+  ask (isNumbers(t) || isArray(t) && isVec(elem(t)) && name === "fill") give gridMethod(c, e, t, name);
+  ask (t === mat4 && name === "copy") { e.builtin = "grid.copy"; args(c, e, []); give "float[,]"; }
+  ask (t === mat4 && name === "row") { e.builtin = "grid.row"; args(c, e, ["number"]); give "float4"; }
   falter bad(e.pos, `${t} has no method '${name}'`);
 }
 
@@ -1807,6 +2119,17 @@ ritual askReady(c: Checker, name: words, pos: Pos, given: Expr[]): Call falters 
   immortal e = makeCall(pos, ident(pos, name), given);
   e.t = templated(c, e, readyMade(c, name), given.length);
   give e;
+}
+
+// Makes a method of a vision a call of a ready-made ritual.
+ritual onVision(c: Checker, e: Call, m: Member, name: words): words falters Problem {
+  immortal given = [m.x];
+  chant (immortal a of e.args) given.push(a);
+  immortal by = askReady(c, name, e.pos, given);
+  e.callee = ident(m.pos, m.name);
+  e.args = by.args;
+  e.fn = by.fn;
+  give by.t;
 }
 
 ritual copied(types: tome<words, words>): tome<words, words> {
@@ -2064,7 +2387,8 @@ ritual givenTo(c: Checker, e: Call, often, most): Lambda falters Problem {
 
 archetype Bound { s: Stmt, v: Var }
 // Declares a parameter with a value.
-ritual param(c: Checker, d: Declarator, t: words, value: Expr): Bound falters Problem {
+ritual param(c: Checker, d: Declarator, given: words, value: Expr): Bound falters Problem {
+  immortal t = d.t === "int" && given === "number" ? "int" : given; // to count with whole numbers
   ask (d.t !== "" && d.t !== t && d.t !== num(t)) falter bad(d.pos, `'${d.name}' is ${t}, not ${d.t}`);
   immortal v = d.name === "_" ? hidden(c, t) : enter(c, d.name, d.pos, t, yes);
   want(c, value, t);
@@ -2075,7 +2399,7 @@ ritual param(c: Checker, d: Declarator, t: words, value: Expr): Bound falters Pr
 ritual alias(c: Checker, d: Declarator, v: Var) falters Problem {
   ask (d.name === "_") give;
   ask (c.scope.vars.has(d.name)) falter bad(d.pos, `'${d.name}' is already declared in this scope`);
-  c.scope.vars[d.name] = evoke Var { name: d.name, t: v.t, fixed: yes, global: no, index: v.index, fn: v.fn, captured: no };
+  c.scope.vars[d.name] = evoke Var { name: d.name, t: v.t, fixed: yes, global: no, index: v.index, fn: v.fn, captured: no, whole: 0, value: v.value, start: void };
 }
 
 // Checks the body of a function as a condition or a value; it cannot leave the chant around.
@@ -2145,7 +2469,7 @@ ritual steps(c: Checker, p: Pipe, i, value: Expr, given: words, index: Var?, wan
   immortal result = exprInside(c, l.body, hint);
   ask (result !== "number") t = result;
   else ask (num(hint) === "number") t = hint;
-  else ask (t !== "float" && t !== "half") t = "number"; // map(b => b / 255) should not make bytes
+  else ask (t !== "float" && t !== "half" && (t !== "int" || l.body.from !== "int")) t = "number"; // map(b => b / 255) should not make bytes
   want(c, l.body, t);
   pop(c);
   chant (immortal s of steps(c, p, i + 1, l.body, t, index, wanted, indexed, end)) out.push(s);
@@ -2158,7 +2482,7 @@ ritual run(c: Checker, p: Pipe, wanted: words, indexed: thuth, end: End): Stmt[]
     immortal x = declarator(" ", nowhere, "", void);
     immortal v = hidden(c, elem(p.array));
     x.v = v;
-    immortal loop = evoke ForOf { index: void, decl: x, fixed: no, x: useVar(from), body: evoke Block { body: [] }, to: void, outer: 0 };
+    immortal loop = evoke ForOf { index: void, decl: x, fixed: no, x: useVar(from), body: evoke Block { body: [] }, to: void, outer: 0, gpu: void, card: void };
     immortal n = counter(c, p, 0, indexed);
     ask (immortal at := n.v) {
       immortal d = declarator(" ", nowhere, "", void);
@@ -2178,7 +2502,7 @@ ritual run(c: Checker, p: Pipe, wanted: words, indexed: thuth, end: End): Stmt[]
     test = either("||", either("&&", operator(">", limitOf(step), number(0)), test),
       either("&&", operator("<", limitOf(step), number(0)), operator(">", useVar(i), limitOf(to))));
   } else ask (step.val < 0) test = operator(">", useVar(i), limitOf(to));
-  immortal loop = evoke For { init: setTo(i, limitOf(p.limits[0])), cond: test, post: addTo(i, limitOf(step)), body: evoke Block { body: [] }, outer: 0 };
+  immortal loop = evoke For { init: setTo(i, limitOf(p.limits[0])), cond: test, post: addTo(i, limitOf(step)), body: evoke Block { body: [] }, outer: 0, gpu: void, card: void };
   immortal n = counter(c, p, 0, indexed);
   // Often, the number is the index.
   immortal same = n.v !== void && isExactly(p.limits[0], 0) && isExactly(step, 1);
@@ -2496,6 +2820,6 @@ ritual chantTome(c: Checker, s: ForOf) falters Problem {
   v.v.fixed = s.fixed;
   loopBody(c, s.body);
   pop(c);
-  immortal loop = evoke ForOf { index: count, decl: at, fixed: no, x: fieldAt(nowhere, useVar(d), r, 0), body: evoke Block { body: [k.s, v.s, s.body] }, to: void, outer };
+  immortal loop = evoke ForOf { index: count, decl: at, fixed: no, x: fieldAt(nowhere, useVar(d), r, 0), body: evoke Block { body: [k.s, v.s, s.body] }, to: void, outer, gpu: void, card: void };
   s.to = evoke Block { body: [setTo(d, s.x), loop] };
 }

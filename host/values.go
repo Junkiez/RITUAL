@@ -45,9 +45,15 @@ func customSection(wasm []byte, name string) []byte {
 }
 
 // isArray is true for grids as well: those are arrays of rows.
-func isArray(t string) bool { return strings.HasSuffix(t, "]") }
+func isArray(t string) bool { return strings.HasSuffix(t, "]") || isVec(t) || t == mat4 }
 
 func elem(t string) string {
+	if isVec(t) {
+		return "float"
+	}
+	if t == mat4 {
+		return "float[]"
+	}
 	if isGrid(t) {
 		return t[:len(t)-2] + "]"
 	}
@@ -113,6 +119,9 @@ func (l *lifter) lift(bits uint64, t string) (v any, err error) {
 			panic(e)
 		}
 	}()
+	if err := l.p.look(t); err != nil {
+		return nil, err
+	}
 	l.depth = 0
 	return l.value(bits, t), nil
 }
@@ -149,12 +158,19 @@ func (l *lifter) value(bits uint64, t string) any {
 		return l.p.str(ptr)
 	case isPacked(t):
 		return l.packed(ptr, t)
+	case isVec(t):
+		out := make([]float32, t[5]-'0')
+		for i := range out {
+			out[i] = math.Float32frombits(l.p.u32(ptr + 4*uint32(i)))
+		}
+		return out
 	case isArray(t):
-		l.take(8 * int(l.p.u32(ptr)))
+		each := sizeOf(elem(t))
+		l.take(int(each) * int(l.p.u32(ptr)))
 		out := make([]any, l.p.u32(ptr))
 		data := l.p.u32(ptr + 8)
 		for i := range out {
-			out[i] = l.value(l.p.read(data+uint32(i)*8, elem(t)), elem(t))
+			out[i] = l.value(l.p.read(data+uint32(i)*each, elem(t)), elem(t))
 		}
 		return out
 	}
@@ -169,8 +185,9 @@ func (l *lifter) value(bits uint64, t string) any {
 		if l.kinds && slices.Contains(l.p.types.Kinds, t) {
 			archetype[kindKey] = t
 		}
-		for i, f := range l.p.types.Archetypes[t] {
-			archetype[f[0]] = l.value(l.p.read(ptr+uint32(i)*8, f[1]), f[1])
+		for _, f := range l.p.types.Archetypes[t] {
+			archetype[f[0]] = l.value(l.p.read(ptr, f[1]), f[1])
+			ptr += sizeOf(f[1])
 		}
 	}
 	return archetype
@@ -223,8 +240,11 @@ func (c *converter) set(dst reflect.Value, value any, depth int) error {
 		return nil
 	}
 	if _, isAny := value.([]any); !isAny {
-		if list, ok := listOf(value); ok && dst.Kind() == reflect.Slice {
-			out := reflect.MakeSlice(dst.Type(), list.n, list.n)
+		if list, ok := listOf(value); ok && (dst.Kind() == reflect.Slice || dst.Kind() == reflect.Array && dst.Len() == list.n) {
+			out := reflect.New(dst.Type()).Elem()
+			if dst.Kind() == reflect.Slice {
+				out = reflect.MakeSlice(dst.Type(), list.n, list.n)
+			}
 			for i := range list.n {
 				if err := c.set(out.Index(i), list.at(i), depth+1); err != nil {
 					return err
@@ -304,7 +324,7 @@ func describe(v any) string {
 		return "words"
 	case bool:
 		return "a thuth"
-	case []any, []float32, []byte, []int8:
+	case []any, []float32, []int32, []byte, []int8:
 		return "an array"
 	case *Grid:
 		return "a matrix"
@@ -414,6 +434,8 @@ func (l *lowerer) value(v reflect.Value, t string) (uint64, error) {
 			return uint64(i), nil
 		}
 		return 0, fmt.Errorf("%q is not one of the %s runes (%s)", v.String(), t, strings.Join(names, ", "))
+	case isVec(t) && (v.Kind() == reflect.Slice || v.Kind() == reflect.Array):
+		return l.vec(v, t)
 	case isArray(t) && (v.Kind() == reflect.Slice || v.Kind() == reflect.Array):
 		return l.array(v, elem(t))
 	case isArchetype:
@@ -428,6 +450,25 @@ func (l *lowerer) value(v reflect.Value, t string) (uint64, error) {
 // ritualType spells a type the way the program does.
 func ritualType(t string) string {
 	return strings.NewReplacer("string", "words", "boolean", "thuth").Replace(t)
+}
+
+// vec puts a small vector into memory; the program copies it from there.
+func (l *lowerer) vec(v reflect.Value, t string) (uint64, error) {
+	if err := checkSize(v.Len(), t); err != nil {
+		return 0, err
+	}
+	ptr, err := l.alloc(16)
+	if err != nil {
+		return 0, err
+	}
+	for i := range v.Len() {
+		bits, err := l.value(v.Index(i), "float")
+		if err != nil {
+			return 0, err
+		}
+		l.p.setU32(ptr+4*uint32(i), math.Float32bits(float32(api.DecodeF64(bits))))
+	}
+	return uint64(ptr), nil
 }
 
 func (l *lowerer) array(v reflect.Value, t string) (uint64, error) {
@@ -448,7 +489,8 @@ func (l *lowerer) list(items []uint64, t string) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
-	data, err := l.alloc(len(items) * 8)
+	each := sizeOf(t)
+	data, err := l.alloc(len(items) * int(each))
 	if err != nil {
 		return 0, err
 	}
@@ -456,7 +498,7 @@ func (l *lowerer) list(items []uint64, t string) (uint64, error) {
 	l.p.setU32(ptr+4, uint32(len(items)))
 	l.p.setU32(ptr+8, data)
 	for i, x := range items {
-		l.p.write(data+uint32(i)*8, x, t)
+		l.p.write(data+uint32(i)*each, x, t)
 	}
 	return uint64(ptr), nil
 }
@@ -486,14 +528,19 @@ func (l *lowerer) archetype(v reflect.Value, t string, fields [][2]string) (uint
 	default:
 		return 0, fmt.Errorf("expected %s, got %s", t, v.Type())
 	}
-	ptr, err := l.alloc(len(fields) * 8)
+	size := uint32(0)
+	for _, f := range fields {
+		size += sizeOf(f[1])
+	}
+	ptr, err := l.alloc(int(size))
 	if err != nil {
 		return 0, err
 	}
+	at := ptr
 	if key.t != "" {
 		l.seen[key] = ptr
 	}
-	for i, f := range fields {
+	for _, f := range fields {
 		x := field(f[0])
 		if !x.IsValid() {
 			return 0, fmt.Errorf("this %s is missing '%s'", t, f[0])
@@ -502,7 +549,8 @@ func (l *lowerer) archetype(v reflect.Value, t string, fields [][2]string) (uint
 		if err != nil {
 			return 0, fmt.Errorf("%s: %w", f[0], err)
 		}
-		l.p.write(ptr+uint32(i)*8, bits, f[1])
+		l.p.write(at, bits, f[1])
+		at += sizeOf(f[1])
 	}
 	return uint64(ptr), nil
 }

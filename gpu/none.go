@@ -7,6 +7,8 @@ package gpu
 import (
 	"context"
 	"errors"
+
+	"ritual/host"
 )
 
 type Card struct{}
@@ -18,6 +20,12 @@ func (c *Card) Open() error {
 }
 
 func (c *Card) Name() string { return "" }
+
+func (c *Card) Chant(ctx context.Context, job *host.Chant) bool { return false }
+
+func (c *Card) Read(held any, to []byte) error { return errors.New("no graphics card") }
+
+func (c *Card) Free(held any) {}
 
 func (c *Card) Multiply(ctx context.Context, a, b, result []byte, rows, k, cols int) bool {
 	return false

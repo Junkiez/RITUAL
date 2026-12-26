@@ -78,7 +78,7 @@ func (c *checker) unpipe(e *Call) {
 	if !ok || !e.Piped || !pipeMethods[id.Name] || c.has(id.Name, id.Pos) {
 		return
 	}
-	e.Callee = &Member{exprBase: exprBase{Pos: id.Pos}, X: e.Args[0], Name: id.Name, Rune: -1, Field: -1}
+	e.Callee = &Member{exprBase: exprBase{Pos: id.Pos}, X: e.Args[0], Name: id.Name, Rune: -1, Field: -1, At: id.Pos}
 	e.Args = e.Args[1:]
 }
 

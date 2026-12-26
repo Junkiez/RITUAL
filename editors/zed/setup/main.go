@@ -2,7 +2,8 @@
 //
 // Zed only loads grammars from a Git revision, so this copies the grammar into
 // a throwaway repository, commits it there, and writes extension.toml, which is
-// extension.base.toml with the path to that commit. Run it from the project root, again after every grammar change:
+// extension.base.toml with the path to that commit. It also compiles extension.rit, which starts the language
+// server, to extension.wasm. Run it from the project root, again after every change to the grammar or extension.rit:
 //
 //	go run ./editors/zed/setup
 package main
@@ -14,6 +15,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"ritual/compiler"
 )
 
 const (
@@ -21,6 +24,8 @@ const (
 	repo     = "editors/.grammar-repo"
 	base     = "editors/zed/extension.base.toml"
 	manifest = "editors/zed/extension.toml"
+	program  = "editors/zed/extension.rit"
+	library  = "editors/zed/extension.wasm"
 	section  = "[grammars.ritual]"
 )
 
@@ -56,6 +61,13 @@ func main() {
 	text = strings.ReplaceAll(text, "\r\n", "\n")
 	check(os.WriteFile(manifest, []byte(text), 0o644))
 	fmt.Printf("%s now uses grammar commit %s\n", manifest, rev)
+
+	out, err := compiler.BuildFile(program, "")
+	check(err)
+	wasm, err := component(out.Wasm)
+	check(err)
+	check(os.WriteFile(library, wasm, 0o644))
+	fmt.Printf("%s: %d bytes\n", library, len(wasm))
 }
 
 func git(args ...string) string {
