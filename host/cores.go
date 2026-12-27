@@ -63,7 +63,7 @@ func (p *Program) startTeam() {
 // program has to do it on its own.
 func (p *Program) cores(a, panels, c, rows, k, cols uint32) bool {
 	t := &p.team
-	if t.card == nil || t.card.Open() != nil {
+	if t.card == nil || p.works.refused || t.card.Open() != nil {
 		return t.size > 1 && p.onCores(a, panels, c, rows, k, cols)
 	}
 	if t.always {

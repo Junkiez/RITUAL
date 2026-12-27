@@ -290,12 +290,12 @@ func plain(text string) string {
 // Numbers of the protocol.
 var itemKinds = map[string]int{
 	"method": 2, "ritual": 3, "field": 5, "mortal": 6, "variable": 6, "archetype": 7, "spirit": 8, "namespace": 9,
-	"runes": 13, "keyword": 14, "rune": 20, "immortal": 21, "type": 22, "enchantment": 3, "ward": 3,
+	"glyph": 13, "runes": 3, "keyword": 14, "value": 20, "immortal": 21, "type": 22, "enchantment": 3, "ward": 3,
 }
 
 var symbolKinds = map[string]int{
 	"ritual": 12, "enchantment": 12, "ward": 12, "sigil": 25, "curse": 24, "archetype": 23, "field": 8,
-	"runes": 10, "rune": 22, "spirit": 11, "mortal": 13, "immortal": 14,
+	"glyph": 10, "runes": 12, "value": 22, "spirit": 11, "mortal": 13, "immortal": 14,
 }
 
 func symbols(l lines, list []compiler.Symbol) []object {

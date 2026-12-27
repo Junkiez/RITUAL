@@ -17,6 +17,9 @@ reveal ritual fieldSources(p: Program, t: words, name: words): words[] {
   give i < 0 ? [t + "." + name] : p.spirits[i].of.map(o => o.t + "." + name);
 }
 
+// Whether a call changes the array or grid that it is for.
+reveal ritual changesList(builtin: words): thuth { give ["array.push", "array.pop", "grid.fill", "descend", "adam"].includes(builtin); }
+
 archetype Search { c: Checker, pos: Pos, out: tome<words, thuth>, seen: tome<words, thuth> }
 
 // All that turning a t into words reads.

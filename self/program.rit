@@ -2,7 +2,7 @@
 
 summon { Pos, Problem, Token } from "./lexer.rit";
 summon { Archetype, Link, Param, Program, Summons } from "./tree.rit";
-summon { artifact, vision } from "./types.rit";
+summon { artifact, nearby, packed, scene, vision } from "./types.rit";
 
 reveal ritual bad(pos: Pos, text: words): Problem { give evoke Problem { pos, text }; }
 
@@ -26,8 +26,8 @@ reveal ritual typeNamed(prog: Program, name: words, pos: Pos): words {
   immortal l = find(prog, name, pos);
   ask (l.file >= prog.files.length) give "";
   immortal t = prog.files[l.file].types.get(l.name, "");
-  ask (t !== "" || l.name !== artifact && l.name !== vision) give t;
-  give l.name === vision && isReady(prog, pos) || prog.archetypes.some(r => r.name === l.name) ? l.name : "";
+  ask (t !== "" || l.name !== artifact && readyFields(l.name, pos).length === 0) give t;
+  give l.name !== artifact && isReady(prog, pos) || prog.archetypes.some(r => r.name === l.name) ? l.name : "";
 }
 
 // Whether something is in the ready-made rituals.
@@ -52,13 +52,24 @@ reveal ritual useArtifact(prog: Program) {
   }
 }
 
-// Visions are an archetype too. The ready-made rituals mention it even if the program has none.
-reveal ritual useVision(prog: Program) {
+// Visions and packed matrices are archetypes too. The ready-made rituals mention them even if
+// the program has none.
+ritual readyFields(name: words, pos: Pos): Param[] {
+  ask (name === vision) give [evoke Param { name: "wide", t: "int", pos }, evoke Param { name: "high", t: "int", pos }, evoke Param { name: "pixels", t: "float4[]", pos }];
+  ask (name === nearby) give [evoke Param { name: "places", t: "float3[]", pos }, evoke Param { name: "heads", t: "int[]", pos }, evoke Param { name: "next", t: "int[]", pos },
+    evoke Param { name: "reach", t: "number", pos }, evoke Param { name: "scale", t: "number", pos }, evoke Param { name: "side", t: "int", pos },
+    evoke Param { name: "around", t: "int", pos }, evoke Param { name: "turn", t: "int", pos }];
+  ask (name === scene) give [evoke Param { name: "boxes", t: "float4[]", pos }, evoke Param { name: "ways", t: "int[]", pos }, evoke Param { name: "triangles", t: "float4[]", pos }];
+  ask (name !== packed) give [];
+  give [evoke Param { name: "rows", t: "int", pos }, evoke Param { name: "columns", t: "int", pos }, evoke Param { name: "bits", t: "int", pos },
+    evoke Param { name: "places", t: "int[]", pos }, evoke Param { name: "scales", t: "float[]", pos }];
+}
+// Adds a ready-made type to the program, if name is one.
+reveal ritual useReady(prog: Program, name: words, by: Pos) {
   immortal pos = evoke Pos { line: 0, col: 0, file: 0 };
-  ask (prog.files.length > 0 && typeNamed(prog, vision, pos) === "") {
-    prog.archetypes.push(evoke Archetype { name: vision, pos, fields: [
-      evoke Param { name: "wide", t: "int", pos }, evoke Param { name: "high", t: "int", pos }, evoke Param { name: "pixels", t: "float4[]", pos },
-    ], charms: [], maker: void, wards: [] });
+  immortal fields = readyFields(name, pos);
+  ask (fields.length > 0 && !isReady(prog, by) && prog.files.length > 0 && typeNamed(prog, name, pos) === "") {
+    prog.archetypes.push(evoke Archetype { name, pos, fields, charms: [], maker: void, wards: [] });
   }
 }
 

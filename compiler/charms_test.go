@@ -82,7 +82,7 @@ func TestArchetypeCharmMistakes(t *testing.T) {
 		{`enchantment e { falter "x" } @e archetype P { n }`, "'evoke' only falters if a ward of the archetype does; use doom here"},
 		{`ward a falters words { falter "x" } ward b falters number { falter 1 } @a @b archetype P { n }`, "ward 'b' falters with number, but another ward of archetype 'P' with words"},
 		{`ward c(n) falters words { falter "x" } @c archetype P { n } evoke P { n: 1 };`, "'evoke P' may falter with words: add salvage"},
-		{`enchantment e {} @e runes P { n }`, "only a ritual or an archetype can be enchanted or warded"},
+		{`enchantment e {} @e glyph P { n }`, "only a ritual or an archetype can be enchanted or warded"},
 		{`ward c(n) falters words { falter "x" } @c archetype P { n } ritual f(p: P) { p.n = 2; }`, "ward 'c' may falter with words: add salvage"},
 		{`ward c(n) {} @c archetype P { n } immortal p = evoke P { n: 1 }; p.n = "a";`, "cannot assign words to number"},
 		{`ward c(n) {} @c archetype P { n } immortal p = evoke P { n: 1 }; p.m = 1;`, "archetype 'P' has no field 'm'"},

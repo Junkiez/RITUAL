@@ -1,0 +1,42 @@
+// Chants in chants on the card: each round of the inner one is one of its own there, if that is right.
+immortal m = matrix[7, 11];
+immortal wide = 11;
+@gpu chant (immortal y := range(m.rows)) chant (immortal x := range(m.columns)) m[y, x] = y * 100 + x;
+tell(m);
+@gpu chant (immortal y := range(1, 7, 2)) chant (immortal x := range(10, 0, -3)) m[y, x] += 0.5;
+tell(m.row(1), m.row(2), m.row(5));
+@gpu chant (mortal y = 6; y >= 2; y--) chant (mortal x = 1; x <= 9; x += 4) { ask (x === 5) continue; m[y, x] = -y - x; }
+tell(m);
+// Variables in between.
+@gpu chant (immortal y := range(7)) { immortal half = y / 2; chant (immortal x := range(Math.floor(wide / 2), wide)) m[y, x] = half * x; }
+tell(m);
+
+// None of these can be taken apart.
+@gpu chant (immortal y := range(7)) chant (immortal x := range(1, wide)) m[y, x] = m[y, x - 1] + 1;
+tell(m);
+@gpu chant (immortal y := range(7)) chant (immortal x := range(y)) m[y, x] = 0;
+tell(m);
+@gpu chant (immortal y := range(7)) chant (immortal x := range(wide)) { ask (x > y) banish; m[y, x] = 1; }
+tell(m);
+@gpu chant (immortal y := range(7)) { mortal sum = 0; chant (immortal x := range(wide)) { sum += x; m[y, x] = sum; } }
+tell(m);
+immortal rows = vector[7];
+@gpu chant (immortal y := range(7)) chant (immortal x := range(wide)) rows[y] += m[y, x];
+tell(rows);
+mortal total = 0;
+@gpu chant (immortal y := range(7)) chant (immortal x := range(wide)) total += m[y, x];
+tell(total);
+
+// Three, with nothing in the last, and adding anywhere.
+immortal cube = float[3, 4, 5];
+@gpu chant (immortal z := range(3)) chant (immortal y := range(4)) chant (immortal x := range(5)) cube[z, y, x] = z * 100 + y * 10 + x;
+tell(sum(cube), cube[2, 3, 4], cube[1, 0, 3]);
+@gpu chant (immortal z := range(3)) chant (immortal y := range(4)) chant (immortal k := range(5)) cube[z, y, 0] += k;
+tell(cube[2, 3, 0], cube[1, 2, 0]);
+@gpu chant (immortal y := range(7)) chant (immortal x := range(3, 3)) m[y, x] = 9;
+immortal seen = int[4];
+@gpu chant (immortal y := range(7)) chant (immortal x := range(wide)) seen[(y + x) % 4] += 1;
+tell(seen, m[3, 3]);
+immortal sky = vision(9, 5);
+@gpu chant (immortal y := range(sky.high)) chant (immortal x := range(sky.wide)) sky[y, x] = float4(x / 9, y / 5, sky[y, x].x, 1);
+tell(sky[4, 8], sky[0, 3]);

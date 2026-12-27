@@ -129,8 +129,8 @@ func TestInterop(t *testing.T) {
 			console.log(twice("ab"), flag(yes))`, "", "abab false"},
 		{"globals", `mortal n = 5; reveal ritual bump() { give ++n }`, `[x.bump(), x.bump()]`, `[6,7]`},
 		{"keyword as property", `reveal ritual f(x) { give Math.sign(x) }`, `x.f(-3)`, `-1`},
-		{"runes", `mortal now = Phase.Night
-			runes Phase { Dawn, Dusk, Night, }
+		{"glyph", `mortal now = Phase.Night
+			glyph Phase { Dawn, Dusk, Night, }
 			ritual next(p: Phase): Phase { ask (p === Phase.Dawn) give Phase.Dusk; give p === Phase.Dusk ? Phase.Night : Phase.Dawn }
 			ritual blessed(words: Phase): thuth { give words !== Phase.Night }
 			immortal all: Phase[] = [Phase.Dawn, next(Phase.Dawn)]
@@ -139,14 +139,14 @@ func TestInterop(t *testing.T) {
 			chant (immortal p of all) seen += p + (blessed(p) ? "+" : "-")
 			console.log(now, ` + "`${next(now)}!`" + `, String(Phase.Dusk), all, [all, [now]], seen, all[1] === Phase.Dusk)`, "",
 			"Night Dawn! Dusk Dawn,Dusk,Night Dawn,Dusk,Night,Night Dawn+Dusk+Night- true"},
-		{"runes interop", `runes Phase { Dawn, Dusk }
+		{"glyph interop", `glyph Phase { Dawn, Dusk }
 			reveal ritual flip(p: Phase): Phase { give p === Phase.Dawn ? Phase.Dusk : Phase.Dawn }
 			reveal ritual list(ps: Phase[]): Phase[] { ps.push(Phase.Dawn); give ps }`, `[x.flip("Dawn"), x.list(["Dusk"])]`, `["Dusk",["Dusk","Dawn"]]`},
-		{"unknown rune", `runes Phase { Dawn, Dusk } reveal ritual f(p: Phase) {}`, `x.f("Noon")`, `TypeError: "Noon" is not one of the Phase runes (Dawn, Dusk)`},
+		{"unknown value", `glyph Phase { Dawn, Dusk } reveal ritual f(p: Phase) {}`, `x.f("Noon")`, `TypeError: "Noon" is not one of the Phase values (Dawn, Dusk)`},
 		{"missing summon", `summon ritual nowhere(); nowhere()`, "", "Error: summoned ritual 'nowhere' was not found"},
-		{"type names inside names", `runes swords { a } reveal ritual f(s: swords): swords { give s }`, `x.f("a")`, `"a"`},
+		{"type names inside names", `glyph swords { a } reveal ritual f(s: swords): swords { give s }`, `x.f("a")`, `"a"`},
 		{"archetypes", `archetype Candle { x: number, y, color: words, lit: thuth, phase: Phase, }
-			runes Phase { Dawn, Dusk }
+			glyph Phase { Dawn, Dusk }
 			immortal y = 5
 			ritual light(c: Candle): Candle { c.lit = yes; give c }
 			immortal c = evoke Candle { color: "red", x: 1, y, lit: no, phase: Phase.Dusk }
@@ -189,7 +189,7 @@ func TestInterop(t *testing.T) {
 		{"archetype missing field", `archetype P { x, y } reveal ritual f(p: P) {}`, `x.f({ x: 1 })`, "TypeError: this P is missing 'y'"},
 		{"archetype wrong value", `archetype P { x, y } reveal ritual f(p: P) {}`, `x.f(5)`, "TypeError: expected a P archetype, got 5"},
 		{"archetype too early", `archetype P { x } early(); immortal p = evoke P { x: 1 }; ritual early() { console.log(p.x) }`, "", "Error: this archetype was used before it was made"},
-		{"awkward names", `archetype constructor { do, of: toString } runes toString { a } reveal ritual f(c: constructor): constructor { c.do++; give c }`,
+		{"awkward names", `archetype constructor { do, of: toString } glyph toString { a } reveal ritual f(c: constructor): constructor { c.do++; give c }`,
 			`x.f({ do: 1, of: "a" })`, `{"do":2,"of":"a"}`},
 		{"enchantments", `@logged("fib") @twice
 			ritual fib(n) { give n < 2 ? n : fib(n - 1) + fib(n - 2) }
@@ -203,7 +203,7 @@ func TestInterop(t *testing.T) {
 			@logged(WORD) ritual quiet(label: words) { console.log("quiet", label); give 1 }
 			enchantment around(a: words, b: words, p: Phase) { console.log(a, b, p); give unleash() }
 			immortal WORD = "w", a = "global a"
-			runes Phase { Dawn, Dusk }
+			glyph Phase { Dawn, Dusk }
 			@around("x", a, Phase.Dusk) @around("y", "z", Phase.Dawn) ritual hush() { console.log("hush") }
 			console.log(fib(2)); hush(); quiet("L")`, "",
 			"fib\nfib\nfib gave 2\nfib\nfib gave 0\nfib gave 4\n4\nx global a Dusk\ny z Dawn\nhush\nw\nquiet L\nw gave 1"},
@@ -252,7 +252,7 @@ func TestInterop(t *testing.T) {
 			immortal gone = room.mobs.pop(); gone.hp = 100; room.mobs[0] = gone
 			other.tags.push("a"); boss.tags[1] = "b"; boss.tags[1] = "a very long tag, long enough to make the whole room long, for sure"`, "",
 			"crowded 11\ncrowded 107\ntwo tags\nlong"},
-		{"curse on words and runes", `runes Phase { Dawn, Night } mortal p = Phase.Dawn, name = ""
+		{"curse on words and glyphs", `glyph Phase { Dawn, Night } mortal p = Phase.Dawn, name = ""
 			curse (p === Phase.Night && name) console.log(name, p)
 			p = Phase.Night; name = "x"; name = "y"`, "", "x Night"},
 		{"doom in a curse", `mortal hp = 1; curse (hp <= 0) doom "dead"; reveal ritual hit(n) { hp -= n; give hp }`,
@@ -332,23 +332,23 @@ func TestErrors(t *testing.T) {
 		{`chant (mortal x of 5) {}`, "can only chant over an array"},
 		{`ritual f(n) { chant { banish } }  ritual g(n) { chant { give n } }  ritual h(n): words { chant (n) { give "" } }`, "'h' must give"},
 		{`if (yes) {}`, "'if' is spelled 'ask'"},
-		{`enum Color { Red }`, "'enum' is spelled 'runes'"},
-		{`runes Color {}`, "1:7: runes 'Color' need at least one name"},
-		{`runes Color { Red, Red }`, "1:20: 'Color' already has a rune named 'Red'"},
-		{`runes A { X } runes A { Y }`, "runes 'A' are already declared"},
-		{`runes words { X }`, "runes cannot be named 'words'"},
-		{`runes A { X } mortal A = 1`, "'A' is already declared as runes"},
-		{`runes A { X } ritual A() {}`, "'A' is already declared as runes"},
-		{`{ runes A { X } }`, "runes can only be declared at the top level"},
-		{`runes A { X } A.Y`, "'A' has no rune named 'Y'"},
-		{`runes A { X } mortal a = A`, "pick one of the runes, such as A.X"},
-		{`runes A { X } mortal a: A`, "needs a value"},
-		{`runes A { X } runes B { X } A.X === B.X`, "cannot compare A with B"},
-		{`runes A { X } A.X < A.X`, "cannot compare A with A"},
-		{`runes A { X } A.X + 1`, "cannot be applied to A and number"},
-		{`runes A { X } mortal a = A.X; a = 0`, "cannot assign number to A"},
-		{`runes A { X } ask (A.X) {}`, "A is neither yes nor no"},
-		{`runes A { X } mortal a = A.X || A.X`, "A is neither yes nor no"},
+		{`enum Color { Red }`, "'enum' is spelled 'glyph'"},
+		{`glyph Color {}`, "1:7: glyph 'Color' needs at least one name"},
+		{`glyph Color { Red, Red }`, "1:20: 'Color' already has a value named 'Red'"},
+		{`glyph A { X } glyph A { Y }`, "glyph 'A' is already declared"},
+		{`glyph words { X }`, "1:7: glyph cannot be named 'words'"},
+		{`glyph A { X } mortal A = 1`, "'A' is already declared as a glyph"},
+		{`glyph A { X } ritual A() {}`, "'A' is already declared as a glyph"},
+		{`{ glyph A { X } }`, "glyphs can only be declared at the top level"},
+		{`glyph A { X } A.Y`, "'A' has no value named 'Y'"},
+		{`glyph A { X } mortal a = A`, "pick one of its values, such as A.X"},
+		{`glyph A { X } mortal a: A`, "needs a value"},
+		{`glyph A { X } glyph B { X } A.X === B.X`, "cannot compare A with B"},
+		{`glyph A { X } A.X < A.X`, "cannot compare A with A"},
+		{`glyph A { X } A.X + 1`, "cannot be applied to A and number"},
+		{`glyph A { X } mortal a = A.X; a = 0`, "cannot assign number to A"},
+		{`glyph A { X } ask (A.X) {}`, "A is neither yes nor no"},
+		{`glyph A { X } mortal a = A.X || A.X`, "A is neither yes nor no"},
 		{`mortal a: Nope = 1`, "expected a type"},
 		{`throw "x"`, "'throw' is spelled 'doom'"},
 		{`ritual f() { doom }`, "doom needs a reason"},
@@ -410,7 +410,7 @@ func TestErrors(t *testing.T) {
 		{`archetype P { x: Nope }`, "expected a type"},
 		{`archetype P { __proto__ }`, "a field cannot be named"},
 		{`archetype P { x } archetype P { x }`, "archetype 'P' is already declared"},
-		{`archetype P { x } runes P { X }`, "'P' is already declared as runes"},
+		{`archetype P { x } glyph P { X }`, "'P' is already declared as a glyph"},
 		{`archetype P { x } ritual P() {}`, "'P' is already declared as an archetype"},
 		{`archetype P { x } mortal P = 1`, "'P' is already declared as an archetype"},
 		{`archetype any { x }`, "an archetype cannot be named 'any'"},
@@ -469,7 +469,7 @@ func TestJSModule(t *testing.T) {
 		summon ritual shout(s: words): words from "./host.mjs"
 		summon ritual parseFloat(s: words): number;
 		summon ritual later();
-		runes Mood { Calm, Wild }
+		glyph Mood { Calm, Wild }
 		archetype Point { x, y: number, tags: words[] }
 		reveal ritual point(): Point { give evoke Point { x: 1, y: 2, tags: [] } }
 		ward c(from) { ask (from > 9) doom "no" }

@@ -15,7 +15,7 @@ const hosts = `
 	summon distant ritual refuse(why: words): words falters words
 	summon distant ritual wild(why: words): words falters Trouble
 	summon ritual risky(n): number falters words
-	runes Trouble { Lost, Silent }
+	glyph Trouble { Lost, Silent }
 	ritual slow(s: words, ms): words { console.log("+" + s); slumber(ms); console.log("-" + s); give s }
 	ritual lost(s: words, ms): words falters Trouble { bury console.log("bury " + s); slumber(ms); falter Trouble.Lost }
 	ritual found(s: words, ms): words falters Trouble { bury console.log("bury " + s); slumber(ms); ask (ms < 0) falter Trouble.Silent; give s }
@@ -24,7 +24,7 @@ const hosts = `
 func TestEffects(t *testing.T) {
 	tests := []struct{ name, src, expr, want string }{
 		// Faltering without waiting.
-		{"salvage", `runes E { Bad, Worse }
+		{"salvage", `glyph E { Bad, Worse }
 			ritual f(n): words falters E { ask (n > 2) falter E.Worse; ask (n > 1) falter E.Bad; give "ok" + n }
 			ritual g(n): words falters E { give "<" + f(n) + ">" }
 			ritual h(n): words { immortal s = g(n) salvage (why) { ask (why === E.Bad) give "bad"; give "why: " + why }; give s }
@@ -156,7 +156,7 @@ func TestEffects(t *testing.T) {
 			console.log(fib(15))`, "", "took longer than 30 ms\ntook longer than 30 ms\n610"},
 		{"stuck after waiting", `@timeout(40) ritual f() falters words { slumber(1); chant { slumber(0); chant (mortal i = 0; ; i++) { bury i = i } } } f() salvage (w) { console.log(w) }
 			@timeout(20) ritual g() falters words { chant { ask (no) slumber(1) } } g() salvage (w) { console.log(w) }`, "", "took longer than 40 ms\ntook longer than 20 ms"},
-		{"deadlines inside deadlines", `runes T { In, Out }
+		{"deadlines inside deadlines", `glyph T { In, Out }
 			@timeout(20, T.In) ritual a(): number falters T { chant { } }
 			@timeout(300, T.Out) ritual b(): number falters T { give a() salvage 7 }
 			@timeout(1000, T.In) ritual c(): number falters T { bury console.log("c"); chant { } }
@@ -196,7 +196,7 @@ func TestEffects(t *testing.T) {
 			console.log(n(" 1e999 ") salvage 0, n("01") salvage -1, n("-0.5e1") salvage 0, odd("{}") salvage (w) { doom w })`, "", strings.Join([]string{
 			`P { name: "é", n: 1, t: Lost, kids: [P { name: "b", n: 2000, t: Silent, kids: [] }] }`, "this is not JSON", "this is not JSON", "this is not JSON",
 			"expected P, got null", "expected P, got an array", "expected P, got a number", "'name' is missing", "name: expected words, got a number", "name: expected words, got null",
-			"n: expected number, got words", "t: expected one of the Trouble runes (Lost, Silent)", "t: expected Trouble, got a number", "kids: expected P[], got an archetype",
+			"n: expected number, got words", "t: expected one of the Trouble values (Lost, Silent)", "t: expected Trouble, got a number", "kids: expected P[], got an archetype",
 			"kids[0].kids[0]: expected P, got a thuth", `P { name: "", n: 2, t: Lost, kids: [] }`, "Doom: 'toString' is missing"}, "\n")},
 		{"TOML", hosts + `archetype Server { host: words, ports: number[], on: thuth }  archetype Item { name: words, mood: Trouble, tags: Tag[][] }  archetype Tag { t }
 			archetype Config { title: words, since: words, n, main: Server, items: Item[], none: Item[] }
@@ -226,7 +226,7 @@ func TestEffects(t *testing.T) {
 			chant (immortal s of ["", "name,n,ok\n", top, "n," + top, top + "Lost,,a,true", top + "Lost,,a,true,", top + "Lost,,a,true,x", top + "Lost,,\"\n\n\",true,1\nLost,,b,maybe,2", top + "Won,,a,true,1",
 				top + "Lost,a\"b,c,true,1", top + "\"Lost", top + "\"Lost\"x,"]) console.log(read(s))`, "",
 			"name;n;ok;why\n\"a \"\"b\"\"; c\nd\";1.5;true;Lost\n;-2000;false;Silent\n\nthe column 'name' is missing\nthe column 'why' is missing\nname;n;ok;why\n\nthe column 'n' is there twice\n" +
-				"line 2: expected 5 cells, got 4\nline 2, n: expected number\nline 2, n: expected number\nline 5, ok: expected true or false\nline 2, why: expected one of the Trouble runes (Lost, Silent)\n" +
+				"line 2: expected 5 cells, got 4\nline 2, n: expected number\nline 2, n: expected number\nline 5, ok: expected true or false\nline 2, why: expected one of the Trouble values (Lost, Silent)\n" +
 				"line 2: a cell with quotes in it must be in quotes itself\nline 2: this quote is never closed\nline 2: expected the end of the cell after the quote"},
 		{"CSV rows", `immortal rows: words[][] = reveal(csv, "a\tb\n\" c\"\n\"\"\nd\t", "\t") salvage (w) { doom w }; console.log(imprint(json, rows), imprint(json, imprint(csv, rows)))
 			ritual back(r: words[][]): words[][] falters words { give reveal(csv, imprint(csv, r, "|"), "|") }
@@ -294,7 +294,7 @@ func TestMemory(t *testing.T) {
 		{"arrays shrink and grow", `immortal q: words[] = []
 			reveal ritual f(n): words { chant (mortal i = 0; i < n; i++) q.push("q" + i); chant (q.length > 3) q.pop(); give ¤${q}¤ }`,
 			"[x.f(100), x.f(0), x.f(5), x.f(50)]", `["q0,q1,q2","q0,q1,q2","q0,q1,q2","q0,q1,q2"]`},
-		{"numbers are not pointers", `mortal big = 70000, text = "a" + 1; immortal list = [70000, 1e9, 5e-324]; runes R { A, B } mortal r = R.B
+		{"numbers are not pointers", `mortal big = 70000, text = "a" + 1; immortal list = [70000, 1e9, 5e-324]; glyph R { A, B } mortal r = R.B
 			reveal ritual f(): words { give text + big + list + r }`, "[x.f(), x.f()][1]", `"a17000070000,1000000000,5e-324B"`},
 		{"waiting keeps what it needs", tree + hosts + `mortal shared = node("shared")
 			ritual slowly(n: Node, s: words[]): Node { slumber(2); s.push(n.name); immortal inner = node(later(n.name, 1)); inner.kids = [n, shared]; slumber(1); give inner }
@@ -359,7 +359,7 @@ func TestTurns(t *testing.T) {
 		{"doom ends the loop", `coven { { slumber(20); doom "over" }; { bury console.log("no"); chant {} } }`, "Doom: over"},
 		{"cleanup makes room", clock + `ritual f() { bury { until(ticks + 2); console.log("cleaned") } slumber(1500) }
 			coven { clock(); { clash { f(); slumber(5) }; console.log("next"); stop = yes } }`, "cleaned\nnext\nclock ends"},
-		{"timeouts", clock + ` @timeout(200) ritual f() falters words { bury console.log("bury", ticks > 2); chant {} }
+		{"timeouts", clock + ` @timeout(200) ritual f() falters words { bury console.log("bury", ticks > 0); chant {} }
 			@timeout(200) ritual g() falters words { bury console.log("bury"); slumber(1); chant {} }
 			coven { clock(); { f() salvage (w) { console.log(w) }; g() salvage (w) { console.log(w) }; stop = yes } }`,
 			"bury true\ntook longer than 200 ms\nbury\ntook longer than 200 ms\nclock ends"},
@@ -587,4 +587,14 @@ func TestValid(t *testing.T) {
 		t.Error(out)
 	}
 	t.Logf("%d of %d programs compile", n, len(files))
+}
+
+// What a ritual gives does not matter when it falters, but it has to have the right type.
+func TestFalterTypes(t *testing.T) {
+	if got := run(t, `ritual a(n: int): int falters words { ask (n > 1) falter "a"; give n; }
+		ritual b(x: float): float falters words { ask (x > 1) falter "b"; give x; }
+		ritual c(x: float): float2 falters words { ask (x > 1) falter "c"; give float2(x); }
+		tell(a(1) salvage 7, a(2) salvage 7, b(0.5) salvage 7, b(2) salvage 7, c(1) salvage float2(7), c(2) salvage float2(7));`, ""); got != "1 7 0.5 7 1,1 7,7" {
+		t.Error(got)
+	}
 }

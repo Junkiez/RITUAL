@@ -94,8 +94,8 @@ func (p *Program) csvCell(text, t string, line int, name string) any {
 		}
 		badLine(line, ", %s: expected true or false", name)
 	}
-	if names := p.types.Runes[t]; !slices.Contains(names, text) {
-		badLine(line, ", %s: expected one of the %s runes (%s)", name, t, strings.Join(names, ", "))
+	if names := p.types.Glyphs[t]; !slices.Contains(names, text) {
+		badLine(line, ", %s: expected one of the %s values (%s)", name, t, strings.Join(names, ", "))
 	}
 	return text
 }

@@ -1,5 +1,5 @@
 // Only what is revealed can be summoned by other files.
-reveal runes Phase { New, Waxing, Full, Waning }
+reveal glyph Phase { New, Waxing, Full, Waning }
 
 immortal month = 29.53; // days
 

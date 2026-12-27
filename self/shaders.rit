@@ -3,73 +3,105 @@
 
 summon { Pos } from "./lexer.rit";
 summon {
-  ArchetypeLit, ArrayLit, Assign, Binary, Block, BoolLit, Branch, Call, CharmArg, DoWhile, Expr, ExprStmt, FieldUse, Flow, For, ForOf, Func, Held, Ident, If, Index, Input,
-  Listing, Logical, Member, NumLit, Pass, Return, Shader, Stmt, Tally, Ternary, Unary, Update, Var, VarDecl, While, held
+  ArchetypeLit, ArrayLit, Assign, Backward, Binary, Block, BoolLit, Branch, Call, CharmArg, Column, DoWhile, Expr, ExprStmt, FieldUse, Flow, For, ForOf, Func, Held, Ident, If, Index, Input,
+  Listing, Logical, Member, NumLit, Painting, Pass, Return, Shader, Stmt, StrLit, Tally, TemplateLit, Ternary, Unary, Update, Var, VarDecl, While, held
 } from "./tree.rit";
-summon { elem, isArray, isFixed, isGrid, isSmall, isVec, lanes, mat4, rankOf } from "./types.rit";
+summon { isArray, isFixed, isGrid, isVec, mat4 } from "./types.rit";
 summon { Checker, nowhere, useVar } from "./scope.rit";
+summon { Nest, isSame } from "./nests.rit";
 summon { nodesIn } from "./walk.rit";
-summon { constantOf, isLength, isWhole, isWholeNumber } from "./whole.rit";
-
-// A value, or a way to get at one. The kind is a type of WGSL, or one of those below.
-archetype Term {
-  code: words, kind: words,
-  fixed: thuth,           // nothing can change it
-  temp: thuth,            // a new archetype that has no name yet
-  known: thuth, val,      // a written number
-  x: Expr?, key: words,   // from outside
-  list: Listing?          // for one of its elements
-}
-// Where a value is. The number is the variable, if its kind depends on what gets into it.
-archetype Spot { p: Term, number: words, field: FieldUse?, lane: words, total: thuth }
-archetype Routine { name: words, kind: words, gives: Term? }
-
-archetype Shading {
-  c: Checker, out: Shader,
-  pos: Pos, depth, why: words, whyAt: Pos,
-  lines: words[], names,
-  vars: tome<words, Term>,
-  before: tome<words, Expr>,  // values of hidden variables
-  fn: words,                  // the ritual
-  broken: tome<words, thuth>, // numbers that are not always whole
-  again: thuth,
-  known: tome<words, Routine>,
-  funcs: words[],
-  kinds: words[],             // archetypes that rounds make
-  held: Held[], heldBy: Term[],
-  loops,
-  single: tome<words, Expr>,  // archetypes from outside
-  shared: tome<words, thuth>  // lists to which rounds add at the same time
-}
+summon { constantOf, isLength, isWhole, isWholeNumber, signedStep } from "./whole.rit";
+summon {
+  Letters, Routine, Shading, Spot, Term, arith, as_, aside, at, back, cannot, cardKinds, cellAs, cellKind, celledAs, changesIt, codeOf, element, elsewhere, emit, emitAll, fieldType, inList, isFloaty,
+  isMade, isVector, keep, kindOf, laneTerm, lanesOf, listFor, nameOf, narrowed, number, onCard, part, renamed, scalarOf, settle, shadow, sizeOf, sure, term, to, toCard, truth
+} from "./shading.rit";
+summon { drawn, lettersOf, mostNotes, note, open, opens, own, pixelOf, sizeIn, startNotes, turnsOf } from "./shapes.rit";
+summon { addBack, cellOfResult, cellsOf, combined, endBack, enterList, enters, fieldCells, input, lasting, newBackward, noWay, opposite, read, through } from "./backward.rit";
 
 reveal archetype Shaded { shader: Shader?, why: words, pos: Pos }
 
-immortal elsewhere = "outside"; // an archetype or list from outside
-immortal inList = "part";       // an archetype in a list from outside; the code is its index
-immortal toCard = " cannot go to the graphics card";
-immortal onCard = " cannot run on the graphics card";
-immortal lanesOf = "xyzw";
+ritual newShading(c: Checker, pos: Pos, broken: tome<words, thuth>, shared: tome<words, thuth>, nests: Nest[], painting: Painting?, way: Backward?): Shading {
+  immortal out = evoke Shader {
+    code: "", words_: 2, inputs: [], lists: [], totals: [], columns: [], draw: "", corners: void, alone: [], over: void, count: void, step: 0,
+    starts: void, counts: void, font: void, stamps: [], stamped: [], learns: void, back: void
+  };
+  give evoke Shading {
+    c, out, pos, depth: 0, why: "", whyAt: pos, lines: [], names: 0, vars: {}, before: {}, fn: "", broken, again: no,
+    known: {}, funcs: [], kinds: [], held: [], heldBy: [], loops: 0, times: 1, room: {}, single: {}, shared, nests, inside: {}, sets: {}, painting, counting: void, shadows: [], back: way, library: ""
+  };
+}
 
-// Writes the shader for a chant, or says why that is not possible.
-reveal ritual shade(c: Checker, pos: Pos, loop: Stmt, before: Stmt[]): Shaded {
+// Writes the shader for the way back, or gives void if the program has to do that.
+reveal ritual shadeBack(c: Checker, pos: Pos, loop: Stmt, before: Stmt[], nests: Nest[]): Shader? {
   immortal broken: tome<words, thuth> = {};
   immortal shared: tome<words, thuth> = {};
   chant {
-    immortal out = evoke Shader { code: "", words_: 2, inputs: [], lists: [], totals: [], alone: [], over: void, count: void, step: 0 };
-    immortal s = evoke Shading {
-      c, out, pos, depth: 0, why: "", whyAt: pos, lines: [], names: 0, vars: {}, before: {}, fn: "", broken, again: no,
-      known: {}, funcs: [], kinds: [], held: [], heldBy: [], loops: 0, single: {}, shared
-    };
+    immortal way = newBackward();
+    immortal s = newShading(c, pos, broken, shared, nests, void, way);
+    turn(s, loop, before);
+    chant (immortal l of s.out.lists) lasting(s, l);
+    ask (s.why !== "") give void;
+    ask (!s.again) {
+      endBack(s, way);
+      finish(s);
+      give s.out;
+    }
+  }
+}
+
+// Writes the shader for a chant, or says why that is not possible.
+reveal ritual shade(c: Checker, pos: Pos, loop: Stmt, before: Stmt[], nested: Nest[], painting: Painting?): Shaded {
+  immortal broken: tome<words, thuth> = {};
+  immortal shared: tome<words, thuth> = {};
+  mortal nests = nested;
+  chant {
+    immortal s = newShading(c, pos, broken, shared, nests, painting, void);
+    immortal out = s.out;
     turn(s, loop, before);
     chant (immortal l of out.lists) {
-      ask (l.adds && l.plain) cannot(s, "a list to which rounds add and that they use in other ways" + toCard);
+      ask (l.adds && l.plain && !s.again) cannot(s, "a list to which rounds add and that they use in other ways" + toCard);
       ask (l.adds && !shared.has(l.key)) { shared[l.key] = yes; s.again = yes; }
     }
+    ask (out.totals.length > 0 && out.columns.length > 0) { nests = []; continue; } // those take memory for every round
     ask (s.why !== "") give evoke Shaded { shader: void, why: s.why, pos: s.whyAt };
-    ask (!s.again) {
+    ask (s.again) continue;
+    ask (broken.has(open)) {
+      out.starts = own(s, "$starts", "int[]");
       finish(s);
+      immortal by = shapeCounter(s, pos, loop, before, nests);
+      out.counts = by.shader;
+      ask (by.shader === void) give by;
       give evoke Shaded { shader: out, why: "", pos };
     }
+    finish(s);
+    give evoke Shaded { shader: out, why: "", pos };
+  }
+}
+
+// Writes the shader that counts the shapes of each round for another one.
+ritual shapeCounter(main: Shading, pos: Pos, loop: Stmt, before: Stmt[], nests: Nest[]): Shaded {
+  immortal broken: tome<words, thuth> = {};
+  immortal shared: tome<words, thuth> = {};
+  immortal lists = main.out.lists;
+  chant {
+    immortal s = newShading(main.c, pos, broken, shared, nests, main.painting, void);
+    s.counting = main.out;
+    chant (immortal l of lists) ask (l.vision !== void) s.broken["drawn " + l.key.substring(6)] = yes;
+
+    turn(s, loop, before);
+    ask (s.why !== "") give evoke Shaded { shader: void, why: s.why, pos: s.whyAt };
+    ask (s.again) continue;
+    immortal l = own(s, "$counts", "int[]");
+    l.write = yes;
+    s.out.starts = l;
+    immortal many = lists.filter(o => o.vision !== void).length;
+    mortal i = 0;
+    chant (immortal at, o of lists) ask (o.vision !== void) {
+      emit(s, `${l.name}[n * ${many} + ${i}] = m${at}at / 3;`);
+      i++;
+    }
+    finish(s);
+    give evoke Shaded { shader: s.out, why: "", pos };
   }
 }
 
@@ -87,9 +119,9 @@ ritual turn(s: Shading, loop: Stmt, before: Stmt[]) {
     ForOf l => {
       immortal over = held(nowhere, l.x.t);
       s.out.over = over;
-      immortal list = listOf(s, evoke Term { code: "", kind: elsewhere, fixed: no, temp: no, known: no, val: 0, x: over, key: pathOf(s, l.x), list: void }, l.x.t);
+      immortal list = listFor(s, over, pathOf(s, l.x), l.x.t);
       list.plain = yes;
-      makeVar(s, l.decl.v, element(s, list, "n"));
+      makeVar(s, l.decl.v, read(s, list, "n"));
       ask (immortal d := l.index) makeVar(s, d.v, sure("n", "i32"));
       stmt(s, l.body);
     }
@@ -116,34 +148,71 @@ ritual counting(s: Shading, l: For) {
   ask (from === void || v === void) give;
   immortal val = constantOf(from);
   immortal start = isNaN(val) ? input(s, useVar(v), "start", isWholeOutside(s, from)) : number(val);
-  mortal i = sure("n", "i32");
-  ask (by !== 1) i = arith("*", i, number(by), yes);
-  ask (!start.known || start.val !== 0) i = arith("+", start, i, yes);
-  makeVar(s, v, i);
-  stmt(s, l.body);
+  mortal round = "n";
+  ask (s.nests.length > 0) {
+    round = columns(s, v);
+    ask (round === "") { s.nests = []; round = "n"; }
+  }
+  makeVar(s, v, nth(sure(round, "i32"), by, start));
+  mortal body = l.body;
+  chant (immortal i, n of s.nests) {
+    chant (immortal d of n.vars) stmt(s, d);
+    immortal first = expr(s, n.start);
+    makeVar(s, n.own, nth(sure(`p${i}`, "i32"), n.step, first));
+    body = n.loop.body;
+  }
+  stmt(s, body);
+}
+ritual nth(i: Term, step, start: Term): Term {
+  immortal at = step === 1 ? i : arith("*", i, number(step), yes);
+  give start.known && start.val === 0 ? at : arith("+", start, at, yes);
 }
 
-// How far i++ or i += 4 goes, or "" if that is not a written whole number.
-reveal ritual stepOf(e: Expr): words {
-  ask (e is Update) give "1";
-  ask (e is Assign && (e.op === "+" || e.op === "-")) {
-    immortal by = constantOf(e.value);
-    ask (isWholeNumber(by) && by !== 0) give `${Math.abs(by)}`;
+// Whether an expression is the same for all rounds, and easy to work out.
+ritual steady(s: Shading, e: Expr): thuth {
+  divine (e) {
+    NumLit x => give yes;
+    Ident x => ask (immortal v := x.v) give v.global || !s.inside.has(keyOf(s, v));
+    Member x => give x.flow === void && x.glyph < 0 && (x.field >= 0 || x.lanes.length === 0) && steady(s, x.x);
+    Binary x => give x.call === void && ["+", "-", "*", "/"].includes(x.op) && steady(s, x.l) && steady(s, x.r);
+    Call x => give x.builtin.startsWith("Math.") && x.builtin !== "Math.random" && x.args.every(a => steady(s, a));
+    else => { }
   }
-  give "";
+  give no;
 }
 
-// What a loop adds to its counter, or 0 if that is not written.
-ritual signedStep(e: Expr): number {
-  immortal step = stepOf(e);
-  ask (step === "") give 0;
-  mortal n = Number(step);
-  ask (e is Assign) {
-    ask (constantOf(e.value) < 0) n = -n;
-    ask (e.op === "-") n = -n;
+// Makes the nests a part of the rounds, and gives the code for the number of the outer one, or ""
+// if that does not work.
+ritual columns(s: Shading, outer: Var): words {
+  immortal out: Column[] = [];
+  s.inside = {};
+  s.inside[keyOf(s, outer)] = yes;
+  chant (immortal n of s.nests) {
+    s.inside[keyOf(s, n.own)] = yes;
+    chant (immortal v of n.vars) chant (immortal d of v.decls) ask (immortal w := d.v) s.inside[keyOf(s, w)] = yes;
   }
-  ask (e is Update && e.op === "-") n = -n;
-  give n;
+  chant (immortal n of s.nests) {
+    immortal from = before(n, n.start);
+    immortal to = before(n, n.cond.r);
+    ask (!steady(s, from) || !steady(s, to) || !isWholeOutside(s, from)) give "";
+    out.push(evoke Column { from, to, op: n.cond.op, step: n.step, word: 0 });
+  }
+  mortal rest = "n";
+  chant (mortal i = out.length - 1; i >= 0; i--) {
+    out[i].word = s.out.words_;
+    s.out.words_++;
+    immortal size = `u.a${out[i].word}`;
+    emit(s, `let p${i} = ${rest} % ${size};`);
+    emit(s, `let q${i} = ${rest} / ${size};`);
+    rest = `q${i}`;
+  }
+  s.out.columns = out;
+  give rest;
+}
+// What a variable right before a nest has.
+ritual before(n: Nest, e: Expr): Expr {
+  chant (immortal v of n.vars) chant (immortal d of v.decls) ask (immortal w := d.v) ask (!w.global && isSame(e, w)) ask (immortal start := d.start) give start;
+  give e;
 }
 
 // Puts the parts together.
@@ -165,14 +234,29 @@ ritual finish(s: Shading) {
   chant (mortal i = 0; i < s.kinds.length; i++) {
     immortal t = s.kinds[i];
     b.push(`struct ${kindOf(s, t)} { `);
-    chant (immortal at, f of s.c.archetypes[t].fields) b.push(`f${at}: ${kindOf(s, f.t)}, `);
+    chant (immortal at, f of s.c.archetypes[t].fields) {
+      immortal kind = kindOf(s, f.t);
+      b.push(`m${at}: ${kind}, `);
+      ask (s.back !== void && isFloaty(kind)) b.push(`k${at}: ${cellKind(kind)}, `);
+    }
     b.push("}\n");
   }
+  ask (immortal l := o.corners) b.push(`@group(0) @binding(${2 + o.lists.length}) var drawn: texture_2d<f32>;\n` + drawShader.split("corners").join(l.name));
   chant (immortal t of o.totals) b.push(`var<private> ${t.name}: ${t.kind};\n`);
+  immortal notes = startNotes(s);
+  chant (immortal l of o.lists) ask (l.vision !== void) b.push(`var<private> ${l.name}at: i32;\n`);
+  ask (immortal of_ := s.counting) {
+    chant (immortal i, l of of_.lists) ask (l.vision !== void) b.push(`var<private> m${i}at: i32;\n`);
+    b.push(s.shadows.join(""));
+  }
+  immortal learning = s.back !== void;
+  ask (learning) b.push(`@group(0) @binding(${2 + o.lists.length}) var<storage, read_write> tape: array<vec4u>;\n` + s.library);
   chant (immortal f of s.funcs) b.push(f);
-  b.push("fn turn(n: i32) {\n" + s.lines.join("\n") + "\n}\n@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3u) {\n");
+  b.push("fn turn(n: i32) {\n" + notes + s.lines.join("\n") + `\n}\n@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3u${learning ? ", @builtin(num_workgroups) groups: vec3u" : ""}) {\n`);
   chant (immortal l of o.lists) b.push(`_ = arrayLength(&${l.name});\n`); // a layout only has the lists that something mentions
-  b.push("let n = u.first + id.x;\nif (n >= u.count || atomicLoad(&out.bad) != 0u) { return; }\nturn(i32(n));\n");
+  b.push("let n = u.first + id.x;\nif (n >= u.count || atomicLoad(&out.bad) != 0u) { return; }\n");
+  b.push(learning ? "slot = id.x;\nlots = groups.x * 64u;\nroom = arrayLength(&tape) / lots * 4u / 5u;\nbegin();\nturn(i32(n));\nif (atomicLoad(&out.bad) != 0u) { return; }\nsweep();\n" : "turn(i32(n));\n");
+  ask (s.counting !== void) o.totals = [];
   mortal size = 0;
   chant (immortal t of o.totals) size += sizeOf(t.kind);
   mortal at = 0;
@@ -184,159 +268,24 @@ ritual finish(s: Shading) {
     }
   }
   b.push("}\n");
-  o.code = b.join("");
+  o.code = o.draw + b.join("");
 
   // An archetype that rounds read must not be one that they change.
   chant (immortal k of s.single.keys().sort()) {
     immortal x = s.single[k];
     ask (!o.lists.some(l => l.elem_ === x.t)) continue;
-    o.inputs.push(evoke Input { x, key: "", kind: "address", word: o.words_, sure: yes });
+    o.inputs.push(evoke Input { x, key: "", kind: "address", word: o.words_, sure: yes, on: 0, first: 0 });
     o.alone.push(o.words_);
     o.words_++;
   }
 }
 
-// ---- Kinds ----
-
-immortal cardKinds: tome<words, words> = { "": "u32", "f": "f32", "h": "f32", "2": "vec2f", "3": "vec4f", "4": "vec4f", "m": "mat4x4f" };
-
-// How many words a kind takes, and what they are.
-ritual sizeOf(kind: words): number {
-  give kind === "vec2f" ? 2 : kind === "vec3f" ? 3 : kind === "vec4f" ? 4 : kind === "mat4x4f" ? 16 : 1;
-}
-ritual scalarOf(kind: words): words { give sizeOf(kind) > 1 ? "f32" : kind === "bool" || kind === "address" ? "i32" : kind; }
-
-ritual isVector(kind: words): thuth { give kind.startsWith("vec"); }
-ritual isMade(kind: words): thuth { give kind.startsWith("S"); }
-
-// The kind that holds a t. A number may also be whole.
-ritual kindOf(s: Shading, t: words): words {
-  ask (t === "number" || t === "float" || t === "half") give "f32";
-  ask (t === "thuth") give "bool";
-  ask (isVec(t)) give `vec${lanes(t)}f`;
-  ask (t === mat4) give "mat4x4f";
-  ask (s.c.archetypes.has(t)) {
-    mortal i = s.kinds.indexOf(t);
-    ask (i < 0) i = s.kinds.push(t) - 1;
-    give `S${i}`;
-  }
-  give "i32"; // also runes
-}
-
-// How the program stores a t.
-ritual codeOf(s: Shading, t: words): words {
-  ask (isVec(t)) give `${lanes(t)}`;
-  ask (t === mat4) give "m";
-  ask (isSmall(t)) give t[0];
-  give s.c.archetypes.has(t) ? "" : "w";
-}
-
-// ---- Terms ----
-
-ritual term(code: words, kind: words): Term { give evoke Term { code, kind, fixed: no, temp: no, known: no, val: 0, x: void, key: "", list: void }; }
-ritual sure(code: words, kind: words): Term { immortal p = term(code, kind); p.fixed = yes; give p; }
-ritual part(code: words, list: Listing?): Term { immortal p = sure(code, inList); p.list = list; give p; }
-ritual renamed(p: Term, code: words, fixed: thuth, temp: thuth): Term {
-  give evoke Term { code, kind: p.kind, fixed, temp, known: p.known, val: p.val, x: p.x, key: p.key, list: p.list };
-}
-
-ritual number(v): Term {
-  immortal p = isWholeNumber(v) ? sure(wholeText(v), "i32") : sure(realText(v), "f32");
-  p.known = yes;
-  p.val = v;
-  give p;
-}
-ritual wholeText(v): words { give v < 0 ? `(${v})` : `${Math.abs(v)}`; }
-
-immortal most = 3.4028234663852886e38; // of 32 bits
-
-ritual realText(v): words {
-  ask (isNaN(v)) give "bits(0x7fc00000u)";
-  ask (v > most) give "bits(0x7f800000u)";
-  ask (v < -most) give "bits(0xff800000u)";
-  give v < 0 ? `(-${-v}f)` : `${Math.abs(v)}f`;
-}
-
-// The code for a value of another kind.
-ritual as_(p: Term, kind: words): words {
-  ask (p.kind === kind) give p.code;
-  ask (isVector(kind)) give `${kind}(${as_(p, "f32")})`;
-  ask (kind === "f32" && p.known) give realText(p.val);
-  ask (kind === "i32" && p.known && isWholeNumber(Math.trunc(p.val))) give wholeText(Math.trunc(p.val));
-  ask (kind === "i32" && p.kind === "f32") give `cut(${p.code})`;
-  give `${kind}(${p.code})`;
-}
-ritual to(p: Term, kind: words): Term {
-  ask (p.kind === kind) give p;
-  immortal q = term(as_(p, kind), kind);
-  q.fixed = p.fixed;
-  q.known = p.known;
-  q.val = p.val;
-  give q;
-}
-
-// Makes what a t can hold.
-ritual narrowed(p: Term, t: words): Term {
-  divine (t) {
-    "float" => give to(p, "f32");
-    "half" => give term(`quantizeToF16(${as_(p, "f32")})`, "f32");
-    "int" => give to(p, "i32");
-    "byte" => give term(`(${as_(p, "i32")} & 255)`, "i32");
-    "tiny" => give term(`((${as_(p, "i32")} << 24u) >> 24u)`, "i32");
-    else => give p;
-  }
-}
-
-// The code for whether a value counts as yes.
-ritual truth(p: Term): words {
-  divine (p.kind) {
-    "bool" => give p.code;
-    "i32" => give `(${p.code} != 0)`;
-    "f32" => give `(abs(${p.code}) > 0f)`;
-    else => give "true";
-  }
-}
-
-ritual cannot(s: Shading, why: words): Term {
-  ask (s.why === "") { s.why = why; s.whyAt = s.pos; }
-  give term("0", "i32");
-}
-ritual at(s: Shading, pos: Pos) { ask (s.depth === 0 && pos.line > 0) s.pos = pos; }
-ritual emit(s: Shading, line: words) { s.lines.push(line); }
-ritual emitAll(s: Shading, lines: words[]) { chant (immortal line of lines) s.lines.push(line); }
-ritual nameOf(s: Shading, letter: words): words { s.names++; give letter + s.names; }
-
-// Gives a value a name, so that nothing changes it anymore.
-ritual keep(s: Shading, p: Term): Term {
-  ask (p.fixed || p.code === "" || p.kind === elsewhere || isMade(p.kind)) give p;
-  immortal name = nameOf(s, "t");
-  emit(s, `let ${name} = ${p.code};`);
-  give renamed(p, name, yes, p.temp);
-}
-
-// Works out values one after the other. If one of them needs statements, those before it
-// get names first.
-ritual settle(s: Shading, out: Term[], mark) {
-  ask (s.lines.length === mark) give;
-  immortal later = s.lines.slice(mark, s.lines.length);
-  s.lines = s.lines.slice(0, mark);
-  chant (mortal i = 0; i < out.length; i++) out[i] = keep(s, out[i]);
-  emitAll(s, later);
-}
-ritual every(s: Shading, list: Expr[]): Term[] {
-  immortal out: Term[] = [];
-  chant (immortal e of list) {
-    immortal mark = s.lines.length;
-    immortal p = expr(s, e);
-    settle(s, out, mark);
-    out.push(p);
-  }
-  give out;
-}
-
-// To collect the statements that something needs: start gives those so far, which end needs.
-ritual aside(s: Shading): words[] { immortal lines = s.lines; s.lines = []; give lines; }
-ritual back(s: Shading, lines: words[]): words[] { immortal own = s.lines; s.lines = lines; give own; }
+// Draws triangles for $hit: each pixel gets which one is in front, the shares of its second and
+// third corner, and how far away it is.
+immortal drawShader = "struct Corner { @builtin(position) at: vec4f, @location(0) @interpolate(flat) which: u32, @location(1) part: vec2f }\n" +
+  "@vertex fn corner(@builtin(vertex_index) i: u32) -> Corner {\n" +
+  "return Corner(corners[i], i / 3u, vec2f(select(0f, 1f, i % 3u == 1u), select(0f, 1f, i % 3u == 2u)));\n}\n" +
+  "@fragment fn pixel(c: Corner) -> @location(0) vec4f { return vec4f(f32(c.which), c.part, c.at.z); }\n";
 
 // ---- What comes from outside ----
 
@@ -379,46 +328,11 @@ ritual isWholeOutside(s: Shading, e: Expr): thuth {
   give no;
 }
 
-// A value that the program computes before the chant.
-ritual input(s: Shading, x: Expr, key: words, whole: thuth): Term {
-  immortal kind = whole ? "i32" : kindOf(s, x.t);
-  immortal n = sizeOf(kind);
-  mortal at = s.out.inputs.findIndex(old => old.key === key);
-  ask (at < 0) {
-    at = s.out.inputs.push(evoke Input { x, key, kind, word: s.out.words_, sure: x.t !== "number" }) - 1;
-    s.out.words_ += n === 3 ? 4 : n; // storing three stores four
-  }
-  immortal word = s.out.inputs[at].word;
-  ask (kind === "bool") give sure(`(u.a${word} != 0)`, kind);
-  ask (n === 1) give sure(`u.a${word}`, kind);
-  give sure(`${kind}(${range(n).map(i => `u.a${word + i}`).join(", ")})`, kind);
-}
-
 // A list from outside whose elements the card needs.
-ritual listOf(s: Shading, p: Term, t: words): Listing {
-  immortal lists = s.out.lists;
-  chant (immortal l of lists) ask (l.key === p.key) give l;
-  immortal l = evoke Listing {
-    x: p.x ?? numberless, key: p.key, name: `l${lists.length}`, elem_: elem(t), code: "", rank: rankOf(t), word: s.out.words_, write: no, adds: no, plain: no, fields: []
-  };
-  s.out.words_ += isGrid(t) ? 1 + l.rank : 1;
-  lists.push(l);
-  give l;
-}
+ritual listOf(s: Shading, p: Term, t: words): Listing { give listFor(s, p.x ?? numberless, p.key, t); }
 immortal numberless: Expr = held(nowhere, ""); // never used
 
 ritual sizeWord(l: Listing, i): words { give `u.a${l.word + i}`; }
-
-// Reads an element of a list.
-ritual element(s: Shading, l: Listing, index: words): Term {
-  immortal code = codeOf(s, l.elem_);
-  ask (code === "") give part(index, l);
-  ask (code === "3") give term(`${l.name}[${index}].xyz`, "vec3f");
-  ask (l.elem_ === "thuth") give term(`(${l.name}[${index}] != 0)`, "bool");
-  give term(`${l.name}[${index}]`, kindOf(s, l.elem_));
-}
-
-ritual fieldType(s: Shading, t: words, index): words { give s.c.archetypes[t].fields[index].t; }
 
 // Notes that the card needs a field of the archetypes in a list.
 ritual fieldOf(s: Shading, l: Listing, index): FieldUse {
@@ -426,23 +340,35 @@ ritual fieldOf(s: Shading, l: Listing, index): FieldUse {
   immortal t = fieldType(s, l.elem_, index);
   immortal code = codeOf(s, t);
   // In an archetype, all numbers have 64 bits.
-  immortal f = evoke FieldUse { index, at: 0, code: code === "h" ? "f" : code === "b" || code === "t" ? "i" : code, write: no };
+  immortal f = evoke FieldUse { index, at: 0, code: code === "h" ? "f" : code === "b" || code === "t" ? "i" : code, write: no, reads: no };
 
   l.fields.push(f);
   give f;
 }
 // Part of a field. The layout comes later, when all chants are known; see layoutOf in cards.rit.
-ritual wordOf(l: Listing, index: words, f: FieldUse, lane): words { give `${l.name}[${index} * ${l.name}s + ${l.name}f${f.index}${lane > 0 ? ` + ${lane}` : ""}]`; }
+ritual wordOf(s: Shading, l: Listing, index: words, f: FieldUse, lane): words {
+  immortal at_ = `${l.name}[${index} * ${l.name}s + ${l.name}f${f.index}${lane > 0 ? ` + ${lane}` : ""}]`;
+  give changesIt(s, l, f.index) ? shadow(s, l, `f${f.index}l${lane}`, "u32", at_) : at_;
+}
 
 // Reads a field of an archetype in a list.
-ritual fieldRead(s: Shading, code: words, l: Listing, index): Term {
+ritual fieldRead(s: Shading, given: words, l: Listing, index): Term {
   immortal f = fieldOf(s, l, index);
-  immortal kind = kindOf(s, fieldType(s, l.elem_, index));
-  ask (kind === "bool") give term(`(${wordOf(l, code, f, 0)} != 0u)`, kind);
+  f.reads = yes;
+  immortal t = fieldType(s, l.elem_, index);
+  immortal kind = kindOf(s, t);
+  mortal code = given;
+  mortal cell = "";
+  ask (immortal b := s.back) ask (t === "float" || isFixed(t)) {
+    code = keep(s, term(code, "i32")).code;
+    cell = fieldCells(s, b, code, l, index, kind);
+  }
+  ask (kind === "bool") give term(`(${wordOf(s, l, code, f, 0)} != 0u)`, kind);
   immortal n = sizeOf(kind);
   immortal scalar = scalarOf(kind);
-  immortal all = range(n).map(i => `bitcast<${scalar}>(${wordOf(l, code, f, i)})`).join(", ");
-  give term(n === 1 ? all : `${kind}(${all})`, kind);
+  immortal at_ = code;
+  immortal all = range(n).map(i => `bitcast<${scalar}>(${wordOf(s, l, at_, f, i)})`).join(", ");
+  give celledAs(term(n === 1 ? all : `${kind}(${all})`, kind), cell);
 }
 
 ritual spot(p: Term): Spot { give evoke Spot { p, number: "", field: void, lane: "", total: no }; }
@@ -451,6 +377,12 @@ ritual spot(p: Term): Spot { give evoke Spot { p, number: "", field: void, lane:
 ritual total(s: Shading, x: Expr, key: words): Spot {
   immortal name = x.t === "number" ? "total " + key : "";
   immortal kind = name !== "" && !s.broken.has(name) ? "i32" : kindOf(s, x.t);
+  ask (s.back !== void) { // see addBack
+    immortal p = term("", kind);
+    p.x = x;
+    p.key = key;
+    give evoke Spot { p, number: "", field: void, lane: "", total: yes };
+  }
   mortal i = s.out.totals.findIndex(t => t.key === key);
   ask (i < 0) i = s.out.totals.push(evoke Tally { x, key, name: `s${s.out.totals.length}`, kind }) - 1;
   immortal t = s.out.totals[i];
@@ -480,17 +412,22 @@ ritual stmt(s: Shading, given: Stmt) {
     }
     Block x => { emit(s, "{"); stmts(s, x.body); emit(s, "}"); }
     If x => {
+      immortal by = x.cond;
+      ask (by is Call && by.builtin === "$onCard") { stmt(s, x.then); give; }
       immortal cond = truth(expr(s, x.cond));
       emit(s, `if (${cond}) {`);
       stmt(s, x.then);
       ask (immortal other := x.other) { emit(s, "} else {"); stmt(s, other); }
       emit(s, "}");
     }
-    While x => loop(s, x.cond, void, x.body);
+    While x => loop(s, x.cond, void, x.body, 0);
     DoWhile x => {
       emit(s, "loop {");
       s.loops++;
+      immortal times = s.times;
+      s.times = 0;
       block(s, x.body);
+      s.times = times;
       s.loops--;
       emit(s, "continuing {");
       immortal cond = keep(s, term(truth(expr(s, x.cond)), "bool"));
@@ -501,7 +438,7 @@ ritual stmt(s: Shading, given: Stmt) {
     For x => {
       emit(s, "{");
       ask (immortal init := x.init) stmt(s, init);
-      loop(s, x.cond, x.post, x.body);
+      loop(s, x.cond, x.post, x.body, turnsOf(x));
       emit(s, "}");
     }
     ForOf x => {
@@ -510,12 +447,15 @@ ritual stmt(s: Shading, given: Stmt) {
       ask (p.kind !== elsewhere) { cannot(s, "this list" + toCard); give; }
       immortal l = listOf(s, p, x.x.t);
       l.plain = yes;
-      immortal i = nameOf(s, "i");
+      immortal i = nameOf(s, "n");
       emit(s, `for (var ${i} = 0; ${i} < ${sizeWord(l, 0)}; ${i}++) {`);
-      makeVar(s, x.decl.v, keep(s, element(s, l, i)));
+      makeVar(s, x.decl.v, keep(s, read(s, l, i)));
       ask (immortal d := x.index) makeVar(s, d.v, term(i, "i32"));
       s.loops++;
+      immortal times = s.times;
+      s.times = 0;
       stmt(s, x.body);
+      s.times = times;
       s.loops--;
       emit(s, "}");
     }
@@ -525,14 +465,17 @@ ritual stmt(s: Shading, given: Stmt) {
   }
 }
 
-ritual loop(s: Shading, cond: Expr?, post: Expr?, body: Stmt) {
+ritual loop(s: Shading, cond: Expr?, post: Expr?, body: Stmt, turns) {
   emit(s, "loop {");
   ask (cond !== void) {
     immortal go = keep(s, term(truth(expr(s, cond)), "bool"));
     emit(s, `if (!${go.code}) { break; }`);
   }
   s.loops++;
+  immortal times = s.times;
+  s.times = Math.min(times * turns, mostNotes);
   block(s, body);
+  s.times = times;
   s.loops--;
   ask (post !== void) {
     emit(s, "continuing {");
@@ -546,7 +489,7 @@ ritual loop(s: Shading, cond: Expr?, post: Expr?, body: Stmt) {
 ritual makeVar(s: Shading, v: Var?, p: Term) {
   ask (v === void) give;
   immortal k = keyOf(s, v);
-  ask (p.kind === elsewhere || p.kind === inList || isMade(p.kind)) {
+  ask (p.kind === elsewhere || p.kind === inList || p.kind === lettered || isMade(p.kind)) {
     immortal q = p.kind === inList ? keep(s, p) : p;
     s.vars[k] = renamed(q, q.code, q.fixed, no);
     give;
@@ -554,7 +497,12 @@ ritual makeVar(s: Shading, v: Var?, p: Term) {
   immortal kind = v.t === "number" ? numberKind(s, k, p) : kindOf(s, v.t);
   immortal name = nameOf(s, "v");
   emit(s, `var ${name}: ${kind} = ${as_(p, kind)};`);
-  s.vars[k] = term(name, kind);
+  immortal made = term(name, kind);
+  ask (s.back !== void && isFloaty(kind)) {
+    made.cell = "k" + name;
+    emit(s, `var k${name}: ${cellKind(kind)} = ${cellAs(p, kind)};`);
+  }
+  s.vars[k] = made;
 }
 
 // The kind of a number that gets the value p.
@@ -576,11 +524,25 @@ ritual gives(s: Shading, x: Return) {
   ask (old === void) r.gives = p;
   ask (p.kind === elsewhere) emit(s, "return;");
   else ask (p.kind === inList) emit(s, `return ${p.code};`);
-  else ask (r.kind === "number") emit(s, `return ${as_(p, numberKind(s, "gives " + s.fn, p))};`);
-  else emit(s, `return ${as_(p, r.kind)};`);
+  else {
+    immortal kind = r.kind === "number" ? numberKind(s, "gives " + s.fn, p) : r.kind;
+    cellsOf(s, p, kind);
+    emit(s, `return ${as_(p, kind)};`);
+  }
 }
 
 // ---- Expressions ----
+
+ritual every(s: Shading, list: Expr[]): Term[] {
+  immortal out: Term[] = [];
+  chant (immortal e of list) {
+    immortal mark = s.lines.length;
+    immortal p = expr(s, e);
+    settle(s, out, mark);
+    out.push(p);
+  }
+  give out;
+}
 
 ritual expr(s: Shading, e: Expr): Term { give narrowed(value(s, e), e.to); }
 
@@ -599,6 +561,11 @@ ritual value(s: Shading, e: Expr): Term {
   ask (e is Held) {
     chant (mortal i = s.held.length - 1; i >= 0; i--) ask (s.held[i] === e) give s.heldBy[i];
     give term("", "");
+  }
+  ask (e.t === "words") {
+    immortal p = sure("", lettered);
+    p.letters = wording(s, e);
+    give p;
   }
   ask (e is Unary) ask (immortal by := e.call) give expr(s, by);
   ask (e is Binary) ask (immortal by := e.call) {
@@ -619,7 +586,8 @@ ritual value(s: Shading, e: Expr): Term {
       immortal p = expr(s, x.x);
       ask (x.op === "!") give term("!" + truth(p), "bool");
       ask (x.op === "~") give term(`(~${as_(p, "i32")})`, "i32");
-      ask (x.op === "-") give term(p.kind === "mat4x4f" ? `(${p.code} * -1f)` : `(-${p.code})`, p.kind);
+      ask (x.op === "-" && p.kind === "mat4x4f") give combined(s, "*", p, number(-1), no);
+      ask (x.op === "-") give p.cell === "" ? term(`(-${p.code})`, p.kind) : opposite(s, p);
       give p;
     }
     Binary x => give binaryOf(s, x);
@@ -638,14 +606,20 @@ ritual value(s: Shading, e: Expr): Term {
     Update x => give update(s, x, yes);
     Index x => {
       immortal here = placeOf(s, x);
-      ask (immortal l := here.p.list) l.plain = yes;
+      ask (immortal l := here.p.list) {
+        l.plain = yes;
+        ask (here.p.kind !== inList) give read(s, l, here.p.key);
+      }
       give load(s, here);
     }
     Member x => give memberOf(s, x);
     ArchetypeLit x => {
       immortal got = every(s, x.fields.map(f => f.value));
       immortal sorted = s.c.archetypes[x.t].fields.map(_ => "");
-      chant (immortal i, f of x.fields) sorted[f.index] = as_(got[i], kindOf(s, fieldType(s, x.t, f.index)));
+      chant (immortal i, f of x.fields) {
+        immortal of_ = kindOf(s, fieldType(s, x.t, f.index));
+        sorted[f.index] = as_(got[i], of_) + (s.back !== void && isFloaty(of_) ? ", " + cellAs(got[i], of_) : "");
+      }
       immortal kind = kindOf(s, x.t);
       immortal name = nameOf(s, "v");
       emit(s, `var ${name} = ${kind}(${sorted.join(", ")});`);
@@ -669,7 +643,10 @@ ritual variable(s: Shading, v: Var?, name: words): Term {
   give input(s, x, varPath(v), isWholeOutside(s, x));
 }
 ritual fromOutside(x: Expr, key: words): Term {
-  give evoke Term { code: "", kind: elsewhere, fixed: yes, temp: no, known: no, val: 0, x, key, list: void };
+  immortal p = sure("", elsewhere);
+  p.x = x;
+  p.key = key;
+  give p;
 }
 
 // One of two values, of which only that one is worked out.
@@ -685,20 +662,28 @@ ritual either(s: Shading, cond: words, a: Term, b: Term, first: words[], second:
   immortal l = a.kind === b.kind ? a.code : as_(a, kind);
   immortal r = a.kind === b.kind ? b.code : as_(b, kind);
   immortal both = l + r;
+  immortal cells = a.cell + b.cell !== "" && isFloaty(kind);
   mortal out = term("", kind);
-  ask (first.length + second.length === 0 && !both.includes("(") && !both.includes("[")) out = term(`select(${r}, ${l}, ${cond})`, kind);
-  else {
+  ask (first.length + second.length === 0 && !both.includes("(") && !both.includes("[")) {
+    out = term(`select(${r}, ${l}, ${cond})`, kind);
+    ask (cells) out.cell = `select(${cellAs(b, kind)}, ${cellAs(a, kind)}, ${cond})`;
+  } else {
     immortal name = nameOf(s, "t");
+    immortal cell = cells ? nameOf(s, "c") : "";
     emit(s, `var ${name}: ${kind};`);
+    ask (cells) emit(s, `var ${cell}: ${cellKind(kind)};`);
     emit(s, `if (${cond}) {`);
     emitAll(s, first);
     emit(s, `${name} = ${l};`);
+    ask (cells) emit(s, `${cell} = ${cellAs(a, kind)};`);
     emit(s, "} else {");
     emitAll(s, second);
     emit(s, `${name} = ${r};`);
+    ask (cells) emit(s, `${cell} = ${cellAs(b, kind)};`);
     emit(s, "}");
     out = sure(name, kind);
     out.temp = a.temp;
+    out.cell = cell;
   }
   ask (a.kind === inList) out.kind = inList;
   out.list = a.list;
@@ -728,7 +713,7 @@ ritual binaryOf(s: Shading, e: Binary): Term {
   ask (e.op === "|" && constantOf(e.r) === 0) ask (immortal q := quotient(s, e.l, "over")) give q; // (a / b) | 0
   ask (immortal q := quotient(s, e, "over")) ask (e.to === "int") give q;
   immortal sides = every(s, [e.l, e.r]);
-  give arith(e.op, sides[0], sides[1], e.from === "int");
+  give combined(s, e.op, sides[0], sides[1], e.from === "int");
 }
 
 // Divides whole numbers without a fraction, if e is a division of two.
@@ -751,79 +736,23 @@ ritual quotient(s: Shading, e: Expr, how: words): Term? {
   give void;
 }
 
-ritual infix(kind: words, a: words, op: words, b: words): Term { give term(`(${a} ${op} ${b})`, kind); }
-
-immortal careful: tome<words, words> = { "+": "plus", "-": "minus", "*": "times" };
-
-// An operator on two values. With wraps, whole numbers may become too large.
-ritual arith(op: words, l: Term, r: Term, wraps: thuth): Term {
-  ask (l.kind === "mat4x4f" || r.kind === "mat4x4f") give matrices(op, l, r);
-  ask (isVector(l.kind) || isVector(r.kind)) {
-    immortal a = isVector(l.kind) ? l.code : as_(l, "f32");
-    immortal b = isVector(r.kind) ? r.code : as_(r, "f32");
-    divine (op) {
-      "@" => give term(`dot(${a}, ${b})`, "f32");
-      "===" => give term(`all(${a} == ${b})`, "bool");
-      "!==" => give term(`any(${a} != ${b})`, "bool");
-      else => give infix(isVector(l.kind) ? l.kind : r.kind, a, op, b);
-    }
-  }
-  immortal whole = l.kind === "i32" && r.kind === "i32";
-  immortal a = as_(l, "f32");
-  immortal b = as_(r, "f32");
-  divine (op) {
-    "===", "!==", "<", "<=", ">", ">=" => {
-      immortal sign_ = op.length === 3 ? op.substring(0, 2) : op;
-      give l.kind === r.kind ? infix("bool", l.code, sign_, r.code) : infix("bool", a, sign_, b);
-    }
-    "+", "-", "*" => {
-      ask (!whole) give infix("f32", a, op, b);
-      ask (wraps || op !== "*" && (l.known || r.known)) give infix("i32", l.code, op, r.code);
-      give term(`${careful[op]}(${l.code}, ${r.code})`, "i32");
-    }
-    "/" => give whole ? term(`parts(${a}, ${b})`, "f32") : infix("f32", a, op, b);
-    "%" => give whole ? term(`left(${l.code}, ${r.code})`, "i32") : term(`leftf(${a}, ${b})`, "f32");
-    "**" => give term(`power(${a}, ${b})`, "f32");
-    "<<", ">>", ">>>" => {
-      immortal by = `(u32(${as_(r, "i32")}) & 31u)`;
-      ask (op !== ">>>") give infix("i32", as_(l, "i32"), op, by);
-      immortal code = `(bitcast<u32>(${as_(l, "i32")}) >> ${by})`;
-      give r.known && (r.val & 31) !== 0 ? term(`i32(${code})`, "i32") : term(`f32(${code})`, "f32");
-    }
-    else => give infix("i32", as_(l, "i32"), op, as_(r, "i32")); // & | ^
-  }
-}
-
-// An operator with a float4x4. Its rows are the columns of the card's, so everything is the
-// other way round.
-ritual matrices(op: words, l: Term, r: Term): Term {
-  immortal m = "mat4x4f";
-  immortal a = l.kind === m ? l.code : as_(l, "f32");
-  immortal b = r.kind === m ? r.code : as_(r, "f32");
-  ask (op === "@") give l.kind === m && r.kind === m ? infix(m, r.code, "*", l.code) : infix("vec4f", r.code, "*", l.code);
-  ask (op === "*") give infix(m, a, "*", b);
-  ask (op === "/") give infix(m, a, "*", `(1f / ${b})`);
-  ask (l.kind === m && r.kind === m) give infix(m, a, op, b);
-  ask (l.kind === m) give term(`shifted(${a}, ${op === "-" ? "-" : ""}${b})`, m);
-  give term(`shifted(${b}${op === "-" ? " * -1f" : ""}, ${a})`, m);
-}
-
 ritual memberOf(s: Shading, e: Member): Term {
   ask (immortal f := e.flow) give flow(s, f);
-  ask (e.rune >= 0) {
-    immortal p = sure(`${e.rune}`, "i32");
+  ask (e.glyph >= 0) {
+    immortal p = sure(`${e.glyph}`, "i32");
     p.known = yes;
-    p.val = e.rune;
+    p.val = e.glyph;
     give p;
   }
-  immortal x = expr(s, e.x);
+  mortal x = expr(s, e.x);
   ask (e.lanes.length > 0) {
     immortal some = e.lanes.map(i => lanesOf[i]).join("");
-    give term(`${x.code}.${some}`, some.length > 1 ? `vec${some.length}f` : "f32");
+    ask (x.cell.endsWith(")")) x = keep(s, x); // of an input or a choice
+    give celledAs(term(`${x.code}.${some}`, some.length > 1 ? `vec${some.length}f` : "f32"), x.cell === "" ? "" : `${x.cell}.${some}`);
   }
   ask (x.kind === "mat4x4f") give number(e.name === "length" ? 16 : 4);
   ask (e.field >= 0 && x.kind === inList) ask (immortal l := x.list) give fieldRead(s, x.code, l, e.field);
-  ask (e.field >= 0 && x.kind !== elsewhere) give term(`${x.code}.f${e.field}`, kindOf(s, fieldType(s, e.x.t, e.field)));
+  ask (e.field >= 0 && x.kind !== elsewhere) give fieldIn(s, x, e);
   immortal key = x.key + "." + e.name;
   immortal from = x.x ?? e.x;
   immortal own = ownMember(e, from, "");
@@ -831,15 +760,22 @@ ritual memberOf(s: Shading, e: Member): Term {
   ask (e.field >= 0) s.single[x.key] = from;
   give input(s, own, key, isWholeOutside(s, own));
 }
+// A field of an archetype that a round made.
+ritual fieldIn(s: Shading, x: Term, e: Member): Term {
+  immortal kind = kindOf(s, fieldType(s, e.x.t, e.field));
+  give celledAs(term(`${x.code}.m${e.field}`, kind), s.back !== void && isFloaty(kind) ? `${x.code}.k${e.field}` : "");
+}
 ritual ownMember(e: Member, x: Expr, to: words): Member {
-  give evoke Member { pos: e.pos, t: e.t, to, from: e.from, swap: e.swap, done: e.done, x, name: e.name, rune: e.rune, field: e.field, flow: e.flow, lanes: e.lanes };
+  give evoke Member { pos: e.pos, t: e.t, to, from: e.from, swap: e.swap, done: e.done, x, name: e.name, glyph: e.glyph, field: e.field, flow: e.flow, lanes: e.lanes };
 }
 
 // Works out where an element is.
 ritual placeOf(s: Shading, e: Index): Spot {
   ask (isFixed(e.x.t)) { // a float4x4, which nothing can change
     immortal all = every(s, [e.x, e.i, e.more[0]]);
-    give spot(term(`${all[0].code}[${checkedIndex(all[1], "4")}][${checkedIndex(all[2], "4")}]`, "f32"));
+    immortal row = checkedIndex(all[1], "4");
+    immortal column = checkedIndex(all[2], "4");
+    give spot(celledAs(term(`${all[0].code}[${row}][${column}]`, "f32"), all[0].cell === "" ? "" : `spotOf(${all[0].cell}, ${row}, ${column})`));
   }
   immortal x = expr(s, e.x);
   ask (x.kind !== elsewhere) give spot(cannot(s, "this list" + toCard));
@@ -875,14 +811,149 @@ ritual load(s: Shading, from: Spot): Term {
     immortal whole = fieldRead(s, p.code, l, f.index);
     give from.lane === "" ? whole : term(`${whole.code}.${from.lane}`, "f32");
   }
-  ask (from.lane !== "") give term(`${p.code}.${from.lane}`, "f32");
+  ask (from.lane !== "") give celledAs(term(`${p.code}.${from.lane}`, "f32"), p.cell === "" ? "" : `${p.cell}.${from.lane}`);
   immortal q = term(p.code, p.kind);
   ask (p.kind === inList) q.list = p.list;
-  else q.fixed = p.fixed;
+  else { q.fixed = p.fixed; q.cell = p.cell; }
   give q;
 }
 
+// Reads a place in a list before it changes, on the way back.
+ritual thereIn(s: Shading, from: Spot): Term {
+  immortal l = from.p.list;
+  ask (s.back === void || l === void) give load(s, from);
+  mortal p = term("", "");
+  ask (immortal f := from.field) p = fieldRead(s, from.p.code, l, f.index);
+  else { l.plain = yes; p = read(s, l, from.p.key); }
+  p = keep(s, p);
+  ask (from.lane === "") give p;
+  give celledAs(sure(`${p.code}.${from.lane}`, "f32"), p.cell === "" ? "" : `${p.cell}.${from.lane}`);
+}
+
+// ---- Words for a text; see shapes.rit ----
+
+immortal lettered = "words";
+
+ritual noWords(s: Shading): Letters[] { cannot(s, "words" + toCard); give []; }
+
+// The codes of words that the program has.
+ritual codesFrom(s: Shading, key: words, by: Call?, x: Expr): Listing {
+  mortal from: Expr = x;
+  ask (by !== void) from = evoke Call { pos: by.pos, t: by.t, to: by.to, from: by.from, swap: by.swap, done: by.done, callee: by.callee, args: [x], fn: by.fn, flow: by.flow, builtin: by.builtin, piped: by.piped, now: by.now };
+  immortal l = listFor(s, from, "codes " + key, "int[]");
+  l.plain = yes;
+  give l;
+}
+
+// Works out words. There are none on the card, only the codes of their letters.
+ritual wording(s: Shading, e: Expr): Letters[] {
+  at(s, e.pos);
+  ask (e.t !== "words") {
+    mortal p = expr(s, e);
+    ask (p.known && !isNaN(p.val) && Math.abs(p.val) !== Infinity) give [lettersOf(`${p.val < 0 ? "-" : ""}${Math.abs(p.val)}`, "", void, "")];
+    ask (p.kind === "f32" && isWholeOutside(s, e)) p = to(p, "i32");
+    ask (p.kind !== "i32" || e.t === "thuth") cannot(s, "a number in words that may have a fraction" + toCard);
+    give [lettersOf("", keep(s, p).code, void, "")];
+  }
+  ask (e.swap !== void) give noWords(s);
+  immortal by = s.painting;
+  ask (by === void) give noWords(s);
+  divine (e) {
+    StrLit x => give [lettersOf(x.val, "", void, "")];
+    TemplateLit x => {
+      immortal out: Letters[] = [];
+      chant (immortal part_ of x.parts) chant (immortal one of wording(s, part_)) out.push(one);
+      give out;
+    }
+    Binary x => {
+      ask (x.op !== "+" || x.call !== void) give noWords(s);
+      immortal out = wording(s, x.l);
+      chant (immortal one of wording(s, x.r)) out.push(one);
+      give out;
+    }
+    Ternary x => {
+      immortal one = lettersOf("", "", void, "");
+      one.cond = keep(s, term(truth(expr(s, x.cond)), "bool")).code;
+      mortal lines = aside(s);
+      one.yea = wording(s, x.yea);
+      one.first = back(s, lines);
+      lines = aside(s);
+      one.nay = wording(s, x.nay);
+      one.second = back(s, lines);
+      give [one];
+    }
+    Ident x => {
+      immortal v = x.v;
+      ask (v === void) give noWords(s);
+      immortal k = keyOf(s, v);
+      ask (!v.global && s.vars.has(k)) give s.vars[k].letters;
+      give [lettersOf("", "", codesFrom(s, varPath(v), by.codes, useVar(v)), "")];
+    }
+    Index x => {
+      immortal of_ = expr(s, x.x);
+      ask (of_.kind !== elsewhere || x.more.length > 0) give noWords(s);
+      immortal l = codesFrom(s, of_.key + "[]", by.codesOf, of_.x ?? x.x);
+      give [lettersOf("", "", l, keep(s, term(checkedIndex(expr(s, x.i), `${l.name}[0] - 1`), "i32")).code)];
+    }
+    Member x => {
+      ask (x.field < 0 || x.flow !== void) give noWords(s);
+      immortal of_ = expr(s, x.x);
+      ask (of_.kind === elsewhere) give [lettersOf("", "", codesFrom(s, of_.key + "." + x.name, by.codes, ownMember(x, of_.x ?? x.x, "")), "")];
+      ask (immortal from := of_.list) ask (of_.kind === inList) {
+        immortal l = codesFrom(s, `${from.key}[].${x.name}`, by.codesOf, held(nowhere, "words[]"));
+        l.picks = from.x;
+        l.picked = x;
+        give [lettersOf("", "", l, keep(s, of_).code)];
+      }
+    }
+    else => { }
+  }
+  give noWords(s);
+}
+
+// Notes that a pixel gets a color, if there are shapes in order on the same vision. Without a value
+// it adds 1.
+ritual pixel(s: Shading, target_: Expr, op: words, used: thuth, by: Expr?): thuth {
+  immortal at_ = pixelOf(target_);
+  ask (at_ === void || s.painting === void || s.back !== void) give no;
+  immortal pixels = at_.x;
+  ask (!(pixels is Member)) give no;
+  immortal v = expr(s, pixels.x);
+  ask (v.kind !== elsewhere) give no;
+  immortal lane = target_ is Member ? lanesOf[target_.lanes[0]] : "";
+  immortal known = "drawn " + v.key;
+  ask (op !== "+" && op !== "-") s.sets["set " + v.key] = yes;
+  ask (!s.broken.has(known)) {
+    ask (s.sets.has("set " + v.key) && s.sets.has("shape " + v.key)) { s.broken[known] = yes; s.again = yes; }
+    give no;
+  }
+  immortal how = op === "" ? "0f" : op === "+" || op === "-" ? "1f" : op === "*" || op === "/" ? "2f" : "";
+  ask (used || how === "" || op === "" && lane !== "") {
+    cannot(s, "changing a pixel like this, where shapes are drawn as well," + toCard);
+    give yes;
+  }
+  immortal sides = [expr(s, at_.i)];
+  immortal mark = s.lines.length;
+  immortal more = by === void ? number(1) : expr(s, by);
+  settle(s, sides, mark);
+  immortal wide = sizeIn(s, v, "wide").code;
+  immortal i = keep(s, term(checkedIndex(sides[0], `${wide} * ${sizeIn(s, v, "high").code}`), "i32")).code;
+  mortal p = keep(s, more);
+  ask (op === "-") p = arith("-", number(0), p, no);
+  ask (op === "/") p = arith("/", number(1), p, no);
+  mortal color = as_(p, "vec4f");
+  ask (lane !== "") {
+    immortal one = as_(p, "f32");
+    color = `vec4f(${range(4).map(j => lanesOf[j] === lane ? one : how === "2f" ? "1f" : "0f").join(", ")})`;
+  }
+  note(s, v, `7f, ${how}, 0f, 0f`, `f32(${i} % ${wide}), f32(${i} / ${wide}), 1f, 1f`, color);
+  give yes;
+}
+
 // ---- Changes ----
+
+// A place in a list, for a round that has its own instead.
+ritual placeName(s: Shading, l: Listing, key: words): words { give changesIt(s, l, -1) ? l.name + "s" : `${l.name}[${key}]`; } // element made that
 
 // Works out what an assignment changes. It is not read yet.
 ritual target(s: Shading, e: Expr): Spot {
@@ -922,7 +993,7 @@ ritual target(s: Shading, e: Expr): Spot {
         s.single[p.key] = from;
         give total(s, ownMember(x, from, x.to), p.key + "." + x.name);
       }
-      give spot(term(`${p.code}.f${x.field}`, kindOf(s, fieldType(s, x.x.t, x.field))));
+      give spot(fieldIn(s, p, x));
     }
     Index x => {
       immortal here = placeOf(s, x);
@@ -947,25 +1018,30 @@ ritual store(s: Shading, there: Spot, given: Term) {
   immortal here = there.p;
   ask (immortal l := here.list) {
     ask (immortal f := there.field) { storeField(s, l, f, here.code, there.lane, given); give; }
-    ask (there.lane !== "") { emit(s, `${l.name}[${here.key}].${there.lane} = ${as_(given, "f32")};`); give; }
+    ask (there.lane !== "") { emit(s, `${placeName(s, l, here.key)}.${there.lane} = ${as_(given, "f32")};`); give; }
     mortal code = as_(given, here.kind);
     ask (here.kind === "mat4x4f") cannot(s, "changing a list of float4x4" + onCard);
     ask (here.kind === "bool") code = `select(0, 1, ${code})`;
     ask (here.kind === "vec3f") code = `vec4f(${code}, 0f)`;
-    emit(s, `${l.name}[${here.key}] = ${code};`);
+    emit(s, `${placeName(s, l, here.key)} = ${code};`);
     give;
   }
-  ask (there.lane !== "") emit(s, `${here.code}.${there.lane} = ${as_(given, "f32")};`);
-  else emit(s, `${here.code} = ${as_(given, here.kind)};`);
+  ask (there.lane !== "") {
+    emit(s, `${here.code}.${there.lane} = ${as_(given, "f32")};`);
+    ask (here.cell !== "") emit(s, `${here.cell}.${there.lane} = ${cellAs(given, "f32")};`);
+    give;
+  }
+  emit(s, `${here.code} = ${as_(given, here.kind)};`);
+  ask (here.cell !== "") emit(s, `${here.cell} = ${cellAs(given, here.kind)};`);
 }
 ritual storeField(s: Shading, l: Listing, f: FieldUse, index: words, lane: words, given: Term) {
   immortal kind = kindOf(s, fieldType(s, l.elem_, f.index));
   ask (kind === "mat4x4f") { cannot(s, "changing a float4x4 inside of an archetype" + onCard); give; }
-  ask (lane !== "") { emit(s, `${wordOf(l, index, f, lanesOf.indexOf(lane))} = bitcast<u32>(${as_(given, "f32")});`); give; }
-  ask (kind === "bool") { emit(s, `${wordOf(l, index, f, 0)} = select(0u, 1u, ${given.code});`); give; }
-  ask (sizeOf(kind) === 1) { emit(s, `${wordOf(l, index, f, 0)} = bitcast<u32>(${as_(given, kind)});`); give; }
+  ask (lane !== "") { emit(s, `${wordOf(s, l, index, f, lanesOf.indexOf(lane))} = bitcast<u32>(${as_(given, "f32")});`); give; }
+  ask (kind === "bool") { emit(s, `${wordOf(s, l, index, f, 0)} = select(0u, 1u, ${given.code});`); give; }
+  ask (sizeOf(kind) === 1) { emit(s, `${wordOf(s, l, index, f, 0)} = bitcast<u32>(${as_(given, kind)});`); give; }
   immortal p = keep(s, to(given, kind));
-  chant (immortal i := range(sizeOf(kind))) emit(s, `${wordOf(l, index, f, i)} = bitcast<u32>(${p.code}.${lanesOf[i]});`);
+  chant (immortal i := range(sizeOf(kind))) emit(s, `${wordOf(s, l, index, f, i)} = bitcast<u32>(${p.code}.${lanesOf[i]});`);
 }
 
 // Adds to a total.
@@ -988,6 +1064,10 @@ ritual scatter(s: Shading, there: Spot, given: Expr, op: words, alone: thuth, by
   ask (given is Member && given.lanes.length > 0) to_ = given.x;
   immortal place = to_;
   ask (place is Index && place.adds) l.adds = yes;
+  ask (s.counting !== void && !changesIt(s, l, -1)) { // nobody reads it
+    ask (by !== void) expr(s, by);
+    give yes;
+  }
   ask (!s.shared.has(l.key)) give no;
   immortal p = by === void ? number(1) : expr(s, by);
   ask (l.elem_ === "int") {
@@ -1012,36 +1092,51 @@ ritual addTo(s: Shading, l: Listing, op: words, at: words, x: words) { emit(s, `
 
 ritual assign(s: Shading, e: Assign, wanted: thuth): Term {
   ask (immortal f := e.swap) give flow(s, f);
+  ask (pixel(s, e.target, e.op, wanted || e.call !== void, e.value)) give term("", "");
   immortal there = target(s, e.target);
-  ask (there.total) { add(s, there, e.op, expr(s, e.value)); give term("", ""); }
-  ask (scatter(s, there, e.target, e.op, !wanted && e.call === void, e.value)) give term("", "");
+  immortal entering = s.back !== void && there.p.list !== void;
+  ask (there.total) {
+    immortal p = expr(s, e.value);
+    ask (immortal x := there.p.x) addBack(s, x, there.p.key, there.lane, e.op, p);
+    else add(s, there, e.op, p);
+    give term("", "");
+  }
+  ask (enters(s, there, e.op, e.call !== void || wanted)) {
+    enterList(s, there, e.op, expr(s, e.value));
+    give term("", "");
+  }
+  ask (s.back === void && scatter(s, there, e.target, e.op, !wanted && e.call === void, e.value)) give term("", "");
   mortal p = term("", "");
   ask (e.op === "") p = expr(s, e.value);
   else ask (immortal by := e.call) {
-    hold(s, by.args[0], keep(s, load(s, there)));
+    hold(s, by.args[0], keep(s, thereIn(s, there)));
     p = expr(s, by);
   } else {
-    immortal sides = [load(s, there)];
+    immortal sides = [thereIn(s, there)];
     immortal mark = s.lines.length;
     immortal more = expr(s, e.value);
     settle(s, sides, mark);
-    p = arith(e.op, sides[0], more, e.target.to === "int");
+    p = combined(s, e.op, sides[0], more, e.target.to === "int");
   }
   p = narrowed(p, e.target.to);
-  ask (wanted) p = keep(s, p);
+  ask (wanted || entering) p = keep(s, p);
   store(s, there, p);
+  ask (entering) enterList(s, there, "", p);
   give p;
 }
 
 ritual update(s: Shading, e: Update, wanted: thuth): Term {
   ask (immortal f := e.swap) give flow(s, f);
+  ask (pixel(s, e.target, e.op, wanted, void)) give term("", "");
   immortal there = target(s, e.target);
+  ask (s.back !== void && there.total || enters(s, there, e.op, wanted)) give term("", ""); // one more changes nothing
   ask (there.total) { add(s, there, e.op, number(1)); give term("", ""); }
-  ask (scatter(s, there, e.target, e.op, !wanted, void)) give term("", "");
-  mortal old = load(s, there);
+  ask (s.back === void && scatter(s, there, e.target, e.op, !wanted, void)) give term("", "");
+  mortal old = thereIn(s, there);
   ask (wanted) old = keep(s, old);
-  mortal p = narrowed(arith(e.op, old, number(1), e.target.to === "int"), e.target.to);
+  mortal p = narrowed(combined(s, e.op, old, number(1), e.target.to === "int"), e.target.to);
   ask (wanted && e.prefix) { p = keep(s, p); old = p; }
+  ask (s.back !== void && there.p.list !== void) { p = keep(s, p); enterList(s, there, "", p); }
   store(s, there, p);
   give old;
 }
@@ -1058,54 +1153,67 @@ ritual callOf(s: Shading, e: Call): Term {
     give pack(s, e.t, e.args);
   }
   ask (e.builtin === "isNaN") give term(`isNone(${as_(expr(s, e.args[0]), "f32")})`, "bool");
+  ask (s.back !== void && (e.builtin === "$swap" || e.builtin === "$hit")) give cannot(s, noWay);
+  ask (e.builtin === "$swap" && s.counting !== void) give cannot(s, "this" + onCard);
+  ask (e.builtin === "$swap") {
+    immortal given = every(s, e.args);
+    immortal l = listOf(s, given[0], e.args[0].t);
+    l.write = yes;
+    l.adds = yes;
+    give keep(s, term(`bitcast<i32>(atomicExchange(&${l.name}[${to(given[1], "i32").code}], bitcast<u32>(${to(given[2], "i32").code})))`, "i32"));
+  }
+  ask (e.builtin === "$hit") {
+    immortal given = every(s, e.args);
+    immortal l = listOf(s, given[0], e.args[0].t);
+    l.plain = yes;
+    // The host draws before the rounds: it needs the words with the size, and where the corners are.
+    s.out.draw = `// draw ${given[3].code.substring(3)} ${given[4].code.substring(3)} ${s.out.lists.findIndex(o => o === l)}\n`;
+    s.out.corners = l;
+    give term(`textureLoad(drawn, vec2i(${to(given[1], "i32").code}, ${to(given[2], "i32").code}), 0)`, "vec4f");
+  }
   give cannot(s, "this" + onCard);
 }
 
 // Makes a small vector or a float4x4 of its parts.
 ritual pack(s: Shading, t: words, parts: Expr[]): Term {
   immortal kind = kindOf(s, t);
-  immortal all = every(s, parts).map(p => isVector(p.kind) || p.kind === kind ? p.code : as_(p, "f32"));
-  give term(`${kind}(${all.join(", ")})`, kind);
+  immortal given = every(s, parts);
+
+  immortal all = given.map(p => isVector(p.kind) || p.kind === kind ? p : to(p, "f32"));
+  mortal out = term(`${kind}(${all.map(p => p.code).join(", ")})`, kind);
+  ask (all.every(p => p.cell === "")) give out;
+  immortal cells = all.map(p => cellAs(p, p.kind));
+  ask (kind !== "mat4x4f") out.cell = `${cellKind(kind)}(${cells.join(", ")})`;
+  else ask (cells.length === 1) out.cell = cells[0];
+  else {
+    immortal rows = cells.length === 16 ? range(4).map(i => `vec4u(${cells.slice(4 * i, 4 * i + 4).join(", ")})`) : cells;
+    out = keep(s, out);
+    out.cell = nameOf(s, "c");
+    emit(s, `let ${out.cell} = four(${rows.join(", ")});`);
+  }
+  give out;
 }
 
 ritual mathCall(s: Shading, e: Call, name: words): Term {
   ask (name === "floor") ask (immortal q := quotient(s, e.args[0], "below")) give q;
   ask (name === "trunc") ask (immortal q := quotient(s, e.args[0], "over")) give q;
-  immortal args = every(s, e.args);
-  mortal whole = args.every(p => p.kind === "i32");
-  ask (["floor", "ceil", "trunc", "round"].includes(name)) { ask (whole) give args[0]; }
-  else ask (!["abs", "min", "max", "sign"].includes(name)) whole = no;
-  immortal kind = whole ? "i32" : "f32";
-  immortal code = args.map(p => as_(p, kind));
-  immortal all = code.join(", ");
-  divine (name) {
-    "min", "max" => {
-      mortal out = code[0];
-      chant (immortal i, x of code) ask (i > 0) out = `${name}(${out}, ${x})`;
-      give term(out, kind);
-    }
-    "round" => give term(`floor(${all} + 0.5f)`, kind);
-    "pow" => give term(`power(${all})`, kind);
-    "log10" => give term(`(log(${all}) * 0.4342944819032518f)`, kind);
-    "hypot" => give term(`length(vec2f(${all}))`, kind);
-    else => give term(`${name}(${all})`, kind);
-  }
+  give through(s, name, "", every(s, e.args));
 }
 
 // A function that works lane by lane.
 ritual laneCall(s: Shading, e: Call, name: words): Term {
   immortal args = every(s, e.args);
   immortal kind = kindOf(s, e.t === "number" ? e.args[0].t : e.t);
-  immortal all = args.map(p => as_(p, kind));
-  ask (name === "clamp") give term(`min(max(${all[0]}, ${all[1]}), ${all[2]})`, kind);
-  ask (args.length === 2) give term(`${name}(${all.join(", ")})`, kind);
-  ask (name === "min" || name === "max") give term(`${name === "min" ? "low" : "high"}${sizeOf(kind)}(${args[0].code})`, "f32");
-  ask (name === "round") give term(`floor(${args[0].code} + 0.5f)`, kind);
-  give term(`${name}(${args[0].code})`, kind);
+  ask (name === "clamp") {
+    ask (args.every(p => p.cell === "")) give laneTerm(name, kind, args);
+    give through(s, "min", kind, [through(s, "max", kind, args.slice(0, 2)), args[2]]);
+  }
+  give through(s, name, kind, args);
 }
 
 // Calls a ritual, and writes it if there is none yet for such arguments.
 ritual enterFunc(s: Shading, f: Func, args: Term[]): Term {
+  ask (drawn(s, f, args)) give term("", "");
   mortal id = `${f.name} ${f.pos.file}:${f.pos.line}:${f.pos.col}${f.charm}`;
   immortal given: words[] = [];
   chant (immortal p of args) {
@@ -1115,10 +1223,15 @@ ritual enterFunc(s: Shading, f: Func, args: Term[]): Term {
     else {
       ask (p.kind === inList) ask (immortal l := p.list) id += l.name;
       given.push(p.code);
+      ask (s.back !== void && isFloaty(p.kind)) given.push(cellAs(p, p.kind));
     }
   }
   ask (!s.known.has(id)) routine(s, id, f, args);
   immortal r = s.known[id];
+  chant (immortal name of r.room.keys()) {
+    ask (s.times === 0) opens(s);
+    s.room[name] = Math.min(s.room.get(name, 0) + r.room[name] * s.times, mostNotes);
+  }
   immortal called = `${r.name}(${given.join(", ")})`;
   immortal back_ = r.gives;
   ask (r.kind === "" || back_ === void || back_.kind === elsewhere) {
@@ -1135,17 +1248,22 @@ ritual enterFunc(s: Shading, f: Func, args: Term[]): Term {
   }
   immortal name = nameOf(s, "t");
   emit(s, `let ${name} = ${called};`);
-  give back_.kind === inList ? part(name, back_.list) : sure(name, kind);
+  ask (back_.kind === inList) give part(name, back_.list);
+  give celledAs(sure(name, kind), cellOfResult(s, kind));
 }
 ritual numberGiven(s: Shading, id: words): words { give s.broken.has("gives " + id) ? "f32" : "i32"; }
 
 ritual routine(s: Shading, id: words, f: Func, args: Term[]) {
-  immortal r = evoke Routine { name: nameOf(s, "f"), kind: f.result === "number" ? "number" : f.result === "void" ? "" : kindOf(s, f.result), gives: void };
+  immortal r = evoke Routine { name: nameOf(s, "r"), kind: f.result === "number" ? "number" : f.result === "void" ? "" : kindOf(s, f.result), gives: void, room: {} };
   s.known[id] = r;
   immortal fn = s.fn;
   immortal loops = s.loops;
+  immortal times = s.times;
+  immortal room = s.room;
   s.fn = id;
   s.loops = 0;
+  s.times = 1;
+  s.room = {};
   s.depth++;
   immortal params: words[] = [];
   immortal so_far = aside(s);
@@ -1161,14 +1279,22 @@ ritual routine(s: Shading, id: words, f: Func, args: Term[]) {
       s.vars[keyOf(s, v)] = term(`(*${name})`, p.kind);
     } else {
       params.push(`${name}: ${p.kind}`);
-      makeVar(s, v, sure(name, p.kind));
+      immortal arg = sure(name, p.kind);
+      ask (s.back !== void && isFloaty(p.kind)) {
+        arg.cell = "c" + name;
+        params.push(`c${name}: ${cellKind(p.kind)}`);
+      }
+      makeVar(s, v, arg);
     }
   }
   stmts(s, f.body);
   immortal lines = back(s, so_far);
   s.depth--;
+  r.room = s.room;
   s.fn = fn;
   s.loops = loops;
+  s.times = times;
+  s.room = room;
   mortal head = `fn ${r.name}(${params.join(", ")})`;
   immortal back_ = r.gives;
   ask (r.kind !== "" && back_ !== void && back_.kind !== elsewhere) {

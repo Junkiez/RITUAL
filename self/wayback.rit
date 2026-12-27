@@ -1,0 +1,186 @@
+// The kernels for chants of a gradient that the graphics card has done. See compiler/wayback.go
+// for how it works; the generator has the rest of that.
+
+summon { Backward, FieldCell, Grad, Seed } from "./tree.rit";
+summon { fieldAt } from "./lanes.rit";
+summon { isVec, lanes, shiftOf } from "./types.rit";
+summon { Kernel, count, kernel, whole } from "./notation.rit";
+summon { Generator, WayBack, reserve, said } from "./emit.rit";
+summon { adKind } from "./lanes_gradients.rit";
+summon { sizeOf } from "./shading.rit";
+summon { copiedSize, inputCopies } from "./backward.rit";
+
+reveal ritual seedOf(b: Backward, key: words): Seed? {
+  chant (immortal o of b.seeds) ask (o.key === key) give o;
+  give void;
+}
+
+reveal ritual backKernel(g: Generator, part: words[]): Kernel? {
+  immortal n = part.length > 1 ? whole(part[part.length - 1]) : 0;
+  immortal second = part.length > 1 ? part[1] : "";
+  divine (part[0]) {
+    "ad_some" => give kernel("a:i", "i", "i:i", // ad_some:shift:lanes (array of small vectors) -> whether any lane has a cell
+      "a $ad_val ! if #0 return end" + count("i", "a .len", `a .data i #${second} << + $ad_seen:${n} if #1 return end`) + "#0");
+    "ad_some_in", "ad_renew", "back_news", "back_fields" => give spotKernel(part);
+    "ad_same" => give kernel("a:i", "i", "c:i", "a .len $new_array:3 =c c .data a .data a .len #3 << memory.copy c"); // (array of archetypes) -> another with the same ones
+    "picked" => give kernel("a:i", "i", "c:i i:i", // picked:offset (array of archetypes) -> the words in a field of each
+      "a .len $new_array:3 =c" + count("i", "a .len", `c .data i #3 << + a .data i #3 << + i32.load i32.load ${second} i32.store`) + "c");
+    "ad_held" => give kernel("a:i", "i", "", "a $ad_on if a return end #0"); // (float4x4) -> the same if it has a gradient, or 0
+    "ad_free" => give kernel("a:i", "", "", "a #1 + $ad_val if $ad_changed end"); // (array of small vectors): something goes into it, so nobody may have used it
+    "back_spot" => give kernel("p:i q:i", "", "", `q q f32.load p #${inputCopies} $r_sum f32.demote_f64 f32.add f32.store`); // (floats, address of one in the gradient of a float4x4): as back_part
+    "ad_enters" => give kernel("a:i on:i", "", "", "a $ad_change_in on if a $ad_val ! if a #1 $ad_put a #1 + #2 $ad_put end end"); // (array of floats, whether the numbers that go into it may matter)
+    "ad_keep_vec" => give kernel("a:i", "", "", "a $ad_val ! if a #2 $ad_put end a #1 + #1 $ad_put"); // (array of small vectors): see ad_enter_vec
+    "ad_sums" => { // ad_sums:lanes -> the cell of a number, or the list of those of a small vector
+      ask (n === 1) give kernel("", "i", "", "#8 $alloc");
+      give kernel("", "i", "p:i b:i", `#${8 * n} $alloc =p #16 $alloc =b${range(n).map(i => ` b p #${8 * i} + i32.store ${4 * i}`).join("")} b`);
+    }
+    "ad_chant" => give kernel("at:i n:i", "", "b:i", // ad_chant:number (words, how many bytes)
+      `n $alloc =b b at n memory.copy #${adKind(g, "back_chant:" + second)} #0 b #0 #0 f64.const 0 f64.const 0 #0 $ad_push`);
+    "back_chant" => give backChant(g, g.backs[n]);
+    "back_part" => give kernel("p:i c:i", "", "", `c if c c f64.load p #${inputCopies} $r_sum f64.add f64.store end`); // (floats, a cell): adds up what the rounds shared out
+    "back_copies" => give kernel("a:i n:i", "i", "k:i", // (array, how many rounds) -> how many copies of its gradient the shader gets
+      `a .len ! if #1 return end #${copiedSize} a .len i32.div_u =k n #6 >> =n k n k n i32.lt_u select =k k #1 i32.lt_u if #1 return end k #${inputCopies} i32.gt_u if #${inputCopies} return end k`);
+    "back_sum" => give kernel("v:i t:i k:i", "", "i:i", // (gradient, copies of more, how many)
+      "v #3 $current t #1 $current" + count("i", "k", "v .data t .data v .len i * #2 << + v .len $add_to"));
+    "back_vecs" => { // back_vecs:shift:lanes (array of small vectors, copies of its gradient, how many)
+      immortal each_ = range(n).map(i => ` p #${4 * i} + $ad_val =c c if c c f64.load q f32.load ${4 * i} f64.promote_f32 f64.add f64.store end`).join("");
+      give kernel("a:i g:i k:i", "", "i:i j:i p:i q:i c:i", "g #1 $current g .data =q" + count("j", "k",
+        count("i", "a .len", `a .data i #${second} << + =p${each_} q #${1 << whole(second)} + =q`)));
+    }
+    else => give void;
+  }
+}
+
+// Describes where the floats of a list have their cells, and where its gradient has them on the
+// card, for spotKernel: how the elements are found, how many bytes each has in the gradient, and
+// for each float where it is in both, and what to do; see below.
+ritual spots(from, to, n, what): words[] { give range(n).map(i => `${from + 4 * i}.${to + 4 * i}.${what}`); }
+ritual spotsIn(g: Generator, t: words, f: FieldCell): words[] {
+  ask (f.index < 0) give spots(0, 4 * f.at, 1, spotItself);
+  immortal what = f.enters ? spotEnters : f.kept ? spotKept : 0;
+  give f.lanes === 16 ? spots(fieldAt(g, t, f.index), 4 * f.at, 1, what + spotMatrix) : spots(fieldAt(g, t, f.index), 4 * f.at, f.lanes, what);
+}
+reveal ritual spotsOf(g: Generator, o: Grad): words {
+  immortal t = o.from.elem_;
+  ask (o.lanes === 0) give `${shiftOf(t)}:${1 << shiftOf(t)}:${spots(0, 0, lanes(t), spotEnters).join(",")}`;
+  give `in:${4 * o.lanes}:${o.fields.map(f => spotsIn(g, t, f).join(",")).join(",")}`;
+}
+
+// What spotsOf says about a place.
+immortal spotEnters = 1; // something goes into it
+immortal spotKept = 2;   // it changes elsewhere, so its cell has to be noted
+immortal spotMatrix = 4; // a float4x4 is there, perhaps with one of the others; it has a gradient of its own
+immortal spotItself = 8; // the element is a float4x4
+
+// Whether the program has to note cells for the way back; see ad_renew.
+reveal ritual savesCells(o: Grad): thuth { give o.from.enters && o.from.elem_ !== "float" || o.fields.some(f => f.kept); }
+
+archetype CellSpot { from: words, to: words, what: number, enters: thuth, noted: thuth }
+ritual matrixAt(x: CellSpot): words { give x.what === spotItself ? "p" : "p i32.load " + x.from; }
+ritual someAt(x: CellSpot): words { give x.what >= spotMatrix ? matrixAt(x) + " $ad_on if #1 return end" : `p #${x.from} + $ad_val if #1 return end`; }
+ritual renewAt(x: CellSpot): words {
+  ask (!x.noted) give "";
+  ask ((x.what & spotMatrix) !== 0) give `q ${matrixAt(x)} i32.store q #4 + =q`;
+  give `q p #${x.from} + $ad_val i32.store q #4 + =q` + (x.enters ? ` p #${x.from} + c $ad_put c #8 + =c` : "");
+}
+ritual fieldBack(x: CellSpot): words {
+  immortal found = x.noted ? "s i32.load =c s #4 + =s" : x.what === spotItself ? "p =c" : (x.what & spotMatrix) !== 0 ? matrixAt(x) + " =c" : `p #${x.from} + $ad_val =c`;
+  ask (x.what < spotMatrix) give `${found} c if c c f64.load q f32.load ${x.to} f64.promote_f32 f64.add f64.store end`;
+  immortal lanes_ = range(16).map(i => ` c c f32.load ${4 * i} q f32.load ${whole(x.to) + 4 * i} f32.add f32.store ${4 * i}`).join("");
+  give `${found} c $ad_on if c $ad_into:2 .data =c${lanes_} end`;
+}
+
+// For a list of small vectors into which something goes, or of archetypes or float4x4. See
+// spotKernel in compiler/wayback.go for what each of them does.
+ritual spotKernel(part: words[]): Kernel {
+  immortal element = part[1] === "in" ? "a .data i #3 << + i32.load =p" : `a .data i #${part[1]} << + =p`;
+  immortal all: CellSpot[] = [];
+  chant (immortal x of part[3].split(",")) {
+    immortal f = x.split(".");
+    immortal what = whole(f[2]);
+    all.push(evoke CellSpot { from: f[0], to: f[1], what, enters: (what & spotEnters) !== 0, noted: (what & (spotEnters | spotKept)) !== 0 });
+  }
+  immortal news = all.filter(x => x.enters).length;
+  immortal olds = all.filter(x => x.noted).length;
+  divine (part[0]) {
+    "ad_some_in" => give kernel("a:i", "i", "i:i p:i", count("i", "a .len", element + all.map(x => " " + someAt(x)).join("")).substring(1) + "#0");
+    "ad_renew" => give kernel("a:i", "i", "i:i p:i o:i c:i q:i",
+      `${part[1] === "in" ? "" : "a $ad_val ! if a #2 $ad_put end "}a .len #${8 * news + 4 * olds} * $alloc =o o =c o a .len #${8 * news} * + =q` +
+        count("i", "a .len", element + all.map(x => " " + renewAt(x)).join("")) + "o");
+    "back_news" => give kernel("a:i c:i t:i", "", "i:i q:i",
+      "t .data =q" + count("i", "a .len", all.map(x => x.enters ? ` q c f64.load f32.demote_f64 f32.store ${x.to} c #8 + =c` : " ").join("") + ` q #${part[2]} + =q`));
+    else => give kernel("a:i t:i k:i o:i", "", "i:i j:i p:i q:i c:i s:i",
+      "t #1 $current t .data =q" + count("j", "k", `o a .len #${8 * news} * + =s` + count("i", "a .len", element + all.map(x => " " + fieldBack(x)).join("") + ` q #${part[2]} + =q`)));
+  }
+}
+
+ritual backChant(g: Generator, w: WayBack): Kernel? {
+  immortal b = w.back.back;
+  ask (b === void) give void;
+  ask (g.noList === 0) g.noList = reserve(g, 16);
+  mortal body = "r i32.load 12 =b";
+  // Nothing to do if the loss does not depend on what came out.
+  chant (immortal i, t of w.sh.totals) ask (w.sums[i] !== 0) ask (immortal o := seedOf(b, t.key)) {
+    chant (immortal lane := range(o.lanes)) {
+      body += ` b i32.load ${w.sums[i] - w.at}${o.lanes > 1 ? ` i32.load ${4 * lane}` : ""} f64.load =x x f64.const 0 f64.ne on | =on`;
+      body += ` b x f32.demote_f64 f32.store ${4 * (o.word + lane)}`;
+    }
+  }
+  chant (immortal o of b.grads) ask (o.from.enters) body += o.from.elem_ === "float" ? ` b i32.load ${4 * o.from.word} $ad_val #2 i32.gt_u on | =on` : " #1 =on";
+  // Nobody needs the copies then.
+  body += ` on ! if${w.back.lists.some(l => l.old !== 0) ? ` #${w.at} b #${4 * w.back.words_} memory.copy #${w.id} #1 $gpu drop` : ""} return end`;
+  mortal locals = "b:i on:i x:f c:i gi:i";
+  chant (immortal i, o of b.grads) {
+    immortal l = o.from;
+    immortal to = o.to ?? l;
+    locals += ` a${i}:i v${i}:i t${i}:i k${i}:i`; // the list, its gradient, what the shader gets, and how many copies
+    body += ` b i32.load ${4 * l.word} =a${i} #${g.noList} =t${i}`;
+    immortal copies = `a${i} b i32.load 4 $back_copies =k${i}`;
+    ask (o.lanes > 0 || l.enters && l.elem_ !== "float") {
+      immortal spots = spotsOf(g, o);
+      immortal size = o.lanes > 0 ? ` #${o.lanes} *` : "";
+      immortal shift = o.lanes > 0 ? 2 : shiftOf(l.elem_);
+      ask (!l.enters && savesCells(o)) body += ` ${copies} a${i} .len k${i} *${size} $new_array:${shift} =t${i}`;
+      else ask (l.enters) body += ` #1 =k${i} a${i} .len${size} $new_array:${shift} =t${i} a${i} b i32.load ${w.news[i] - w.at} t${i} $back_news:${spots}`;
+      else body += ` a${i} $ad_some_in:${spots} if ${copies} a${i} .len k${i} *${size} $new_array:${shift} =t${i} end`;
+    } else ask (l.elem_ !== "float") {
+      immortal shift = shiftOf(l.elem_);
+      body += ` a${i} $ad_some:${shift}:${lanes(l.elem_)} if ${copies} a${i} .len k${i} * $new_array:${shift} =t${i} end`;
+    } else ask (l.enters && l.old !== 0) body += ` a${i} $ad_into:${l.rank} =v${i} #1 =k${i} v${i} =t${i}`; // rounds read it too
+    else ask (l.enters) body += ` a${i} $ad_val #2 i32.gt_u if a${i} $ad_into:${l.rank} =v${i} #1 =k${i} v${i} =t${i} end`; // perhaps nobody has a gradient for it
+    else {
+      body += ` a${i} $ad_on if a${i} $ad_into:${l.rank} =v${i} ${copies} v${i} =t${i} #0 =on`;
+      chant (immortal j, other of b.grads) ask (j < i && other.from.elem_ === "float") body += ` on a${i} a${j} == | =on`; // the same list twice
+      body += ` on k${i} #1 i32.gt_u | if a${i} .len k${i} * $new_array:2 =t${i} end end`;
+    }
+    body += ` b k${i} i32.store ${4 * o.on} b t${i} i32.store ${4 * to.word}`;
+  }
+  immortal given = b.inputs;
+  ask (given !== void) body += ` #${b.floats * inputCopies} $new_array:2 =gi b gi i32.store ${4 * given.word}`;
+  body += ` #${w.at} b #${4 * w.back.words_} memory.copy`;
+  body += ` #${w.id} #0 $gpu ! if ${said(g, "the graphics card failed on the way back of a gradient")} $doom unreachable end`;
+  ask (given !== void) {
+    body += " gi #1 $current gi .data =on";
+    chant (immortal i, x of w.back.inputs) {
+      ask (x.on === 0) continue;
+      immortal n = sizeOf(x.kind);
+      body += ` b i32.load ${w.cells[i] - w.at} =c`;
+      ask (x.kind === "mat4x4f") {
+        body += " c if c $ad_into:2 .data =c";
+        chant (immortal lane := range(16)) body += ` on #${4 * inputCopies * (x.first + lane)} + c #${4 * lane} + $back_spot`;
+        body += " end";
+        continue;
+      }
+      chant (immortal lane := range(n)) body += ` on #${4 * inputCopies * (x.first + lane)} + ${n > 1 ? `c if:i32 c i32.load ${4 * lane} else #0 end` : "c"} $back_part`;
+    }
+    body += " gi $unneeded";
+  }
+  chant (immortal i, o of b.grads) {
+    immortal l = o.from;
+    ask (o.lanes > 0 || l.enters && l.elem_ !== "float") {
+      body += ` k${i} if a${i} t${i} k${i} ${savesCells(o) ? `b i32.load ${w.news[i] - w.at}` : "#0"} $back_fields:${spotsOf(g, o)} t${i} $unneeded end`;
+    } else ask (l.elem_ !== "float") body += ` k${i} if a${i} t${i} k${i} $back_vecs:${shiftOf(l.elem_)}:${lanes(l.elem_)} t${i} $unneeded end`;
+    else ask (!l.enters) body += ` k${i} #0 != t${i} v${i} != & if v${i} t${i} k${i} $back_sum t${i} $unneeded end`;
+  }
+  give kernel("r:i", "", locals, body);
+}

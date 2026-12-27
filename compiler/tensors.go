@@ -213,6 +213,17 @@ func tensorKernels(g *generator, part []string, rank int) (kernel, bool) {
 			a #12 + axis $prod =outer a #12 + axis #2 << + i32.load =m a #16 + axis #2 << + #` + strconv.Itoa(rank-1) + ` axis - $prod #2 << =inner
 			g .data =p c .data =r` +
 			repeat("i", "outer", repeat("j", "m", "r p inner memory.copy r inner + =r")+" p inner + =p") + " c"}, true
+	case "cumsum": // cumsum:rank (a, direction, 1 to start at the end) -> each number with all before it in that direction
+		at := sizesAt("a", rank)
+		return kernel{"a:i x:f back:f", "i", "axis:i c:i outer:i m:i inner:i i:i j:i p:i r:i u:i v:i q:i n:i turn:i", `x #` + part[1] + ` $axis =axis a $like:2:` + part[1] + ` =c back f64.const 0 f64.ne =turn
+			` + at + ` axis $prod =outer ` + at + ` axis #2 << + i32.load =m ` + at + ` #4 + axis #2 << + #` + strconv.Itoa(rank-1) + ` axis - $prod =inner a .data =p c .data =r` +
+			repeat("i", "outer", count("j", "m", ` p turn if:i32 m #1 - j - else j end inner * #2 << + =u r u p - + =q inner =n j if
+				q turn if:i32 inner #2 << else #0 inner #2 << - end + =v`+each("n", "u v q", "q", func(load string) string { return "u " + load + " v " + load + " f+" })+`
+				else q u inner #2 << memory.copy end`)+" p m inner * #2 << + =p r m inner * #2 << + =r") + "c"}, true
+	case "patches", "unpatch":
+		return patches(part[0] == "unpatch"), true
+	case "packed", "unpacked":
+		return packedKernel(g, part[0] == "packed"), true
 	case "join": // join:rank (a, b, direction)
 		check, sizes := "#1", ""
 		for i := range rank {
@@ -320,6 +331,68 @@ func tensorKernels(g *generator, part []string, rank int) (kernel, bool) {
 	}
 	return kernel{}, false
 }
+
+// patches makes patches(a, height, width, stride, padding): a row for every place where a part
+// of that size fits into a picture, with the numbers there. With back, unpatch(g, a, ...) adds
+// up such rows to pictures like a.
+func patches(back bool) kernel {
+	params, start := "a:i kh:f kw:f s:f z:f", "a .d0 H * W * C A * B * $grid:2:2 =c c .data =q a .data =p"
+	move := "q p at m + #2 << + f32.load f32.store"
+	if back {
+		params, start = "g:i "+params, "a $like:2:4 =c c .data =p g .data =q"
+		move = "p at m + #2 << + =u u u f32.load q f32.load f32.add f32.store"
+	}
+	return kernel{params, "i", "c:i A:i B:i T:i Z:i C:i h:i w:i H:i W:i i:i y:i x:i ch:i l:i m:i row:i at:i p:i q:i u:i", patchSizes + start +
+		count("i", "a .d0", count("y", "H", count("x", "W", count("ch", "C", count("l", "A", `y T * l + Z - =row row h < if
+			i C * ch + h * row + w * x T * + Z - =at`+count("m", "B", "x T * m + Z - w < if "+move+" end q #4 + =q")+
+			"else q B #2 << + =q end"))))) + "c"}
+}
+
+// packedKernel makes packed(a, places, scales, height, width, bits), which multiplies a with
+// a matrix in few bits, or unpacked(places, scales, ...), which makes the matrix. In memory
+// there are 8 columns after another: a number for each of the 8 in every row, and after 32
+// rows other scales. For many rows of a, it multiplies with 64 columns at a time.
+func packedKernel(g *generator, times bool) kernel {
+	spare := "#" + strconv.Itoa(g.reserve(32))
+	shifts := ""
+	for i := range 8 {
+		shifts += fmt.Sprintf(" %s #%d i32.store %d", spare, 1<<(28-4*i), 4*i)
+	}
+	params, start, end := "b:i d:i height:f wide:f bits:f", "k cols $grid:2:2 =c #8 =step k #5 << =room", ""
+	if times {
+		params, start = "a:i "+params, "a .d0 =rows rows cols $grid:2:2 =c rows #8 < if:i32 #8 else #64 end =step k rows + step * #2 << =room"
+		end = "t #0 rows span * #2 << memory.fill a .data p t rows k span #0 $mm " + count("i", "rows", "c .data i cols * j + #2 << + t i span * #2 << + many memory.copy")
+	} else {
+		end = count("i", "k", "c .data i cols * j + #2 << + p i #5 << + many memory.copy")
+	}
+	bytes := func(at string) string {
+		return "q v128.load32_zero " + at + " i16x8.extend_low_i8x16_s i32x4.extend_low_i16x8_s"
+	}
+	part := func(scale string) string { return " f32x4.convert_i32x4_s " + scale + " f*" }
+	return kernel{params, "i", "c:i k:i cols:i rows:i room:i start:i p:i t:i u:i q:i s:i i:i j:i l:i many:i step:i span:i m:v n:v x:v y:v v:v",
+		"height i32.trunc_sat_f64_u =k wide i32.trunc_sat_f64_u =cols " + start + ` k ! cols ! | if c return end
+		room f64.convert_i32_u $room top =start room $alloc =p p k step * #2 << + =t b .data =q d .data =s` + shifts + " " + spare + " v128.load =m " + spare + ` v128.load 16 =n
+		loop
+			cols j - #7 + #-8 & =span span step > if step =span end
+			p =u ` + count("l", "span #3 >>", count("i", "k", `i #31 & ! if s v128.load =x s v128.load 16 =y s #32 + =s end
+			bits f64.const 4 f64.eq if
+				q v128.load32_splat =v q #4 + =q
+				u v m i32x4.mul #28 i32x4.shr_s`+part("x")+` v128.store
+				u v n i32x4.mul #28 i32x4.shr_s`+part("y")+` v128.store 16
+			else
+				u `+bytes("0")+part("x")+` v128.store
+				u `+bytes("4")+part("y")+` v128.store 16
+				q #8 + =q
+			end
+			u #32 + =u`)) + ` cols j - =many many span > if span =many end many #2 << =many ` + end + `
+			$now drop
+			j span + =j j cols < br_if 0
+		end
+		start #0 top start - memory.fill start =top c`}
+}
+
+const patchSizes = `kh i32.trunc_sat_f64_u =A kw i32.trunc_sat_f64_u =B s i32.trunc_sat_f64_u =T z i32.trunc_sat_f64_u =Z
+	a i32.load 16 =C a i32.load 20 =h a i32.load 24 =w h Z #1 << + A - T i32.div_u #1 + =H w Z #1 << + B - T i32.div_u #1 + =W `
 
 func init() {
 	for name, k := range map[string]kernel{

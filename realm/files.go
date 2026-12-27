@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image/jpeg"
+	"image/png"
 	"io/fs"
 	"os"
 	"path"
@@ -363,7 +365,7 @@ func FileRituals(f Files) map[string]any {
 		"read": func(ctx context.Context, p string) (_ any, err error) {
 			var text string
 			result := host.SummonedAs(ctx).Result
-			asBytes := isBytes(result) || isArtifact(result)
+			asBytes := isBytes(result) || isArtifact(result) || isVision(result)
 			whole := ""
 			err = named(p, func(name string) error {
 				whole = name
@@ -376,6 +378,13 @@ func FileRituals(f Files) map[string]any {
 			if isArtifact(result) {
 				return host.Artifact{Name: path.Base(whole), Type: mediaType(whole), Bytes: []byte(text)}, err
 			}
+			if isVision(result) && err == nil {
+				picture, err := decoded(text)
+				if err != nil {
+					return nil, fmt.Errorf("%s: %w", p, err)
+				}
+				return picture, nil
+			}
 			if asBytes {
 				return []byte(text), err
 			}
@@ -386,13 +395,31 @@ func FileRituals(f Files) map[string]any {
 			if b, isBytes := data.([]byte); isBytes {
 				text, ok = string(b), true
 			}
-			if _, isArchetype := data.(map[string]any); isArchetype {
+			if from, isArchetype := data.(map[string]any); isArchetype && from["pixels"] != nil {
+				picture, err := host.Picture(data)
+				if err != nil {
+					return fmt.Errorf("%s: %w", p, err)
+				}
+				var b strings.Builder
+				switch strings.ToLower(path.Ext(p)) {
+				case ".png":
+					err = png.Encode(&b, picture)
+				case ".jpg", ".jpeg":
+					err = jpeg.Encode(&b, picture, &jpeg.Options{Quality: 92})
+				default:
+					err = errors.New("a vision can be written to a .png or .jpg")
+				}
+				if err != nil {
+					return fmt.Errorf("%s: %w", p, err)
+				}
+				text, ok = b.String(), true
+			} else if isArchetype {
 				var a host.Artifact
 				ok = host.Convert(data, &a) == nil
 				text = string(a.Bytes)
 			}
 			if !ok {
-				return fmt.Errorf("%s: only words, byte[] and artifacts can be written", p)
+				return fmt.Errorf("%s: only words, byte[], artifacts and visions can be written", p)
 			}
 			return named(p, func(name string) error { return f.Write(name, text) })
 		},

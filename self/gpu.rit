@@ -4,23 +4,26 @@
 summon { Pos } from "./lexer.rit";
 summon {
   ArchetypeLit, ArrayLit, Assign, Binary, Block, Branch, Bury, Call, CharmArg, Coven, Declarator, Doom, DoWhile, Expr, ExprStmt, Falter, Flow, For, ForOf,
-  Func, Ident, If, Index, Is, Logical, Member, NumLit, BoolLit, Pass, Return, Salvage, Shader, Stmt, Ternary, Unary, Update, Var, VarDecl, VoidLit, While, indexed, title
+  Func, Ident, If, Index, Is, Logical, Member, NumLit, BoolLit, Painting, Pass, Return, Salvage, Shader, Stmt, StrLit, TemplateLit, Ternary, Unary, Update, Var, VarDecl, VoidLit, While, indexed, title
 } from "./tree.rit";
 summon { artifact, base, elem, isArray, isFixed, isGrid, isMaybe, isTome, isVec, nothing } from "./types.rit";
 summon { uncounted, warn } from "./program.rit";
 summon { Checker } from "./scope.rit";
-summon { shade, stepOf } from "./shaders.rit";
+summon { shade, shadeBack } from "./shaders.rit";
+summon { Nest, isSame, nestsIn } from "./nests.rit";
 summon { fieldSources, varSource } from "./sources.rit";
 summon { nodesIn } from "./walk.rit";
-summon { constantOf, isWholeNumber } from "./whole.rit";
+summon { constantOf, isWholeNumber, stepOf } from "./whole.rit";
+summon { draws } from "./shapes.rit";
 
-runes From {
+glyph From {
   Value,   // a number and the like, which every round has for itself
   Index,   // a whole number that is different in every round
   Outside, // an archetype or list that is the same in every round
   Part,    // an archetype in a list from outside
   Fresh,   // an archetype that the round made
-  Lost     // nothing is known, and there was a warning
+  Lost,    // nothing is known, and there was a warning
+  Deeper   // the counter of a nest, see nests.rit; the key says which one
 }
 
 // Where a value comes from. The root is the list or archetype, such as "world.cells". The key
@@ -33,7 +36,7 @@ ritual lost(): Origin { give origin(From.Lost, "", ""); }
 ritual counts(): Origin { give origin(From.Index, "", "1"); }
 
 // A use of something from outside.
-archetype Touch { root: words, key: words, write: thuth, sum: thuth, pos: Pos }
+archetype Touch { root: words, key: words, write: thuth, sum: thuth, drawn: thuth, pos: Pos } // drawn: by a shape
 archetype Called { gives: Origin, why: words }
 
 archetype Rounds {
@@ -51,7 +54,12 @@ archetype Rounds {
   known: tome<words, Called>,
   gives: Origin[],
   warned: thuth,
-  loops, within                 // how many chants and asks there are around
+  nests: Nest[],
+  loops, within,                // how many chants and asks there are around
+  shape: thuth,                 // the ritual draws one
+  sorts: tome<words, thuth>,    // visions with shapes in order
+  painting: Painting?,          // for those
+  texts: tome<words, thuth>     // variables with words for a text
 }
 
 ritual isList(t: words): thuth { give isArray(t) || isGrid(t); }
@@ -65,16 +73,20 @@ ritual key(r: Rounds, v: Var): words {
 // The checker goes through this for every chant with @gpu, at the end.
 reveal ritual checkRounds(c: Checker) {
   chant (immortal s of c.gpu) divine (s) {
-    ForOf x => over(rounds(c, x, x.gpu), x);
-    For x => counting(rounds(c, void, x.gpu), x);
+    ForOf x => {
+      immortal to = x.to;
+      immortal by: Stmt = to === void ? x : to is Block ? to.body[to.body.length - 1] : to;
+      over(rounds(c, x, x.gpu, by is For ? by.paint : by is ForOf ? by.paint : void), x);
+    }
+    For x => counting(rounds(c, void, x.gpu, x.paint), x);
     else => { }
   }
 }
 
-ritual rounds(c: Checker, chanted: ForOf?, pos: Pos?): Rounds {
+ritual rounds(c: Checker, chanted: ForOf?, pos: Pos?, painting: Painting?): Rounds {
   give evoke Rounds {
     c, chanted, pos: pos ?? evoke Pos { line: 0, col: 0, file: 0 }, funcs: [], vars: {}, counter: {}, changed: {}, touches: [], fn: void, why: "",
-    callers: [], known: {}, gives: [], warned: no, loops: 0, within: 0
+    callers: [], known: {}, gives: [], warned: no, nests: [], loops: 0, within: 0, shape: no, sorts: {}, painting, texts: {}
   };
 }
 
@@ -92,9 +104,10 @@ ritual counting(r: Rounds, s: For) {
       ask (isVar(r, cond.l, v) && isVar(r, target, v) && !r.changed.has(key(r, v))) {
         set(r, v, origin(From.Index, "", step));
         expr(r, cond.r);
+        r.nests = nestsIn(s.body);
         stmt(r, s.body);
         compare(r);
-        s.card = finish(r, s, []);
+        s.card = finish(r, s, s, []);
         give;
       }
     }
@@ -103,12 +116,15 @@ ritual counting(r: Rounds, s: For) {
 }
 
 // Writes the shader, unless there was a warning.
-ritual finish(r: Rounds, loop: Stmt, before: Stmt[]): Shader? {
+ritual finish(r: Rounds, s: Stmt, loop: Stmt, before: Stmt[]): Shader? {
   ask (r.warned) give void;
-  immortal made = shade(r.c, r.pos, loop, before);
+  immortal made = shade(r.c, r.pos, loop, before, r.nests, r.painting);
   ask (made.why !== "") say(r, made.pos, made.why);
   else r.c.shaded = yes;
-  ask (immortal sh := made.shader) ask (made.why === "") r.c.scripts.push(sh);
+  ask (immortal sh := made.shader) ask (made.why === "") {
+    ask (r.c.learned.chants.some(o => o === loop || o === s)) sh.learns = shadeBack(r.c, r.pos, loop, before, r.nests);
+    r.c.scripts.push(sh);
+  }
   give made.shader;
 }
 
@@ -150,12 +166,13 @@ ritual over(r: Rounds, s: ForOf) {
         }
         r.vars[key(r, v)] = o;
       }
+      r.nests = nestsIn(x.body);
       stmt(r, x.body);
     }
     else => { }
   }
   compare(r);
-  immortal card = finish(r, l, before_);
+  immortal card = finish(r, s, l, before_);
   ask (l is ForOf) l.card = card;
   else ask (l is For) l.card = card;
 }
@@ -186,7 +203,7 @@ ritual setBefore(r: Rounds, d: Declarator) {
 ritual set(r: Rounds, v: Var?, o: Origin) {
   ask (v === void) give;
   immortal k = key(r, v);
-  r.vars[k] = o.kind === From.Index && v.name !== " " && r.changed.has(k) ? value() : o;
+  r.vars[k] = (o.kind === From.Index || o.kind === From.Deeper) && v.name !== " " && r.changed.has(k) ? value() : o;
 }
 
 // Names what a chant goes over, which is worked out before it starts.
@@ -217,22 +234,46 @@ ritual cannot(r: Rounds, why: words): Origin {
 ritual say(r: Rounds, pos: Pos, why: words) { r.warned = yes; warn(r.c.prog, pos, why + ", so this chant runs on the processor"); }
 ritual at(r: Rounds, pos: Pos) { ask (r.fn === void && pos.line > 0) r.pos = pos; }
 
+// How many of the nests can become rounds: in those, everything that rounds change is at a place
+// that no other round has.
+ritual depth(r: Rounds): number {
+  immortal own: tome<words, thuth> = {};
+  chant (immortal t of r.touches) ask (t.write && t.key !== "") own[t.root] = yes;
+  mortal nests = r.nests.length;
+  chant (immortal t of r.touches) ask (own.has(t.root)) {
+    immortal missing = range(nests).findIndex(i => !t.key.includes(`|${i}|`));
+    ask (missing >= 0) nests = missing;
+  }
+  give nests;
+}
+
 // Looks for rounds that need what others change.
 ritual compare(r: Rounds) {
+  r.nests = r.nests.slice(0, depth(r));
+  chant (immortal t of r.touches) t.key = t.key.split("|")[0];
   // If a round adds to any place, that is the one that counts.
   immortal first: tome<words, Touch> = {};
   chant (immortal t of r.touches) ask (t.write && (!first.has(t.root) || t.key === "" && first[t.root].key !== "")) first[t.root] = t;
+  ask (r.painting !== void) { // if pixels get a color, the other shapes need an order too
+    immortal drawn: tome<words, thuth> = {};
+    immortal set_: tome<words, thuth> = {};
+    chant (immortal t of r.touches) {
+      ask (t.drawn) drawn[t.root] = yes;
+      ask (t.write && !t.sum) set_[t.root] = yes;
+      ask (drawn.has(t.root) && set_.has(t.root)) r.sorts[t.root] = yes;
+    }
+  }
   chant (immortal t of r.touches) {
-    ask (!first.has(t.root)) continue;
-    immortal w = first[t.root];
-    immortal all = w.sum && w.key === "";
-    ask (all && t.sum || t.key === w.key && t.key !== "") continue;
+    immortal sorted = r.sorts.has(t.root); // no round may look at it, but all can change it, in their order
+    ask (sorted ? t.write : !first.has(t.root)) continue;
+    immortal all = !sorted && first[t.root].sum && first[t.root].key === "";
+    ask (!sorted && (all && t.sum || t.key === first[t.root].key && t.key !== "")) continue;
     ask (all) say(r, t.pos, `'${t.root}' has its value only after the last round`);
     else ask (t.write) say(r, t.pos, `two rounds could change the same place in '${t.root}'`);
     else say(r, t.pos, `other rounds change '${t.root}' at the same time; read from one list and change another`);
   }
 }
-ritual note(r: Rounds, root: words, k: words, write: thuth, sum: thuth) { r.touches.push(evoke Touch { root, key: k, write, sum, pos: r.pos }); }
+ritual note(r: Rounds, root: words, k: words, write: thuth, sum: thuth) { r.touches.push(evoke Touch { root, key: k, write, sum, drawn: r.shape, pos: r.pos }); }
 
 // Why a value of a type cannot go to the graphics card, or "".
 ritual unfit(r: Rounds, t: words): words {
@@ -278,8 +319,14 @@ ritual stmt(r: Rounds, s: Stmt) {
     VarDecl x => chant (immortal d of x.decls) {
       at(r, d.pos);
       mortal o = value();
-      ask (immortal start := d.start) o = expr(r, start);
-      set(r, d.v, o);
+      immortal v = d.v;
+      ask (immortal start := d.start) {
+        ask (v !== void && v.t === "words" && r.painting !== void && !r.changed.has(key(r, v))) {
+          wording(r, start);
+          r.texts[key(r, v)] = yes;
+        } else o = expr(r, start);
+      }
+      set(r, v, o);
     }
     ExprStmt x => {
       immortal e = x.x;
@@ -289,6 +336,8 @@ ritual stmt(r: Rounds, s: Stmt) {
     }
     Block x => stmts(r, x.body);
     If x => {
+      immortal by = x.cond;
+      ask (by is Call && by.builtin === "$onCard") { stmt(r, x.then); give; } // the rest is only for the processor
       expr(r, x.cond);
       r.within++;
       stmt(r, x.then);
@@ -299,6 +348,7 @@ ritual stmt(r: Rounds, s: Stmt) {
     DoWhile x => { inside(r, x.body); expr(r, x.cond); }
     For x => {
       ask (immortal init := x.init) stmt(r, init);
+      chant (immortal i, n of r.nests) ask (n.loop === x) r.vars[key(r, n.own)] = origin(From.Deeper, "", `${i}`);
       ask (immortal cond := x.cond) expr(r, cond);
       ask (immortal post := x.post) stmt(r, evoke ExprStmt { x: post });
       inside(r, x.body);
@@ -405,7 +455,10 @@ ritual use(r: Rounds, v: Var?): Origin {
 }
 
 // One of two values.
-ritual either(r: Rounds, a: Origin, b: Origin): Origin {
+ritual either(r: Rounds, one: Origin, other: Origin): Origin {
+  ask (one.kind === other.kind && one.root === other.root && one.key === other.key) give one;
+  immortal a = one.kind === From.Deeper ? value() : one;
+  immortal b = other.kind === From.Deeper ? value() : other;
   ask (a.kind === b.kind && a.root === b.root && a.key === b.key) give a;
   ask (a.kind === From.Lost || b.kind === From.Lost) give lost();
   immortal plain = (a.kind === From.Value || a.kind === From.Index) && (b.kind === From.Value || b.kind === From.Index);
@@ -441,7 +494,7 @@ ritual binaryOf(r: Rounds, e: Binary): Origin {
 
 ritual memberOf(r: Rounds, e: Member): Origin {
   ask (immortal f := e.flow) give flowOut(r, f);
-  ask (e.rune >= 0 || e.x.t === "") give value(); // a rune, or Math.PI
+  ask (e.glyph >= 0 || e.x.t === "") give value(); // a value of a glyph, or Math.PI
   immortal o = expr(r, e.x);
   at(r, e.pos);
   ask (o.kind === From.Lost || e.lanes.length > 0) give value();
@@ -463,6 +516,7 @@ ritual memberOf(r: Rounds, e: Member): Origin {
 // Works out which element an index means, if no other round has it.
 ritual placeOf(r: Rounds, e: Index): words {
   mortal found = "";
+  mortal nests = "";
   immortal by = e.i;
   ask (by is Call) ask (immortal f := by.fn) ask (f.name === "$spot") { // sky[y, x]
     immortal pixel = indexed(e.pos, e.x, by.args[1]);
@@ -472,11 +526,13 @@ ritual placeOf(r: Rounds, e: Index): words {
   }
   immortal first = expr(r, by);
   ask (first.kind === From.Index && found === "") found = "0:" + first.key;
+  ask (first.kind === From.Deeper) nests = `|${first.key}|`;
   chant (immortal i, x of e.more) {
     immortal o = expr(r, x);
     ask (o.kind === From.Index && found === "") found = `${i + 1}:${o.key}`;
+    ask (o.kind === From.Deeper) nests += `|${o.key}|`;
   }
-  give found;
+  give found === "" ? "" : found + nests;
 }
 
 // An element of a list, or a lane. If it is there to be changed, it is not read.
@@ -580,7 +636,12 @@ ritual callOf(r: Rounds, e: Call): Origin {
   ask (immortal f := e.flow) give flowOut(r, f);
   immortal callee = e.callee;
   ask (immortal f := e.fn) {
-    immortal given = e.args.map(a => expr(r, a));
+    immortal shape = draws(r.c, f) > 0;
+    immortal given: Origin[] = [];
+    chant (immortal a of e.args) {
+      ask (shape && a.t === "words") { wording(r, a); given.push(value()); }
+      else given.push(expr(r, a));
+    }
     at(r, e.pos);
     ask (callee is Ident) at(r, callee.pos);
     give enter(r, f, given);
@@ -592,6 +653,17 @@ ritual callOf(r: Rounds, e: Call): Origin {
     immortal list = callee.x;
     ask (e.builtin === "array.push" && list is Ident && list.name.startsWith(" ")) give lost(); // the result of map(); that was said
   }
+  ask (e.builtin === "$hit") {
+    immortal corners = expr(r, e.args[0]);
+    chant (immortal i, a of e.args) ask (i > 0) expr(r, a);
+    give read(r, corners.root, "float4", "");
+  }
+  ask (e.builtin === "$swap") {
+    immortal heads = expr(r, e.args[0]);
+    chant (immortal i, a of e.args) ask (i > 0) expr(r, a);
+    note(r, heads.root, "", yes, yes);
+    give value();
+  }
   ask (e.builtin === "$room") give cannot(r, "a new list" + toCard);
   ask (e.builtin === "Math.random") give cannot(r, "Math.random()" + onCard);
   ask (e.builtin.startsWith("lane.")) { ask (callee is Member) expr(r, callee.x); }
@@ -600,10 +672,49 @@ ritual callOf(r: Rounds, e: Call): Origin {
   give value();
 }
 
+// Looks at the words for a text; see the one in shaders.rit.
+ritual wording(r: Rounds, e: Expr) {
+  ask (e.t !== "words") { expr(r, e); give; }
+  at(r, e.pos);
+  ask (e.swap === void) divine (e) {
+    StrLit => give;
+    TemplateLit x => { chant (immortal one of x.parts) wording(r, one); give; }
+    Binary x => { ask (x.op === "+" && x.call === void) { wording(r, x.l); wording(r, x.r); give; } }
+    Ternary x => { expr(r, x.cond); wording(r, x.yea); wording(r, x.nay); give; }
+    Ident x => {
+      immortal v = x.v;
+      ask (v === void) give;
+      immortal k = key(r, v);
+      ask (!r.vars.has(k) || v.global || r.texts.has(k)) give;
+    }
+    Index x => {
+      immortal o = expr(r, x.x);
+      ask (o.kind === From.Outside && isArray(x.x.t)) { placeOf(r, x); give; }
+    }
+    Member x => {
+      ask (x.field >= 0 && x.flow === void) {
+        immortal o = expr(r, x.x);
+        ask (o.kind !== From.Fresh) give;
+      }
+    }
+    else => { }
+  }
+  at(r, e.pos);
+  cannot(r, "words" + toCard);
+}
+
 // Follows a call into the ritual.
 ritual enter(r: Rounds, f: Func, args: Origin[]): Origin {
   ask (f.declared) give cannot(r, `'${f.name}' comes from JavaScript, which${onCard}`);
+  ask (f.kind === "runes") give cannot(r, `'${f.name}' is made of runes, which${onCard}`);
   ask (r.callers.some(g => g === f)) give cannot(r, `'${f.name}' calls itself, which${onCard}`);
+  immortal drawing = draws(r.c, f);
+  ask (drawing === 2 && args[0].kind === From.Outside) {
+    r.sorts[args[0].root + ".pixels"] = yes;
+    watched(r, args[0].root, "float4[]");
+    ask (f.name === "$stamp" && args[1].kind === From.Outside) note(r, args[1].root + ".pixels", "", no, no);
+    give value();
+  }
   mortal id = `${f.name} ${f.pos.file}:${f.pos.line}:${f.pos.col}${f.charm}`;
   chant (immortal a of args) id += ` ${a.kind}${a.root} ${a.key}`;
   ask (!r.known.has(id)) {
@@ -612,6 +723,8 @@ ritual enter(r: Rounds, f: Func, args: Origin[]): Origin {
     immortal gives = r.gives;
     immortal loops = r.loops;
     immortal within = r.within;
+    immortal shape = r.shape;
+    ask (drawing > 0) r.shape = yes;
     r.fn = f; r.why = ""; r.gives = []; r.loops = 0; r.within = 0;
     r.callers.push(f);
     chant (immortal s of f.body) findChanged(r, s);
@@ -621,7 +734,7 @@ ritual enter(r: Rounds, f: Func, args: Origin[]): Origin {
     chant (immortal i, one of r.gives) o = i === 0 ? one : either(r, o, one);
     r.known[id] = evoke Called { gives: o, why: r.why };
     r.callers.pop();
-    r.fn = fn; r.why = why; r.gives = gives; r.loops = loops; r.within = within;
+    r.fn = fn; r.why = why; r.gives = gives; r.loops = loops; r.within = within; r.shape = shape;
   }
   immortal res = r.known[id];
   ask (res.why !== "") {

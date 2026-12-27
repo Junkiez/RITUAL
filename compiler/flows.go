@@ -146,7 +146,9 @@ type pipe struct {
 	from   *Var   // the array, or nil for a range
 	array  Type
 	limits [3]func() Expr // for a range: from, to and step
-	steps  []*Call        // map and filter
+	near   *Var           // for near.around(place): both of them
+	place  *Var
+	steps  []*Call // map and filter
 }
 
 // isFlow reports whether e is a range, or ends with map or filter.
@@ -161,7 +163,7 @@ func (c *checker) isFlow(e Expr) bool {
 		return callee.Name == "range" && !c.has("range", callee.Pos)
 	case *Member:
 		c.prog.study.method(callee)
-		return callee.Name == "map" || callee.Name == "filter"
+		return callee.Name == "map" || callee.Name == "filter" || callee.Name == "around"
 	}
 	return false
 }
@@ -179,6 +181,11 @@ func (c *checker) pipe(e Expr, hint Type) *pipe {
 		if !ok {
 			slices.Reverse(p.steps)
 			c.rangeOf(p, call)
+			return p
+		}
+		if m.Name == "around" {
+			slices.Reverse(p.steps)
+			c.around(p, call, m)
 			return p
 		}
 		p.steps = append(p.steps, call)
@@ -212,6 +219,21 @@ func (c *checker) pipe(e Expr, hint Type) *pipe {
 	return p
 }
 
+// around is for near.around(place), the numbers of what is near.
+func (c *checker) around(p *pipe, e *Call, m *Member) {
+	if t := c.expr(m.X, ""); t != nearby {
+		fail(e.Pos, "around() finds what is near a place, and needs neighbours, not %s; make them with neighbours(places, reach)", t)
+	}
+	if len(e.Args) != 1 {
+		fail(e.Pos, "around() is used like this: near.around(place)")
+	}
+	if t := c.expr(e.Args[0], "float3"); t != "float2" {
+		c.want(e.Args[0], "float3")
+	}
+	p.near, p.place = c.hidden(nearby), c.hidden("float3")
+	p.before = append(p.before, setTo(p.near, m.X), setTo(p.place, c.ask("$space", e.Pos, e.Args[0])))
+}
+
 func (c *checker) rangeOf(p *pipe, e *Call) {
 	if len(e.Args) < 1 || len(e.Args) > 3 {
 		fail(e.Pos, "range() is used like this: range(10), range(from, to) or range(from, to, step)")
@@ -242,7 +264,10 @@ func (c *checker) rangeOf(p *pipe, e *Call) {
 // size is how many elements the source has, about.
 func (p *pipe) size() Expr {
 	if p.from != nil {
-		return &Member{exprBase: exprBase{T: Number}, X: useVar(p.from), Name: "length", Rune: -1, Field: -1}
+		return &Member{exprBase: exprBase{T: Number}, X: useVar(p.from), Name: "length", Glyph: -1, Field: -1}
+	}
+	if p.near != nil {
+		return numLit(16)
 	}
 	size := p.limits[1]()
 	if n, ok := p.limits[0]().(*NumLit); !ok || n.Val != 0 {
@@ -438,6 +463,16 @@ func (c *checker) run(p *pipe, wanted Type, indexed bool, end func(value Expr, t
 		loop.Body = &Block{append(count, build(0, useVar(x.Var), p.elem(), index)...)}
 		return append(before, loop)
 	}
+	if p.near != nil {
+		found, one := c.hidden(Number), c.hidden(Number)
+		next := &Assign{exprBase: exprBase{T: Number}, Target: useVar(found), Value: c.ask("$nextNear", p.pos, useVar(p.near), useVar(p.place), useVar(found))}
+		loop := &For{Init: setTo(found, c.ask("$firstNear", p.pos, useVar(p.near), useVar(p.place))), Cond: binaryOf(">", useVar(found), numLit(-1)), Post: next}
+		index, count := counter(0)
+		loop.outer = len(c.fn.locals)
+		out := append([]Stmt{setTo(one, c.ask("$oneNear", p.pos, useVar(found)))}, count...)
+		loop.Body = &Block{append(out, build(0, useVar(one), Number, index)...)}
+		return append(before, loop)
+	}
 	i := c.hidden(Number)
 	first, to, step := p.limits[0], p.limits[1], p.limits[2]
 	cond := binaryOf("<", useVar(i), to())
@@ -477,7 +512,7 @@ func (c *checker) collect(e *Call, hint Type) Type {
 		t = elem + "[]"
 		c.want(value, elem)
 		push := &Call{exprBase: exprBase{T: Number}, Builtin: "array.push", Args: []Expr{value},
-			Callee: &Member{X: &Ident{exprBase: exprBase{T: t}, Name: " ", Var: out}, Name: "push", Rune: -1, Field: -1}}
+			Callee: &Member{X: &Ident{exprBase: exprBase{T: t}, Name: " ", Var: out}, Name: "push", Glyph: -1, Field: -1}}
 		return []Stmt{&ExprStmt{push}}
 	})
 	out.Type, c.fn.locals[out.Index] = t, t
@@ -648,7 +683,7 @@ func (c *checker) gridMap(e Expr, t Type, step *Call, made bool) Expr {
 		if !t.isFloats() {
 			to, builtin = gridOf(Float, t.rank()), "grid.floats"
 		}
-		x := &Call{exprBase: exprBase{T: to}, Callee: &Member{X: useVar(from), Name: "copy", Rune: -1, Field: -1}, Builtin: builtin}
+		x := &Call{exprBase: exprBase{T: to}, Callee: &Member{X: useVar(from), Name: "copy", Glyph: -1, Field: -1}, Builtin: builtin}
 		if builtin == "grid.floats" {
 			x.Callee, x.Args = &Ident{Name: "floats"}, []Expr{useVar(from)}
 		}
@@ -660,10 +695,10 @@ func (c *checker) gridMap(e Expr, t Type, step *Call, made bool) Expr {
 		at, sizes = append(at, c.hidden(Number)), append(sizes, c.hidden(Number))
 	}
 	if t.rank() == 1 {
-		body = append(body, setTo(sizes[0], &Member{exprBase: exprBase{T: Number}, X: useVar(from), Name: "length", Rune: -1, Field: -1}))
+		body = append(body, setTo(sizes[0], &Member{exprBase: exprBase{T: Number}, X: useVar(from), Name: "length", Glyph: -1, Field: -1}))
 	} else {
 		shape := c.hidden("number[]")
-		body = append(body, setTo(shape, &Member{exprBase: exprBase{T: "number[]"}, X: useVar(from), Name: "shape", Rune: -1, Field: -1}))
+		body = append(body, setTo(shape, &Member{exprBase: exprBase{T: "number[]"}, X: useVar(from), Name: "shape", Glyph: -1, Field: -1}))
 		for i, v := range sizes {
 			body = append(body, setTo(v, &Index{exprBase: exprBase{T: Number}, X: useVar(shape), I: numLit(float64(i))}))
 		}

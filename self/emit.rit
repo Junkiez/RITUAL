@@ -1,7 +1,7 @@
 // The generator's state, and what all of its parts use to write code: locals, variables,
 // memory, and functions that a program only gets if it uses them.
 
-summon { FieldUse, Func, Program, Stmt, Var } from "./tree.rit";
+summon { Expr, FieldUse, Func, Program, Shader, Stmt, Var } from "./tree.rit";
 summon { base, elem, isArray, isGrid, isMaybe, isVec, js, lanes, mat4, num, rankOf, shiftOf } from "./types.rit";
 summon { Checker, isNumbers } from "./scope.rit";
 summon { hasRule } from "./rules.rit";
@@ -24,10 +24,30 @@ reveal archetype Cards {
   kinds: words[], bits: tome<words, number>,
   layouts: tome<words, FieldUse[]>, // the fields of archetypes that any chant uses
   runs: tome<number, thuth>,     // rituals that may run a chant on the card, by their function
+  changes: tome<words, thuth>,   // fields that get another value somewhere
   curses: thuth,                 // whether curses may
-  sureReads: number, sureWrites: number, // what is there already
-  afterReads: number, afterWrites: number // what the statements around this place need
+  sureReads: number, sureWrites: number, sureVars: NeedVar[], // what is there already
+  afterReads: number, afterWrites: number, afterVars: NeedVar[], // what the statements around this place need
+  known: Var[],                  // that have a value already; parameters and global ones are not here
+  loop: Stmt?                    // if a question is for a part of one, which may change variables
 }
+// The list in a variable, or in a field after it.
+reveal archetype NeedVar { v: Var, path: words, x: Expr, writes: thuth }
+
+// What the loader gets to know about a chant, and what comes to that later; see chantJSON in compiler/shaders.go.
+reveal archetype Told { text: words, save, saved, back, tape: thuth, along: thuth }
+
+// A chant that the host may do again on the processor; see redo.rit.
+reveal archetype Redo { chant, fn: Func, declared, loop: Stmt, list, locals, globals, fields: Kept[], mats: Kept[], totals, sh: Shader }
+reveal archetype Kept { x: Expr, at }
+
+// The way back of a chant in a gradient; see wayback.rit. Cells and sums say where those of the
+// inputs and totals are, or have 0, and news the same for the new cells of the lists into which
+// something goes; "tracked" is the local that says whether anything depends on the first argument.
+reveal archetype WayBack { sh: Shader, back: Shader, id, at, cells: number[], sums: number[], news: number[], size, tracked }
+
+// Totals that the program has not asked for yet; see owed.rit. "number" is the local with what the host owes.
+reveal archetype Owed { sh: Shader, id, totals, number: number, vars: Var[] }
 
 reveal archetype Generator {
   c: Checker, prog: Program, killable: thuth, always: thuth,
@@ -35,7 +55,7 @@ reveal archetype Generator {
   mod: Module,
   index: tome<words, number>,    // runtime functions, imports and kernels
   literals: tome<words, number>, // words -> address
-  tables: tome<words, number>,   // runes -> address of a table with pointers to their names
+  tables: tome<words, number>,   // glyphs -> address of a table with pointers to their names
   texts: words[],                // types that become words and the like; val_to_str takes an index into it
   fn: Func, calm: Func,
   freeNumbers: number[], freeOthers: number[], freeVecs: number[], freeSingles: number[], // reusable temporaries of the current function
@@ -51,8 +71,13 @@ reveal archetype Generator {
   logAt, sweepAt,                // addresses for loops that free memory
   doors: Func[],                 // rituals that the host calls with small vectors
   counters: Counter[],           // the integers of loops that count
-  chants: words[],               // that the graphics card can do, for the loader
+  chants: Told[],                // that the graphics card can do
+  redos: Redo[], backs: WayBack[],
+  debts: Owed[], debt: Owed?,    // see owed.rit
+  owing: Stmt?,                  // the chant that should not wait for its totals
+  noList,                        // the address of an empty one
   cards: Cards?,                 // see cards.rit; void if there are none
+  works: words[],                // operations on matrices, for the loader; see works.rit
 
   // For gradients:
   taping: thuth,                 // compiling a version that records what it does
@@ -73,6 +98,9 @@ reveal ritual isPointer(g: Generator, given: words): thuth {
   give t === "words" || isArray(t) || isGrid(t) || t === mat4 || t === "$frame" || g.c.archetypes.has(t) || g.c.spirits.has(t);
 }
 
+// Whether a chant with this shader may go to the card here.
+reveal ritual isCarded(g: Generator, sh: Shader?): thuth { give sh !== void && (!g.taping || sh.learns !== void); }
+
 // ---- Helpers ----
 
 reveal ritual op(g: Generator, name: words) { instruct(g.code, name, none); }
@@ -90,6 +118,12 @@ reveal ritual kernel(g: Generator, name: words): number {
     g.kernels.push(name);
   }
   give g.index[name];
+}
+immortal maxNodes = 64; // parameters of a ritual
+// Where the cell of parameter i is passed.
+reveal ritual passedAt(g: Generator, i): number {
+  ask (g.nodesAt === 0) g.nodesAt = reserve(g, 4 * maxNodes);
+  give g.nodesAt + 4 * i;
 }
 reveal ritual callKernel(g: Generator, name: words) {
   instruct(g.code, "call", kernel(g, g.taping && !g.quiet && hasRule(name) ? "t:" + name : name));
@@ -131,10 +165,10 @@ reveal ritual intern(g: Generator, s: words): number {
 }
 reveal ritual literal(g: Generator, s: words) { constant(g, intern(g, s)); }
 
-// The address of an array of pointers to the names of runes.
-reveal ritual runeTable(g: Generator, t: words): number {
+// The address of an array of pointers to the names of glyphs.
+reveal ritual glyphTable(g: Generator, t: words): number {
   ask (!g.tables.has(t)) {
-    immortal names = g.c.runes[t].names.map(n => intern(g, n));
+    immortal names = g.c.glyphs[t].names.map(n => intern(g, n));
     align(g, 4);
     g.tables[t] = g.mod.data.length;
     chant (immortal n of names) u32(g.mod.data, n);
@@ -231,10 +265,10 @@ reveal ritual toWords(g: Generator, t: words, how: words) {
     op(g, "else");
     literal(g, "false");
     op(g, "end");
-  } else ask (g.c.runes.has(t)) {
+  } else ask (g.c.glyphs.has(t)) {
     constant(g, 2);
     op(g, "i32.shl");
-    opWith(g, "i32.load", runeTable(g, t));
+    opWith(g, "i32.load", glyphTable(g, t));
   } else {
     boxed(g, t);
     typeIndex(g, t);

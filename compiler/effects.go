@@ -603,12 +603,12 @@ func children(n any) []any {
 	case *DoWhile:
 		return []any{n.Body, n.Cond}
 	case *For:
-		return []any{n.Init, n.Cond, n.Post, n.Body}
+		return n.paint.calls([]any{n.Init, n.Cond, n.Post, n.Body})
 	case *ForOf:
 		if n.As != nil {
 			return []any{n.As}
 		}
-		return []any{n.X, n.Body}
+		return n.paint.calls([]any{n.X, n.Body})
 	case *Return:
 		return []any{n.X}
 	case *Doom:

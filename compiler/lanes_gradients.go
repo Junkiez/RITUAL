@@ -292,7 +292,7 @@ func (g *generator) laneGradients(part []string) (kernel, bool) {
 		}
 		return kernel{"m:i a:i b:i c:i d:i", "i", "k:i", body + " #" + g.adKind("back_rows") + " m #0 #0 #0 f64.const 0 f64.const 0 k $ad_push m #1 $ad_put m"}, true
 	case "back_rows":
-		return kernel{"r:i", "", "g:i k:i i:i c:i", "r i32.load 8 $ad_val =g g #3 < if return end r i32.load 40 =k" +
+		return kernel{"r:i", "", "g:i k:i i:i c:i", "r i32.load 8 $ad_val =g g #3 < if return end @g r i32.load 40 =k" +
 			count("i", "#16", "k i #2 << + i32.load =c c if c c f64.load g .data i #2 << + f32.load f64.promote_f32 f64.add f64.store end")}, true
 	case "ad_vfield": // ad_vfield:lanes (address of a small vector)
 		return kernel{"p:i", "", "b:i", node + " #0 i32.store" + " p $ad_seen:" + strconv.Itoa(n) + " ! if return end #16 $alloc =b" +

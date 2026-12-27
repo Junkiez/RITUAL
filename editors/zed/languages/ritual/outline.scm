@@ -18,8 +18,8 @@
   "ward" @context
   name: (_) @name) @item
 
-(runes_declaration
-  "runes" @context
+(glyph_declaration
+  "glyph" @context
   name: (_) @name) @item
 
 (archetype_declaration

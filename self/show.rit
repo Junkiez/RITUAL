@@ -49,7 +49,7 @@ ritual expr(o: Out, e: Expr) {
     Assign x => { node(o, "Assign", e.pos); word(o, x.op); expr(o, x.target); expr(o, x.value); }
     Update x => { node(o, "Update", e.pos); put(o, x.op); flag(o, x.prefix); expr(o, x.target); }
     Call x => { node(o, "Call", e.pos); flag(o, x.piped); expr(o, x.callee); exprs(o, x.args); }
-    Member x => { node(o, "Member", e.pos); word(o, x.name); put(o, `${x.rune} ${x.field}`); expr(o, x.x); }
+    Member x => { node(o, "Member", e.pos); word(o, x.name); put(o, `${x.glyph} ${x.field}`); expr(o, x.x); }
     Index x => { node(o, "Index", e.pos); expr(o, x.x); expr(o, x.i); exprs(o, x.more); }
     Is x => { node(o, "Is", e.pos); word(o, x.name); expr(o, x.x); }
     Lambda x => {
@@ -109,7 +109,7 @@ ritual ritual_(o: Out, f: Func) {
 }
 
 ritual program(o: Out, p: Program) {
-  chant (immortal r of p.runes) { open(o, "runes"); word(o, r.name); showWords(o, r.names); close(o); }
+  chant (immortal r of p.glyphs) { open(o, "glyph"); word(o, r.name); showWords(o, r.names); close(o); }
   chant (immortal r of p.archetypes) { node(o, "archetype", r.pos); word(o, r.name); showParams(o, r.fields); close(o); }
   chant (immortal s of p.spirits) { node(o, "spirit", s.pos); word(o, s.name); showParams(o, s.of); close(o); }
   chant (immortal f of p.funcs) ritual_(o, f);
@@ -117,7 +117,7 @@ ritual program(o: Out, p: Program) {
   put(o, `${p.curses.length}`);
   showWords(o, p.enchantments.keys().sort());
   showWords(o, p.wards.keys().sort());
-  showWords(o, p.runeNames.keys().sort());
+  showWords(o, p.glyphNames.keys().sort());
   chant (immortal k of p.templates.keys().sort()) {
     word(o, k);
     chant (immortal t of p.templates[k]) { showWords(o, t.names); flag(o, t.ready); ritual_(o, t.sketch); }

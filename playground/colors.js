@@ -5,7 +5,7 @@
 const kinds = new Map(Object.entries({
   control: "ask bury chant clash continue coven divine do else is evoke as from of salvage",
   return: "banish falter give",
-  declaration: "archetype ritual runes sigil spirit",
+  declaration: "archetype glyph ritual runes sigil spirit",
   modifier: "distant falters reveal summon",
   immortal: "immortal",
   mortal: "mortal",
@@ -13,13 +13,13 @@ const kinds = new Map(Object.entries({
   curse: "curse doom",
   boolean: "yes no",
   builtin: "void NaN Infinity",
-  "type builtin": "number thuth words int float half byte tiny vector matrix cube float2 float3 float4 float4x4 tome artifact vision",
+  "type builtin": "number thuth words int float half byte tiny vector matrix cube float2 float3 float4 float4x4 tome artifact vision packed",
   special: "Math console",
 }).flatMap(([kind, words]) => words.split(" ").map((w) => [w, kind])));
 
 const formats = new Set(["json", "toml", "csv", "safetensors"]);
 // What the next bracket holds after one of these.
-const opens = { archetype: "fields", evoke: "values", runes: "runes", ritual: "params", sigil: "params", enchantment: "params", ward: "params" };
+const opens = { archetype: "fields", evoke: "values", glyph: "glyph", ritual: "params", runes: "params", sigil: "params", enchantment: "params", ward: "params" };
 
 const token = new RegExp([
   "(?<comment>\\/\\/.*|\\/\\*[^]*?(?:\\*\\/|$))",
@@ -90,7 +90,7 @@ function judge(name, before, earlier, after, inside) {
   const first = "({[,".includes(before || " ");
   if (first && inside === "params" && ":,)".includes(after || " ")) return "parameter";
   if (first && (inside === "fields" && ":,}".includes(after || " ") || inside === "values" && after === ":")) return "property";
-  if (first && inside === "runes") return "constant";
+  if (first && inside === "glyph") return "constant";
   if (before === "(" && (earlier === "imprint" || earlier === "reveal") && formats.has(name)) return "builtin";
   const kind = kinds.get(name);
   if (before === "ritual" || after === "(" && (name === "reveal" || name === "String" || name === "Number" || kind === "type builtin")) return "function";

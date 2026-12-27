@@ -583,6 +583,10 @@ immortal n = evoke N { a: 3, m: [[[1, 2]], [[3]]], size: 5, name: "x", sub: evok
 		{`ritual f(p): number { mortal k = 0; immortal r = k++ + p; ask (r > 5) give 0; give r * r + k; } tell(gradient(f(2)), gradient(f(9)));`, "4 0"},
 		{`ritual f(p: vector): number { immortal v = float[3]; v[0] = 5; v.push(4); v.pop(); v.fill(2); v[1]++; mortal w = v + 1; w *= 2; give sum(p * w); } tell(gradient(f([1, 2, 3])));`, "6,8,6"},
 		{`ritual f(p: matrix): number { give sum(p @ p); } immortal m = float[2, 2] + 1; chant (mortal i = 0; i < 3; i++) { immortal g = gradient(f(m)); descend(m, g, 0.1); } tell(m);`, "0.216,0.216\n0.216,0.216"},
+		// Into elements: what was there before does not matter anymore.
+		{`ritual f(p: vector): number { immortal v = float[3]; v[0] = p[1]; v[1] = v[0] * p[0]; v[0] = v[0] * v[0]; v[2] = 5; v[2] += v[1] * p[2]; v[1]++; v[1] = v[1] * 3; give sum(v * [1, 10, 100]); } tell(gradient(f([1, 2, 3])));`, "660,334,200"},
+		{`ritual f(p: vector): number { immortal m = float[2, 3]; chant (immortal i := range(6)) m[i / 3 | 0, i % 3] = p[i % 3] * i; m[1, 1] = 0; give sum(m @ transpose(m)); } tell(gradient(f([1, 2, 3])));`, "18,4,294"},
+		{`ritual f(p: vector): number { immortal v = float[2]; v[0] = p[0]; v[0] = 7; v[1] = p[1]; give v[0] * v[1]; } tell(gradient(f([1, 2])));`, "0,7"},
 		{`mortal m: vector = [1, 2]; curse (sum(m) < 2) { tell("sum", sum(m)); } ritual f(p: vector): number { give p @ p; } descend(m, gradient(f(m)), 0.25); tell("end");`, "sum 1.5\nend"},
 	} {
 		if got := run(t, tt.src, ""); !strings.HasSuffix(got, tt.want) {
@@ -590,12 +594,16 @@ immortal n = evoke N { a: 3, m: [[[1, 2]], [[3]]], size: 5, name: "x", sub: evok
 		}
 	}
 	for _, tt := range []struct{ body, want string }{
-		{`immortal v = float[3]; v[0] = p[1]; give sum(v);`, "Doom: a gradient cannot follow a number into an array"},
-		{`mortal a = [1, 2]; a[0] = p[0]; give a[0];`, "Doom: a gradient cannot follow a number into an array"},
-		{`immortal a = [1, p[0]]; give a[1];`, "Doom: a gradient cannot follow a number into an array"},
-		{`immortal a: number[] = []; a.push(p[0]); give a[0];`, "Doom: a gradient cannot follow a number into an array"},
-		{`z = p[0]; give z;`, "Doom: a gradient cannot follow a number into an array"},
-		{`give sum(clamp([1, 2], 0, p[0]));`, "Doom: a gradient cannot follow a number into an array, a top-level variable, a setting"},
+		{`mortal a = [1, 2]; a[0] = p[0]; give a[0];`, "Doom: a gradient can only follow a number into an element of an array of floats, not into another array"},
+		{`immortal a = [1, p[0]]; give a[1];`, "Doom: a gradient can only follow a number into an element"},
+		{`immortal a: number[] = []; a.push(p[0]); give a[0];`, "Doom: a gradient can only follow a number into an element"},
+		{`immortal v = float[3]; v.push(p[0]); give v[3];`, "Doom: a gradient can only follow a number into an element"},
+		{`z = p[0]; give z;`, "Doom: a gradient can only follow a number into an element"},
+		{`give sum(clamp([1, 2], 0, p[0]));`, "not into another array, a top-level variable, a setting or a summoned ritual"},
+		{`immortal v = float[3]; v[0] = p[1]; immortal u = v * p; v[1] = p[0]; give sum(u);`, "Doom: a gradient cannot follow a change of a vector or matrix that was used before"},
+		{`immortal v = float[3]; v[0] = p[1]; immortal u = v * p; v[1]++; give sum(u);`, "Doom: a gradient cannot follow a change of a vector or matrix that was used before"},
+		{`immortal v = float[3]; v[0] = p[1]; v.fill(0); give sum(v);`, "Doom: a gradient cannot follow a change of a vector or matrix that was used before"},
+		{`immortal v = p * 2; v[0] = p[1]; give sum(v);`, "Doom: a gradient cannot follow a change of a vector or matrix that was used before"},
 		{`immortal v = float[3]; immortal u = v * p; v[0] = 5; give sum(u * v);`, "Doom: a gradient cannot follow a change of a vector or matrix that was used before"},
 		{`p[0] = 1; give sum(p);`, "Doom: a gradient cannot follow a change"},
 		{`mortal v = float[3]; v += p; give sum(v);`, "write x = x + y"},
@@ -661,7 +669,7 @@ reveal ritual scale() { give net.s; }`, host.Options{})
 }
 
 func TestSafetensors(t *testing.T) {
-	const types = `runes Kind { Small, Large }
+	const types = `glyph Kind { Small, Large }
 archetype Layer { weight: matrix, bias: half[], on: thuth }
 archetype Net { name: words, kind: Kind, layers: Layer[], extra: matrix[], q: tiny[,], b: byte[], heads, scale: float, sizes: number[], none: Layer[] }
 archetype Slim { layers: Layer[], heads: float, q: half[,], extra: matrix[] } archetype A { heads: thuth } archetype B { layers: Net[] } archetype C { sizes: matrix } archetype D { name: Kind }
@@ -682,7 +690,7 @@ toA([]) salvage (why) { tell(why); }; toA(file.slice(0, 100)) salvage (why) { te
 'heads' holds F64, which does not fit thuth
 'layers.0.name' is missing
 'sizes' has the shape [2], which does not fit float[,]
-'name': expected one of the Kind runes (Small, Large)
+'name': expected one of the Kind values (Small, Large)
 this is not safetensors
 this is not safetensors
 this is not safetensors`

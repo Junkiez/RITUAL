@@ -44,7 +44,7 @@ type candle struct {
 	Kids  []*candle
 }
 
-const candles = `runes Mood { Calm, Wild }
+const candles = `glyph Mood { Calm, Wild }
 	archetype Candle { x, color: words, lit: thuth, kids: Candle[] }
 	`
 
@@ -87,7 +87,7 @@ func TestValues(t *testing.T) {
 		{"self", []any{(*candle)(nil)}, "argument 1 of self: expected Candle, got nil"},
 		{"grid", []any{[][]int{{1}, {2, 3}}}, `"2é😀"`},
 		{"mood", []any{"Calm"}, `"Wild"`},
-		{"mood", []any{"Sad"}, `argument 1 of mood: "Sad" is not one of the Mood runes (Calm, Wild)`},
+		{"mood", []any{"Sad"}, `argument 1 of mood: "Sad" is not one of the Mood values (Calm, Wild)`},
 		{"add", []any{1, 2.5}, "3.5"},
 		{"add", []any{1, "2"}, "argument 2 of add: expected number, got string"},
 		{"add", []any{1}, "add needs 2 argument(s), got 1"},
@@ -108,7 +108,7 @@ func TestValues(t *testing.T) {
 }
 
 func TestErrors(t *testing.T) {
-	p, _ := load(t, `runes Why { Cold, Dark }
+	p, _ := load(t, `glyph Why { Cold, Dark }
 		mortal hp = 2; curse (hp <= 0) doom "dead"
 		summon ritual open(n): words falters Why
 		summon ritual strict(n)

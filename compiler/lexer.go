@@ -81,7 +81,7 @@ var keywords = map[string]bool{}
 var renamed = map[string]string{
 	"function": "ritual", "const": "immortal", "return": "give", "true": "yes", "false": "no",
 	"string": "words", "boolean": "thuth", "let": "mortal", "var": "mortal", "declare": "summon",
-	"export": "reveal", "break": "banish", "while": "chant", "for": "chant", "enum": "runes",
+	"export": "reveal", "break": "banish", "while": "chant", "for": "chant", "enum": "glyph",
 	"if": "ask", "new": "evoke", "class": "archetype", "essence": "archetype", "call": "evoke", "relic": "archetype", "throw": "doom", "catch": "salvage", "finally": "bury",
 }
 
@@ -92,7 +92,7 @@ func init() {
 	delete(keywords, "string") // type names are ordinary identifiers elsewhere
 	delete(keywords, "boolean")
 	for _, k := range strings.Fields(`mortal immortal ritual give ask else chant do of banish continue
-		yes no reveal summon evoke runes archetype spirit divine sigil sign
+		yes no reveal summon evoke glyph runes archetype spirit divine sigil sign
 		enchantment ward curse unleash doom
 		falter falters salvage bury distant coven clash
 		this null undefined switch case default try catch throw finally typeof
@@ -225,7 +225,7 @@ func (lx *lexer) next() token {
 		if keywords[t.text] {
 			t.kind = tKeyword
 			// The parser rejects "call" and "relic", because there is @relic, and fields may have these names.
-			if now := renamed[t.text]; now != "" && t.text != "call" && t.text != "relic" {
+			if now := renamed[t.text]; now != "" && t.text != "call" && t.text != "relic" && !(t.text == "const" && start > 0 && lx.src[start-1] == '.') { // i32.const
 				fail(t.pos, "'%s' is spelled '%s' in ritual", t.text, now)
 			}
 		}

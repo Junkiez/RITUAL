@@ -1,0 +1,41 @@
+// Every shape and way to blend, on a small picture. What it tells is the light in each part.
+ritual light(v: vision): float4 {
+  mortal sum = float4(0);
+  chant (immortal c of v.pixels) sum += c;
+  give sum / v.pixels.length;
+}
+immortal sky = vision(120, 80);
+immortal small = vision(3, 2);
+chant (immortal y := range(2)) chant (immortal x := range(3)) small[y, x] = float4(x / 2, y, 0.5, (x + y) % 2 * 0.5 + 0.5);
+ritual fresh() { sky.clear(float4(0.1, 0.2, 0.3, 1)); }
+immortal red = float4(0.9, 0.3, 0.1, 0.8);
+
+fresh(); sky.line(float2(10, 10), float2(100, 60), 3, red); tell("line", light(sky), sky[10, 10], sky[35, 55]);
+fresh(); sky.line(float2(-10, 10), float2(300, 60), 7, red, "add"); tell("line", light(sky), sky[10, 1]);
+fresh(); sky.line(float2(5, 5), float2(5, 5), 4, red, "multiply"); tell("point", light(sky), sky[5, 5]);
+fresh(); sky.circle(float2(40, 40), 20.5, red); tell("circle", light(sky), sky[40, 40], sky[40, 19], sky[5, 5]);
+fresh(); sky.circle(float2(40, 40), 20, red, 4, "lighten"); tell("ring", light(sky), sky[40, 40], sky[40, 20]);
+fresh(); sky.circle(float2(118, 78), 20, red, "add"); tell("circle", light(sky), sky[79, 119]);
+fresh(); sky.rectangle(float2(10.5, 20), float2(30, 10.5), red); tell("rectangle", light(sky), sky[25, 10], sky[25, 20], sky[30, 20]);
+fresh(); sky.rectangle(float2(10, 20), float2(30, 10), red, 2, "add"); tell("frame", light(sky), sky[25, 20], sky[20, 20]);
+fresh(); sky.dot(float2(60, 40), 30, red); tell("dot", light(sky), sky[40, 60]);
+fresh(); sky.dot(float2(60, 40), 30, red, "cover"); tell("dot", light(sky), sky[40, 60]);
+fresh(); sky.stamp(small, float2(20, 10), float2(60, 40)); tell("stamp", light(sky), sky[30, 50]);
+fresh(); sky.stamp(small, float2(-20, 10), float2(60, 400), "multiply"); tell("stamp", light(sky), sky[79, 5]);
+fresh(); sky.text(float2(4, 4), 24, "Magic!\n(42) é~", red); tell("text", light(sky), sky.textWide("Magic!", 24), sky.textWide("", 24));
+fresh(); sky.text(float2(900, 4), 24, "nowhere", red, "add"); sky.text(float2(4, 4), 24, "", red); tell("nothing", light(sky));
+tell("between", small.at(0.5, 0.5), small.at(1, 1), small.at(-9, 99), small.at(2.2, 0.9));
+
+// On the card, many rounds can add to the same pixel, and look at other pictures.
+fresh();
+@gpu chant (immortal i := range(20)) {
+  immortal turn = float2(Math.cos(i / 3), Math.sin(i / 3));
+  sky.line(float2(60, 40), float2(60, 40) + turn * 35, 2, red / 4, "add");
+  sky.circle(float2(60, 40) + turn * 20, 5, red / 3, 1, "add");
+  sky.rectangle(float2(i * 5, 60), float2(4, 9), red / 2, "add");
+  sky.dot(float2(i * 5, 5), 6, red);
+}
+tell("many", light(sky), sky[40, 60]);
+@gpu chant (immortal y := range(sky.high)) chant (immortal x := range(sky.wide)) sky[y, x] = small.at(x / 40, y / 40) * 0.5 + sky[y, x];
+tell("texture", light(sky), sky[70, 100]);
+behold(sky);

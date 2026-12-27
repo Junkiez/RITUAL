@@ -336,7 +336,7 @@ func (r runtimeFunc) signature() signature {
 func valTypes(s string) string {
 	b := make([]byte, len(s))
 	for i := range s {
-		b[i] = map[byte]byte{'i': valI32, 'l': valI64, 'f': valF64, 'v': valV128}[s[i]]
+		b[i] = map[byte]byte{'i': valI32, 'l': valI64, 'f': valF64, 's': valF32, 'v': valV128}[s[i]]
 	}
 	return string(b)
 }

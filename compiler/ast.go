@@ -6,7 +6,7 @@ import (
 )
 
 // Type is spelled as in source: "number", "thuth", "words", "void", the name
-// of a runes or archetype declaration, or an element type followed by "[]".
+// of a glyph or archetype declaration, or an element type followed by "[]".
 type Type string
 
 const (
@@ -65,13 +65,13 @@ func (t Type) ts() string {
 	return t.js()
 }
 
-// isNamed reports whether t was declared with "runes" or "archetype".
+// isNamed reports whether t was declared with "glyph" or "archetype".
 func (t Type) isNamed() bool {
 	return !t.isArray() && !t.isGrid() && !t.isFixed() && t != Number && !t.isSmall() && t != Boolean && t != String && t != Void
 }
 
-// Runes is an enumeration. A value is stored as the index of its name.
-type Runes struct {
+// Glyph is an enumeration. A value is stored as the index of its name.
+type Glyph struct {
 	Name  string
 	Names []string
 	at    []Pos // of the names
@@ -149,7 +149,9 @@ type Func struct {
 	charmPos *Pos    // of a ready-made enchantment, whose own positions mean nothing
 	charm    string  // where a wrapper comes from, for error messages
 	op       string  // for a sigil: its operator
-	kind     string  // "ward" or "curse", or "archetype" for one that makes it; otherwise a ritual
+	kind     string  // "ward", "curse" or "runes", or "archetype" for one that makes it; otherwise a ritual
+
+	runes, runeLocals string // instructions, see runes.go
 
 	explicitResult bool
 	locals         []Type // params first; filled in by the checker and codegen
@@ -175,7 +177,7 @@ type Enchantment struct {
 }
 
 type Program struct {
-	Runes        []*Runes
+	Glyphs       []*Glyph
 	Archetypes   []*Archetype
 	Spirits      []*Spirit
 	Funcs        []*Func
@@ -188,9 +190,9 @@ type Program struct {
 	templates map[string][]*template // rituals for any type; see anytype.go
 	ready     int                    // the file with the ready-made ones, or 0 if it was not needed
 
-	kinds     []string     // archetypes that belong to a spirit; see spirits.go
-	tags      map[Type]int // their places in kinds, from 1 on
-	runeNames map[Type]bool
+	kinds      []string     // archetypes that belong to a spirit; see spirits.go
+	tags       map[Type]int // their places in kinds, from 1 on
+	glyphNames map[Type]bool
 
 	files    []*sourceFile // the main one first; see files.go
 	warnings []string
@@ -316,7 +318,7 @@ type (
 		exprBase
 		X     Expr
 		Name  string
-		Rune  int   // index of the rune, if X names a runes declaration; otherwise -1
+		Glyph int   // index of the value, if X names a glyph; otherwise -1
 		Field int   // index of the field, if X is an archetype; otherwise -1
 		Lanes []int // of a small vector, such as 0 for v.x; see lanes.go
 		Flow  *Flow // instead, for the length of a flow
@@ -427,6 +429,7 @@ type (
 		outer int
 		gpu   *Pos // as in ForOf
 		card  *script
+		paint *painting
 	}
 	ForOf struct {
 		Index *Declarator // or nil
@@ -437,8 +440,9 @@ type (
 		As    Stmt // what to run instead, if X is a flow; see flows.go
 
 		outer int
-		gpu   *Pos    // of "@gpu" in front of it, or nil; see gpu.go
-		card  *script // how the graphics card does it, or nil; see shaders.go
+		gpu   *Pos      // of "@gpu" in front of it, or nil; see gpu.go
+		card  *script   // how the graphics card does it, or nil; see shaders.go
+		paint *painting // for shapes in order, or nil; see shapes.go
 	}
 	Return struct {
 		Pos Pos

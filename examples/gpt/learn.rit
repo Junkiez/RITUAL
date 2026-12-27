@@ -1,7 +1,7 @@
 // Teaches a small GPT a short tale, and then lets it continue it, piece by piece.
 //   ritual run examples/gpt/learn.rit -cores 4
 
-summon { Net, create, scores } from "./gpt.rit";
+summon { Net, create, next, remember, scores } from "./gpt.rit";
 summon { pieces, tokenize } from "./tokens.rit";
 
 immortal tale = "the old witch lit a candle and the shadows began to dance around the room. the raven watched from the window. "
@@ -47,8 +47,11 @@ ritual pick(row: vector, heat, chance): number {
 
 immortal written = tokens.slice(0, 4);
 immortal chances = uniform(7, 60);
-chant (immortal i := range(60)) {
-  immortal s = scores(net, written.slice(Math.max(0, written.length - time), written.length), 1);
-  written.push(pick(s.row(s.rows - 1), 0.5, chances[i]));
+immortal memory = remember(net, time);
+mortal row: vector = [];
+chant (immortal t of written) row = next(net, t, memory);
+chant (immortal chance of chances) {
+  written.push(pick(row, 0.5, chance));
+  row = next(net, written[written.length - 1], memory);
 }
 tell(written.reduce((text, t) => text + pieces[t], ""));

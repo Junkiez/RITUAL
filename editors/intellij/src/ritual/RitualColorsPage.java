@@ -15,7 +15,7 @@ public final class RitualColorsPage implements ColorSettingsPage {
     // A candle burns until it has nothing left.
     summon ritual now(): number;
     archetype Candle { color: words, height, lit: thuth }
-    runes Phase { Dawn, Dusk }
+    glyph Phase { Dawn, Dusk }
 
     @relic
     reveal ritual burn(c: Candle, hours): number falters words {

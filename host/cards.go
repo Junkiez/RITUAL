@@ -22,6 +22,22 @@ type cards struct {
 	stale  uint32            // kinds of which the card has something newer
 	masks  map[string]uint32 // the kinds in a value of each type
 	copied time.Duration     // how long copying back has taken
+	trip   time.Duration     // of the fastest chant, as long as the program waited for it
+	last   *chantTimes       // of the last chant, if that was timed on the card
+	trial  *chantTimes       // the same, for the chants that draw what it noted
+
+	olds map[uint32]*cardList // copies for gradients; see olds.go
+	old  uint32               // the number of the last one
+
+	owed    map[uint32]*sentChant // chants whose totals the program will ask for
+	debt    uint32                // the number of the last one, or 1
+	debts   uint32                // how many there were
+	sent    []*sentChant          // nobody knows yet whether they are right; see sent.go
+	undone  int                   // how often some were not
+	redoing bool                  // the program does some again, so nothing else may run
+
+	floor uint32            // of a sweep
+	moves map[uint32]uint32 // where lists were and are
 }
 
 // cardList is a list that the card has or gets.
@@ -36,6 +52,7 @@ type cardList struct {
 	apart   map[*cardList]bool
 
 	held    any
+	data    []byte // of a copy that is not on the card
 	uses    uint32
 	stale   uint32 // kinds that are newer on the card
 	changed []bool // which fields
@@ -181,6 +198,7 @@ func (p *Program) copyBack(l *cardList) error {
 	if l.stale == 0 {
 		return nil
 	}
+	p.needed()
 	start := time.Now()
 	mem := p.memory()
 	var data []byte
@@ -199,6 +217,7 @@ func (p *Program) copyBack(l *cardList) error {
 	l.stale = 0
 	clear(l.changed)
 	p.cards.copied += time.Since(start)
+	p.waited(time.Since(start))
 	return nil
 }
 
@@ -206,6 +225,11 @@ func (p *Program) copyBack(l *cardList) error {
 func (p *Program) fetch(reads, writes uint32) error {
 	if len(p.cards.lists) == 0 || p.unusable != nil {
 		return nil
+	}
+	if slices.ContainsFunc(p.cards.lists, func(l *cardList) bool { return l.stale&reads != 0 || l.uses&writes != 0 && p.isSent(l) }) {
+		if err := p.catchUp(); err != nil {
+			return err
+		}
 	}
 	defer p.markCards()
 	for _, l := range slices.Clone(p.cards.lists) {
@@ -267,6 +291,20 @@ func (p *Program) look(t string) error {
 	return p.fetch(mask, 0)
 }
 
+// lookAt is for a list that package host is going to read.
+func (p *Program) lookAt(list uint32, t string) error {
+	if p.cards.stale == 0 {
+		return nil
+	}
+	if elem, ok := strings.CutSuffix(t, "]"); ok && p.unusable == nil {
+		switch elem[:strings.LastIndexByte(elem, '[')] {
+		case "number", "float", "half", "byte", "tiny", "int", "float2", "float3", "float4":
+			return p.current(list, false)
+		}
+	}
+	return p.look(t)
+}
+
 func (p *Program) kindsIn(t string, seen map[string]bool) uint32 {
 	t = strings.TrimSuffix(t, "?")
 	if seen[t] {
@@ -283,7 +321,7 @@ func (p *Program) kindsIn(t string, seen map[string]bool) uint32 {
 	case slices.Contains(p.types.Spirits, t):
 		return everything
 	case t == "float4x4":
-		return bit("[]float")
+		return bit("float4x4")
 	case strings.HasSuffix(t, "]"):
 		of := t[:strings.LastIndexByte(t, '[')]
 		return bit("[]"+of) | p.kindsIn(of, seen)
@@ -315,7 +353,7 @@ func areApart(infos []chantList, lists []*cardList) bool {
 			l.single = true
 		}
 		for j, m := range lists[:i] {
-			if (write || infos[j].Write) && l.n > 0 && (l == m || l.overlaps(m)) {
+			if infos[i].Old+infos[j].Old == 0 && (write || infos[j].Write) && l.n > 0 && (l == m || l.overlaps(m)) {
 				return false
 			}
 		}

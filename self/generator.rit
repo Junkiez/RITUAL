@@ -4,17 +4,17 @@
 
 summon { Pos } from "./lexer.rit";
 summon {
-  Assign, Binary, Block, Bury, Call, Coven, Curse, Declarator, Expr, ExprStmt, Flow, For, ForOf, Func, Held, Ident, InArray, InField, InLocal, InVar, Index, Is, Listing,
-  Logical, Member, Place, Return, Salvage, Shader, Stmt, Update, Var, VarDecl, assign as assignOf, binary as binaryOf, held, ident, makeFunc
+  Assign, Binary, Block, Bury, Call, Coven, Curse, Declarator, Expr, ExprStmt, Flow, For, ForOf, Func, Held, Ident, InArray, InField, InLocal, InTotal, InVar, InWord, InAddress, InCount, InFields, Index, Input, Is, Listing,
+  Logical, Member, Painting, Place, Return, Salvage, Shader, Stmt, Update, Var, VarDecl, assign as assignOf, binary as binaryOf, held, ident, makeFunc
 } from "./tree.rit";
-summon { elem, isArray, isFixed, isGrid, isMaybe, isVec, js, lanes, mat4, num, rankOf, shiftOf, slotOf, slots } from "./types.rit";
+summon { base, elem, isArray, isFixed, isGrid, isMaybe, isVec, js, lanes, mat4, num, rankOf, shiftOf, slotOf, slots } from "./types.rit";
 summon { Checker, isFloats, isTensor, learns, nowhere, number as numberOf, readFrom } from "./scope.rit";
 summon { derivatives, flatMath } from "./rules.rit";
-summon { whole } from "./notation.rit";
+summon { quoted, whole } from "./notation.rit";
 summon { gridOps, mathHost, mathNative } from "./checker.rit";
 summon { constantOf, fits, isLength, isWhole, isWholeNumber, mathConst, shared32 } from "./whole.rit";
 summon { fieldSources, varSource } from "./sources.rit";
-summon { allDivert } from "./walk.rit";
+summon { allDivert, nodesIn } from "./walk.rit";
 summon { mayWait } from "./effects.rit";
 summon { Counter, counts, countedStep, findWhole, isCopy, offset } from "./counters.rit";
 summon { importLines, runtimeLines } from "./texts.rit";
@@ -22,15 +22,19 @@ summon {
   Module, WasmExport, WasmFunc, WasmImport, asFloat, assemble, encode, f32Const, newCode, none
 } from "./wasm.rit";
 summon {
-  Cards, Generator, Handler, Loop, Region, Waiter, blockType, boxType, boxed, callKernel, callOf, constant, demote, freed, getVar, isPointer, literal, load, loadElem, narrow, noCell, onArray, op,
-  kernel as kernelAt, opWith, pointer, real, release, reserve, setVar, single, store, storeElem, temp, toInt, toWords, truthy, typeIndex, valType
+  Cards, Generator, Handler, Kept, Loop, Owed, Redo, Region, Told, Waiter, WayBack, blockType, isCarded, boxType, boxed, callKernel, callOf, constant, demote, freed, getVar, isPointer, literal, load, loadElem, narrow, noCell, onArray, op,
+  kernel as kernelAt, opWith, pointer, real, release, reserve, setVar, single, store, storeElem, temp, toInt, toWords, truthy, typeIndex, valType, passedAt
 } from "./emit.rit";
 summon { fieldAt, getLane, laneAt, laneOps, needsDoor, placeOf, shuffle, swizzle, toLanes } from "./lanes.rit";
 summon { celled, winner } from "./lanes_gradients.rit";
 summon { Slot, closeRegion, escapes, filled, openRegion, putVar, sweep } from "./regions.rit";
 summon { coresModule, kernelFunc } from "./kernels.rit";
+summon { floatMath } from "./floats.rit";
+summon { savesCells, seedOf, spotsOf } from "./wayback.rit";
+summon { mayOwe, totalVars, touches } from "./owed.rit";
+summon { mostNotes, mostStamps } from "./shapes.rit";
 summon {
-  Around, afterBuried, around, bothWays, endGuard, forget, guardExpr, guardLoop, guardShader, layoutOf, otherWay, ran, ranCurse, ranFn, resumed, startCards, startGuard, usesOf, writesField
+  Around, afterBuried, around, bothWays, callLoose, check, endGuard, forget, guardExpr, guardLoop, guardShader, isNow, layoutOf, made, otherWay, ran, ranCurse, ranFn, resumed, startCards, startGuard, usesOf, writesField
 } from "./cards.rit";
 
 // Addresses that every module uses, as in compiler/waiting.go.
@@ -72,7 +76,7 @@ reveal ritual generate(c: Checker, killable: thuth, always: thuth): byte[] {
   immortal g = evoke Generator {
     c, prog: p, killable, always, code: newCode(), mod, index: {}, literals: {}, tables: {}, texts: [], fn: p.main, calm, freeNumbers: [], freeOthers: [], freeVecs: [], freeSingles: [], doors: [],
     loops: [], scopes: [], handlers: [], w: void, waits: no, shift: 0, kernels: [], nextFn: 0, regions: c.tensors || always, regs: [], declared: 0,
-    logAt: 0, sweepAt: 0, taping: no, quiet: no, cells: {}, tapes: [], declares: {}, adKinds: [], tapeAt: 0, nodesAt: 0, counters: [], chants: [], cards: void,
+    logAt: 0, sweepAt: 0, taping: no, quiet: no, cells: {}, tapes: [], declares: {}, adKinds: [], tapeAt: 0, nodesAt: 0, counters: [], chants: [], redos: [], backs: [], debts: [], debt: void, owing: void, noList: 0, cards: void, works: [],
   };
   chant (immortal i := range(64)) mod.data.push(i === stepsLeft + 1 ? turnSteps / 256 : 0);
 
@@ -82,9 +86,12 @@ reveal ritual generate(c: Checker, killable: thuth, always: thuth): byte[] {
     immortal part = line.split("|");
     ask (common && part[0] !== "") {
       common = no;
-      ask (c.shaded) {
-        addImport(g, "gpu", "env", "gpu", "ii", "i");
+      ask (c.shaded) addImport(g, "gpu", "env", "gpu", "ii", "i");
+      ask (c.shaded || c.matmul) {
         addImport(g, "settle", "env", "settle", "ii", "");
+        addImport(g, "look", "env", "look", "ii", "");
+        addImport(g, "moved", "env", "moved", "ii", "");
+        addImport(g, "work", "env", "work", "ii", "i");
       }
       ask (c.beholds) addImport(g, "behold", "env", "behold", "ii", "");
       ask (c.matmul) {
@@ -125,7 +132,7 @@ reveal ritual generate(c: Checker, killable: thuth, always: thuth): byte[] {
   }
   g.index["resume"] = next;
   g.nextFn = next + 1;
-  startCards(g, c.scripts, defined);
+  startCards(g, c.scripts, defined, c.matmul);
 
   chant (immortal v of c.globals) mod.globals += valType(v.t);
   mod.globals += p.curses.map(_ => "i").join("");
@@ -148,6 +155,7 @@ reveal ritual generate(c: Checker, killable: thuth, always: thuth): byte[] {
   mod.exports = [given, evoke WasmExport { name: "$main", fn: p.main.user }, evoke WasmExport { name: "$calm", fn: calm.user },
     evoke WasmExport { name: "$run", fn: g.index["run"] }, evoke WasmExport { name: "$cancel", fn: g.index["cancel"] }, evoke WasmExport { name: "$deadline", fn: g.index["set_deadline"] }];
   chant (immortal v of c.globals) ask (isPointer(g, v.t)) mod.shared.push(v.index + 1);
+  chant (immortal r of g.redos) mod.exports.push(evoke WasmExport { name: `$redo${r.chant}`, fn: kernelAt(g, `redo:${r.chant}`) });
   chant (immortal x of exported) mod.exports.push(x);
   mod.meta = metadata(g, defined);
   mod.heap = Math.ceil(mod.data.length / 8) * 8;
@@ -165,7 +173,7 @@ ritual compileKernels(g: Generator) {
     }
     immortal name = g.kernels[i];
     ask (name === "ad_run") last = g.mod.funcs.length;
-    g.mod.funcs.push(name === "ad_run" ? noFunc() : name.startsWith("door:") ? door(g, g.doors[whole(name.substring(5))]) : name.startsWith("tape:") ? tapeFunction(g, g.tapes[whole(name.substring(5))]) : kernelFunc(g, name));
+    g.mod.funcs.push(name === "ad_run" ? noFunc() : name.startsWith("door:") ? door(g, g.doors[whole(name.substring(5))]) : name.startsWith("tape:") ? tapeFunction(g, g.tapes[whole(name.substring(5))]) : name.startsWith("redo:") ? redoFunction(g, whole(name.substring(5))) : kernelFunc(g, name));
   }
 }
 ritual noFunc(): WasmFunc { give evoke WasmFunc { name: "", params: "", results: "", locals: "", body: [] }; }
@@ -224,7 +232,10 @@ ritual compiled(g: Generator, f: Func): WasmFunc {
   immortal cu = f.watched;
   ask (cu !== void) { curseCheck(g, cu); }
   else ask (f === g.calm) calmCurses(g);
-  else block(g, f.body);
+  else ask (f.kind === "runes") {
+    assemble(g.code, f.runes_);
+    give evoke WasmFunc { name: f.name, params: paramsOf(f), results: resultOf(f), locals: f.runeLocals, body: g.code.bytes };
+  } else block(g, f.body);
   ask (f.result !== "void") op(g, "unreachable"); // the checker proved that every path gives something
   immortal locals = f.locals.slice(f.params.length, f.locals.length).map(t => t === "int" ? "i" : t === "float" ? "s" : valType(t)).join(""); // see isSlim in emit.rit
   give evoke WasmFunc { name: f.name, params: paramsOf(f), results: resultOf(f), locals, body: g.code.bytes };
@@ -232,22 +243,6 @@ ritual compiled(g: Generator, f: Func): WasmFunc {
 
 // ---- Metadata for the loader ----
 
-immortal digits = "0123456789abcdef";
-
-immortal short: tome<number, words> = { 8: "\\b", 9: "\\t", 10: "\\n", 12: "\\f", 13: "\\r" };
-
-reveal ritual quoted(s: words): words {
-  mortal out = '"';
-  chant (mortal i = 0; i < s.length; i++) {
-    immortal c = s.charCodeAt(i);
-    ask (c === 34 || c === 92) out += "\\" + s[i];
-    else ask (short.has(c)) out += short[c];
-    else ask (c < 32 || c === 38 || c === 60 || c === 62 || c === 0x2028 || c === 0x2029) {
-      out += `\\u${digits[c >> 12]}${digits[c >> 8 & 15]}${digits[c >> 4 & 15]}${digits[c & 15]}`;
-    } else out += s[i];
-  }
-  give out + '"';
-}
 ritual listOf(all: words[]): words { give `[${all.join(",")}]`; }
 ritual objectOf(all: tome<words, words>): words { give `{${all.keys().sort().map(k => quoted(k) + ":" + all[k]).join(",")}}`; }
 
@@ -270,21 +265,21 @@ ritual metadata(g: Generator, defined: Func[]): words {
   immortal p = g.prog;
   immortal exports: tome<words, words> = {};
   immortal imports: tome<words, words> = {};
-  immortal runes_: tome<words, words> = {};
+  immortal glyphs_: tome<words, words> = {};
   immortal archetypes: tome<words, words> = {};
   chant (immortal f of p.funcs) {
     ask (f.exported) exports[f.name] = signature(f);
     else ask (f.declared) imports[f.name] = signature(f);
   }
-  chant (immortal r of p.runes) runes_[r.name] = listOf(r.names.map(n => quoted(n)));
+  chant (immortal r of p.glyphs) glyphs_[r.name] = listOf(r.names.map(n => quoted(n)));
   chant (immortal r of p.archetypes) ask (r.fields.length > 0) archetypes[r.name] = listOf(r.fields.map(f => `[${quoted(f.name)},${quoted(js(f.t))}]`));
   immortal frames: tome<words, words> = { "0": '{"vars":0,"refs":null,"result":"void","falters":""}' };
   chant (immortal f of defined) ask (f.waits) frames[`${f.id}`] = frameOf(g, f);
   chant (immortal f of p.funcs) ask (f.declared && f.waits) frames[`${f.id}`] = frameOf(g, f);
   immortal globals = g.c.globals.filter(v => isPointer(g, v.t)).map(v => `[${v.index + 1},${quoted(js(v.t))}]`);
-  give `{${g.killable ? '"killable":true,' : ""}"main":${p.main.waits ? "true" : "false"},"exports":${objectOf(exports)},"imports":${objectOf(imports)},"runes":${objectOf(runes_)},"archetypes":${objectOf(archetypes)}` +
+  give `{${g.killable ? '"killable":true,' : ""}"main":${p.main.waits ? "true" : "false"},"exports":${objectOf(exports)},"imports":${objectOf(imports)},"glyphs":${objectOf(glyphs_)},"archetypes":${objectOf(archetypes)}` +
     (p.kinds.length === 0 ? "" : `,"kinds":${listOf(p.kinds.map(k => quoted(k)))}`) + (p.spirits.length === 0 ? "" : `,"spirits":${listOf(p.spirits.map(s => quoted(s.name)))}`) +
-    `,"texts":${listOf(g.texts.map(t => quoted(t)))},"globals":${listOf(globals)},"frames":${objectOf(frames)}${g.chants.length === 0 ? "" : `,"chants":${listOf(g.chants)}`}${cardsOf(g)}}`;
+    `,"texts":${listOf(g.texts.map(t => quoted(t)))},"globals":${listOf(globals)},"frames":${objectOf(frames)}${g.chants.length === 0 ? "" : `,"chants":${listOf(g.chants.map(t => told(t)))}`}${g.works.length === 0 ? "" : `,"works":${listOf(g.works)}`}${cardsOf(g)}}`;
 }
 
 ritual cardsOf(g: Generator): words {
@@ -350,7 +345,7 @@ ritual noDeadline(g: Generator) {
 
 // Leaves the function without a meaningful result.
 ritual leave(g: Generator) {
-  ask (g.fn.result === "number") real(g, 0);
+  ask (num(g.fn.result) === "number") real(g, 0);
   else ask (isVec(g.fn.result)) op(g, "v128.zero");
   else ask (g.fn.result !== "void") constant(g, 0);
   op(g, "return");
@@ -439,10 +434,20 @@ ritual buries(g: Generator, from) {
 ritual block(g: Generator, list: Stmt[]) {
   immortal n = g.scopes.length;
   g.scopes.push([]);
-  chant (immortal s of list) {
-    ask (s is Bury) g.scopes[n].push(s.body);
-    else stmt(g, s);
+  immortal debts = g.debts.length;
+  chant (immortal i, s of list) {
+    ask (g.debts.length > debts) owe(g, s, debts);
+    ask (s is Bury) { g.scopes[n].push(s.body); continue; }
+    immortal owing = mayOwe(g, list, i);
+    ask (owing !== void) g.owing = owing;
+    stmt(g, s);
+    ask (owing !== void) ask (immortal debt := g.debt) {
+      g.debts = g.debts.slice(0, g.debts.length);
+      g.debts.push(debt);
+      g.debt = void;
+    }
   }
+  owe(g, void, debts);
   ask (!allDivert(list)) buries(g, n);
   g.scopes.pop();
 }
@@ -1302,7 +1307,7 @@ ritual stmt(g: Generator, s: Stmt) {
   ask (cs === void) { statement(g, s); give; }
   immortal a = startGuard(g, cs, s);
   statement(g, s);
-  endGuard(cs, a);
+  endGuard(cs, a, s);
 }
 ritual statement(g: Generator, s: Stmt) {
   ask (g.w !== void) { ask (mayWait(s)) { stmtWaiting(g, s); give; } }
@@ -1341,26 +1346,9 @@ ritual statement(g: Generator, s: Stmt) {
     }
     For x => {
       ask (immortal init := x.init) stmt(g, init);
-      immortal sh = g.taping ? void : x.card;
+      immortal sh = isCarded(g, x.card) ? x.card : void;
       immortal started = sh === void ? void : startCard(g, sh, x, x.body);
-      immortal by = startCounter(g, x);
-      immortal local = g.counters.length > 0 ? g.counters[g.counters.length - 1].local : 0;
-      immortal r = openRegion(g, x.outer, x.cond, x.post, x.body);
-      immortal l = openLoop(g, r);
-      ask (immortal k := x.cond) { cond(g, k); endUnless(g, l); }
-      inLoop(g, l, x.body);
-      ask (immortal post := x.post) effect(g, post);
-      ask (by !== 0) {
-        opWith(g, "local.get", local);
-        constant(g, by);
-        op(g, "i32.add");
-        opWith(g, "local.set", local);
-      }
-      closeLoop(g, l, r);
-      ask (by !== 0) { // it is over, and so are its copies
-        g.counters = g.counters.filter(k => k.local !== local);
-        freed(g, local);
-      }
+      countLoop(g, x);
       ask (started !== void) endCard(g, started);
     }
     ForOf x => {
@@ -1485,6 +1473,27 @@ ritual closeLoop(g: Generator, l: Loop, r: Region?) {
   closeRegion(g, r);
 }
 
+ritual countLoop(g: Generator, x: For) {
+  immortal by = startCounter(g, x);
+  immortal local = g.counters.length > 0 ? g.counters[g.counters.length - 1].local : 0;
+  immortal r = openRegion(g, x.outer, x.cond, x.post, x.body);
+  immortal l = openLoop(g, r);
+  ask (immortal k := x.cond) { cond(g, k); endUnless(g, l); }
+  inLoop(g, l, x.body);
+  ask (immortal post := x.post) effect(g, post);
+  ask (by !== 0) {
+    opWith(g, "local.get", local);
+    constant(g, by);
+    op(g, "i32.add");
+    opWith(g, "local.set", local);
+  }
+  closeLoop(g, l, r);
+  ask (by !== 0) { // it is over, and so are its copies
+    g.counters = g.counters.filter(k => k.local !== local);
+    freed(g, local);
+  }
+}
+
 // Fetches the current element and runs the body; list and i are locals.
 ritual eachElem(g: Generator, s: ForOf, list, i) {
   immortal t = s.x.t;
@@ -1519,12 +1528,19 @@ ritual forOf(g: Generator, s: ForOf) {
   immortal i = pointer(g);
   expr(g, s.x);
   opWith(g, "local.set", list);
-  immortal sh = g.taping ? void : s.card;
+  immortal sh = isCarded(g, s.card) ? s.card : void;
   mortal started: Started? = void;
   ask (sh !== void) {
     ask (immortal over := sh.over) over.place = evoke InLocal { at: list, cell: -1 };
     started = startCard(g, sh, s, s.body);
   }
+  listLoop(g, s, list, i);
+  immortal done = started;
+  ask (done !== void) endCard(g, done);
+  freed(g, list);
+  freed(g, i);
+}
+ritual listLoop(g: Generator, s: ForOf, list, i) {
   constant(g, 0);
   opWith(g, "local.set", i);
   immortal r = openRegion(g, s.outer, void, void, s.body);
@@ -1544,26 +1560,273 @@ ritual forOf(g: Generator, s: ForOf) {
   op(g, "i32.add");
   opWith(g, "local.set", i);
   closeLoop(g, l, r);
-  immortal done = started;
-  ask (done !== void) endCard(g, done);
-  freed(g, list);
-  freed(g, i);
 }
 
 // ---- Chants on the graphics card; see onCard in compiler/shaders.go ----
 
+// Works out how many rounds there are from the difference between two numbers.
+ritual roundsOf(g: Generator, op_: words, step) {
+  op(g, "f64.sub");
+  real(g, step);
+  op(g, "f64.div");
+  ask (op_.length === 1) op(g, "f64.ceil");
+  else {
+    op(g, "f64.floor");
+    real(g, 1);
+    op(g, "f64.add");
+  }
+}
+
 // What follows is for when the card cannot do it. Gives the number of the chant.
-archetype Started { id, before: Around?, then: Around? }
-ritual startCard(g: Generator, sh: Shader, s: Stmt, body: Stmt): Started {
+archetype Started { id, before: Around?, then: Around?, way: WayBack?, debt: Owed? }
+archetype Words { id, totals, at }
+
+// Makes room for the totals and words of a shader, and more bytes.
+ritual blockFor(g: Generator, sh: Shader, more): Words {
   chant (g.mod.data.length % 16 !== 0) g.mod.data.push(0);
   immortal totals = g.mod.data.length;
   immortal at = totals + 16 * sh.totals.length;
-  chant (immortal _ := range(at - totals + 4 * sh.words_)) g.mod.data.push(0);
-  immortal id = g.chants.length;
-  g.chants.push(describe(g, sh, at));
+  chant (immortal _ := range(at - totals + 4 * sh.words_ + more)) g.mod.data.push(0);
+  g.chants.push(evoke Told { text: describe(g, sh, at), save: 0, saved: 0, back: 0, tape: sh.back !== void, along: no });
+  give evoke Words { id: g.chants.length - 1, totals, at };
+}
+ritual startCard(g: Generator, sh: Shader, s: Stmt, body: Stmt): Started {
+  immortal block_ = blockFor(g, sh, 0);
+  immortal id = block_.id;
+  immortal owed = g.owing;
   guardShader(g, sh);
-
+  g.chants[id].along = g.fn.pos.file === g.prog.ready && ["$near", "$paint", "$paintAll"].includes(g.fn.name);
   immortal ready = pointer(g);
+  immortal painting = s is For ? s.paint : s is ForOf ? s.paint : void;
+  immortal notes: number[] = []; // locals with the lists of shapes
+  ask (immortal font := sh.font) ask (painting !== void) font.x = painting.font ?? painting.notes;
+  fillBlock(g, sh, block_.at, ready, void, no);
+  mortal first = id; // which chant goes to the card first
+  mortal starts = -1;
+  mortal count = -1;
+  ask (immortal by := sh.counts) ask (painting !== void) {
+    immortal ids = countShapes(g, sh, by, painting, block_.at, ready);
+    first = ids[0];
+    starts = ids[1];
+    count = pointer(g);
+    g.chants[id].along = yes;
+  }
+  immortal many = sh.lists.filter(l => l.vision !== void).length;
+  chant (immortal l of sh.lists) ask (l.vision !== void && painting !== void) {
+    ask (count >= 0) countOf(g, starts, block_.at, ready, notes.length, many, count);
+    makeNotes(g, l, painting, block_.at, ready, count);
+    notes.push(pointer(g));
+    constant(g, 0);
+    opWith(g, "i32.load", block_.at + 4 * l.word);
+    opWith(g, "local.set", notes[notes.length - 1]);
+  }
+  ask (count >= 0) { freed(g, count); freed(g, starts); }
+  mortal way: WayBack? = void;
+  ask (g.taping) ask (immortal learns := sh.learns) {
+    immortal w = goBack(g, sh, learns, ready);
+    g.chants[id].back = w.id;
+    way = w;
+  }
+  immortal saved = saveForRedo(g, id, s, sh, block_.totals, owed === s);
+  opWith(g, "local.get", ready);
+  freed(g, ready);
+  opWith(g, "if", blockType("thuth"));
+  constant(g, id);
+  constant(g, 0);
+  callOf(g, "gpu");
+  op(g, "else");
+  constant(g, 0);
+  op(g, "end");
+  mortal debt: Owed? = void;
+  ask (owed === s && saved) {
+    immortal o = evoke Owed { sh, id, totals: block_.totals, number: pointer(g), vars: totalVars(sh) };
+    opWith(g, "local.tee", o.number);
+    debt = o;
+  }
+  ran(g);
+  op(g, "if");
+  immortal cs = g.cards;
+  immortal before = cs === void ? void : around(cs);
+  immortal back = way;
+  ask (back !== void) record(g, back);
+  immortal later = debt;
+  ask (later !== void) {
+    opWith(g, "local.get", later.number);
+    constant(g, 1);
+    op(g, "i32.eq");
+    op(g, "if");
+    addTotals(g, sh, block_.totals, void);
+    op(g, "end");
+  } else addTotals(g, sh, block_.totals, back);
+  ask (painting !== void) paint(g, sh, painting, block_.at, notes);
+  immortal then = cs === void || before === void ? void : otherWay(cs, before);
+  op(g, "else");
+  chant (immortal o of g.debts) ask (o.vars.some(v => v.global)) collect(g, o); // others may run during the loop, and look at a global variable
+  guardLoop(g, s, body);
+  give evoke Started { id: first, before, then, way, debt };
+}
+
+ritual addTotals(g: Generator, sh: Shader, totals, way: WayBack?) {
+  chant (immortal i, t of sh.totals) {
+    immortal kind = t.x.t;
+    immortal sum = temp(g, kind);
+    constant(g, 0);
+    load(g, kind, totals + 16 * i);
+    opWith(g, "local.set", sum);
+    immortal more = held(nowhere, kind);
+    more.place = way === void ? evoke InLocal { at: sum, cell: -1 } : evoke InTotal { at: sum, cell: way.sums[i] };
+    immortal add = assignOf(nowhere, "+", t.x, more);
+    add.t = kind;
+    assign(g, add, no);
+    release(g, kind, sum);
+  }
+}
+
+// ---- Totals that the program does not wait for; see compiler/owed.go ----
+
+// For the start of a statement: asks for everything that this one may need, of what is owed in
+// the same list.
+ritual owe(g: Generator, s: Stmt?, from) {
+  immortal left = g.debts.slice(0, from);
+  immortal waiting = s !== void && g.w !== void && mayWait(s);
+  chant (immortal i, o of g.debts) ask (i >= from) {
+    ask (s !== void && !touches(g, s, o.vars) && !waiting) { left.push(o); continue; }
+    collect(g, o);
+    freed(g, o.number);
+  }
+  g.debts = left;
+}
+// Asks for a total, unless it is there already.
+ritual collect(g: Generator, o: Owed) {
+  opWith(g, "local.get", o.number);
+  constant(g, 1);
+  op(g, "i32.gt_u");
+  op(g, "if");
+  opWith(g, "local.get", o.number);
+  constant(g, 2);
+  callOf(g, "gpu");
+  op(g, "drop");
+  addTotals(g, o.sh, o.totals, void);
+  constant(g, 0);
+  opWith(g, "local.set", o.number);
+  op(g, "end");
+}
+
+// ---- Shapes in order; see compiler/shapes.go ----
+
+// Makes the list for the notes, if there is room for it. The local has how many shapes there are, or
+// it is -1.
+ritual makeNotes(g: Generator, l: Listing, p: Painting, at, ready, count) {
+  opWith(g, "local.get", ready);
+  ask (count >= 0) {
+    opWith(g, "local.get", count);
+    constant(g, Math.floor(mostNotes / 3));
+  } else {
+    constant(g, 0);
+    opWith(g, "i32.load", at + 4);
+    constant(g, Math.floor(mostNotes / l.room));
+  }
+  op(g, "i32.le_u");
+  op(g, "i32.and");
+  opWith(g, "local.tee", ready);
+  op(g, "if");
+  constant(g, 0);
+  ask (count >= 0) put(p.notes.args[0], evoke InCount { at: count, by: 3 });
+  else put(p.notes.args[0], evoke InWord { at: at + 4, more: 0, by: l.room });
+  expr(g, p.notes);
+  opWith(g, "i32.store", at + 4 * l.word);
+  op(g, "end");
+}
+ritual put(e: Expr, place: Place) { ask (e is Held) e.place = place; }
+
+// Runs the shader that counts the shapes, and gives its number and the local with where those of
+// each round start. The local "ready" gets whether that worked.
+ritual countShapes(g: Generator, sh: Shader, by: Shader, p: Painting, at, ready): number[] {
+  immortal many = sh.lists.filter(l => l.vision !== void).length;
+  chant (immortal l of by.lists) chant (immortal o of sh.lists) ask (o.key === l.key) { // they are there already
+    immortal same = held(nowhere, l.x.t);
+    same.place = evoke InAddress { at: at + 4 * o.word };
+    l.picks = void;
+    l.x = same;
+  }
+  ask (immortal over := by.over) ask (immortal from := sh.over) over.place = from.place;
+  immortal block_ = blockFor(g, by, 0);
+  immortal at_ = block_.at;
+  immortal starts = pointer(g);
+  fillBlock(g, by, at_, ready, void, yes);
+  opWith(g, "local.get", ready);
+  constant(g, 0);
+  opWith(g, "i32.load", at_ + 4);
+  constant(g, mostNotes);
+  op(g, "i32.lt_u");
+  op(g, "i32.and");
+  opWith(g, "local.tee", ready);
+  op(g, "if");
+  constant(g, 0);
+  ask (immortal make := p.counts) {
+    put(make.args[0], evoke InWord { at: at_ + 4, more: 1, by: many });
+    expr(g, make);
+  }
+  opWith(g, "local.tee", starts);
+  ask (immortal l := by.starts) opWith(g, "i32.store", at_ + 4 * l.word);
+  constant(g, block_.id);
+  constant(g, 0);
+  callOf(g, "gpu");
+  opWith(g, "local.tee", ready);
+  op(g, "if");
+  ask (immortal sums := p.starts) {
+    put(sums.args[0], evoke InLocal { at: starts, cell: -1 });
+    sums.args[1] = numberOf(many);
+    expr(g, sums);
+  }
+  constant(g, 0);
+  opWith(g, "local.get", starts);
+  ask (immortal l := sh.starts) opWith(g, "i32.store", at + 4 * l.word);
+  op(g, "end");
+  op(g, "end");
+  give [block_.id, starts];
+}
+// Puts how many shapes there are for a vision into a local.
+ritual countOf(g: Generator, starts, at, ready, i, many, to) {
+  opWith(g, "local.get", ready);
+  op(g, "if");
+  opWith(g, "local.get", starts);
+  opWith(g, "i32.load", 8);
+  constant(g, 0);
+  opWith(g, "i32.load", at + 4);
+  constant(g, many);
+  op(g, "i32.mul");
+  constant(g, i);
+  op(g, "i32.add");
+  constant(g, 2);
+  op(g, "i32.shl");
+  op(g, "i32.add");
+  opWith(g, "i32.load", 0);
+  opWith(g, "local.set", to);
+  op(g, "end");
+}
+
+// Draws what the rounds have noted. The locals have the lists.
+ritual paint(g: Generator, sh: Shader, p: Painting, at, lists: number[]) {
+  mortal i = 0;
+  chant (immortal l of sh.lists) ask (immortal v := l.vision) {
+    put(p.paint.args[1], evoke InLocal { at: lists[i], cell: -1 });
+    p.paint.args[0] = v;
+    ask (p.paint.args.length > 2) {
+      immortal font = sh.font;
+      ask (font !== void) put(p.paint.args[2], evoke InAddress { at: at + 4 * font.word });
+      else p.paint.args[2] = p.font ?? p.notes;
+      chant (immortal j := range(mostStamps)) p.paint.args[3 + j] = j < sh.stamps.length ? sh.stamps[j] : p.empty ?? p.notes;
+    }
+    expr(g, p.paint);
+    freed(g, lists[i]);
+    i++;
+  }
+}
+
+// Gives a shader its words. The local gets whether they are fine; for the way back and others that
+// come along, that is about both shaders.
+ritual fillBlock(g: Generator, sh: Shader, at, ready, way: WayBack?, also: thuth) {
   immortal x = temp(g, "number");
   constant(g, 0);
   ask (immortal over := sh.over) {
@@ -1577,15 +1840,20 @@ ritual startCard(g: Generator, sh: Shader, s: Stmt, body: Stmt): Started {
     ask (cond_ is Binary && init is VarDecl) {
       expr(g, cond_.r);
       ask (immortal v := init.decls[0].v) getVar(g, v);
-      op(g, "f64.sub");
-      real(g, sh.step);
-      op(g, "f64.div");
-      ask (cond_.op.length === 1) op(g, "f64.ceil");
-      else {
-        op(g, "f64.floor");
-        real(g, 1);
-        op(g, "f64.add");
-      }
+      roundsOf(g, cond_.op, sh.step);
+    }
+    chant (immortal c of sh.columns) {
+      constant(g, 0);
+      expr(g, c.to);
+      expr(g, c.from);
+      roundsOf(g, c.op, c.step);
+      real(g, 0); // so that two negative numbers do not make a positive one
+      op(g, "f64.max");
+      opWith(g, "local.tee", x);
+      op(g, "i32.trunc_sat_f64_s");
+      opWith(g, "i32.store", at + 4 * c.word);
+      opWith(g, "local.get", x);
+      op(g, "f64.mul");
     }
     opWith(g, "local.tee", x);
     op(g, "i32.trunc_sat_f64_s");
@@ -1598,15 +1866,29 @@ ritual startCard(g: Generator, sh: Shader, s: Stmt, body: Stmt): Started {
     op(g, "f64.lt");
     op(g, "i32.and");
   }
+  ask (also) { opWith(g, "local.get", ready); op(g, "i32.and"); }
   opWith(g, "local.set", ready);
-  chant (immortal one of sh.inputs) {
+  chant (immortal i, one of sh.inputs) {
     immortal there = at + 4 * one.word;
+
     ask (one.kind === "mat4x4f") {
       constant(g, there);
       expr(g, one.x);
       opWith(g, "i32.load", 8);
       constant(g, 64);
       op(g, "memory.copy");
+      ask (way !== void && one.on !== 0) { // the matrix itself stands for its cells
+        constant(g, 0);
+        expr(g, one.x);
+        callKernel(g, "ad_held");
+        opWith(g, "i32.store", way.cells[i]);
+        constant(g, 0);
+        constant(g, 0);
+        opWith(g, "i32.load", way.cells[i]);
+        constant(g, 0);
+        op(g, "i32.ne");
+        opWith(g, "i32.store", at + 4 * one.on);
+      }
       continue;
     }
     constant(g, 0);
@@ -1625,47 +1907,375 @@ ritual startCard(g: Generator, sh: Shader, s: Stmt, body: Stmt): Started {
       op(g, "f64.convert_i32_s");
       opWith(g, "local.get", x);
       op(g, "f64.eq");
-      opWith(g, "local.get", ready);
-      op(g, "i32.and");
-      opWith(g, "local.set", ready);
+      andReady(g, ready);
+    }
+    ask (way !== void && one.on !== 0) {
+      constant(g, 0);
+      lastOne(g);
+      opWith(g, "i32.store", way.cells[i]);
+      constant(g, 0);
+      lastOne(g);
+      constant(g, 0);
+      op(g, "i32.ne");
+      opWith(g, "i32.store", at + 4 * one.on);
     }
   }
   chant (immortal l of sh.lists) {
+    ask (l.key.startsWith("$") && l.key !== "$font" || l.vision !== void) continue; // a gradient, see wayback.rit, or makeNotes does it
+    immortal from = l.x;
+    immortal picks = l.picks;
+    immortal picked = l.picked;
+    ask (picks !== void && picked !== void && from is Call) put(from.args[0], evoke InFields { x: picks, of_: picked });
     constant(g, 0);
     expr(g, l.x);
     opWith(g, "i32.store", at + 4 * l.word);
   }
   release(g, "number", x);
+}
+ritual andReady(g: Generator, ready) {
   opWith(g, "local.get", ready);
-  freed(g, ready);
-  opWith(g, "if", blockType("thuth"));
-  constant(g, id);
-  constant(g, 0);
-  callOf(g, "gpu");
-  op(g, "else");
-  constant(g, 0);
-  op(g, "end");
-  ran(g);
-  op(g, "if");
-  immortal cs = g.cards;
-  immortal before = cs === void ? void : around(cs);
-  chant (immortal i, t of sh.totals) {
-    immortal kind = t.x.t;
-    immortal sum = temp(g, kind);
-    constant(g, 0);
-    load(g, kind, totals + 16 * i);
-    opWith(g, "local.set", sum);
-    immortal more = held(nowhere, kind);
-    more.place = evoke InLocal { at: sum, cell: -1 };
-    immortal add = assignOf(nowhere, "+", t.x, more);
-    add.t = kind;
-    assign(g, add, no);
-    release(g, kind, sum);
+  op(g, "i32.and");
+  opWith(g, "local.set", ready);
+}
+// Pushes the cell of the last value.
+ritual lastOne(g: Generator) { constant(g, 0); opWith(g, "i32.load", lastCell); }
+
+// ---- The way back; see compiler/wayback.go ----
+
+// Prepares for a chant that may go to the card, after the usual shader has got its words.
+ritual goBack(g: Generator, sh: Shader, back: Shader, ready): WayBack {
+  immortal tracked = pointer(g);
+  immortal seeds = back.back;
+  immortal cells: number[] = [];
+  immortal sums: number[] = [];
+  mortal more = 0;
+  chant (immortal one of back.inputs) { ask (one.on !== 0) more++; cells.push(one.on === 0 ? 0 : more); }
+  chant (immortal t of sh.totals) {
+    immortal has_ = seeds !== void && seedOf(seeds, t.key) !== void;
+    ask (has_) more++;
+    sums.push(has_ ? more : 0);
   }
-  immortal then = cs === void || before === void ? void : otherWay(cs, before);
+  immortal news: number[] = [];
+  ask (seeds !== void) chant (immortal o of seeds.grads) {
+    immortal new_ = savesCells(o);
+    ask (new_) more++;
+    news.push(new_ ? more : 0);
+  }
+  immortal block_ = blockFor(g, back, 4 * more);
+  immortal at = block_.at;
+  chant (immortal list of [cells, sums, news]) chant (immortal i := range(list.length)) ask (list[i] !== 0) list[i] = at + 4 * back.words_ + 4 * list[i] - 4;
+  immortal w = evoke WayBack { sh, back, id: block_.id, at, cells, sums, news, size: 4 * (back.words_ + more), tracked };
+  ask (immortal over := sh.over) ask (immortal same := back.over) same.place = over.place;
+  fillBlock(g, back, at, ready, w, yes);
+
+  mortal any = 0;
+  chant (immortal cell of cells) ask (cell !== 0) {
+    constant(g, 0);
+    opWith(g, "i32.load", cell);
+    any++;
+    ask (any > 1) op(g, "i32.or");
+  }
+  ask (seeds !== void) chant (immortal o of seeds.grads) {
+    listAt(g, w, o.from);
+    callKernel(g, o.from.elem_ === "float" ? "ad_on" : o.lanes > 0 ? "ad_some_in:" + spotsOf(g, o) : `ad_some:${shiftOf(o.from.elem_)}:${lanes(o.from.elem_)}`);
+    any++;
+    ask (any > 1) op(g, "i32.or");
+  }
+  ask (any === 0) constant(g, 0);
+  opWith(g, "local.set", tracked);
+  chant (immortal l of back.lists) ask (l.old !== 0) { // the host puts the number of its copy there
+    constant(g, 0);
+    opWith(g, "local.get", tracked);
+    opWith(g, "i32.store", at + 4 * l.old);
+  }
+  opWith(g, "local.get", ready);
+  op(g, "if");
+  ask (seeds !== void) chant (immortal o of seeds.grads) ask (o.from.enters && o.lanes === 0) {
+    listAt(g, w, o.from);
+    ask (o.from.elem_ === "float") {
+      opWith(g, "local.get", tracked);
+      callKernel(g, "ad_enters");
+    } else callKernel(g, "ad_free");
+  }
+  op(g, "end");
+  give w;
+}
+// Pushes a list of the chant.
+ritual listAt(g: Generator, w: WayBack, l: Listing) { constant(g, 0); opWith(g, "i32.load", w.at + 4 * l.word); }
+
+// Follows a chant that the card has done. The totals get their cells.
+ritual record(g: Generator, w: WayBack) {
+  immortal b = w.back.back;
+  ask (b !== void) chant (immortal i, t of w.sh.totals) ask (immortal o := seedOf(b, t.key)) {
+    constant(g, 0);
+    opWith(g, "local.get", w.tracked);
+    opWith(g, "if", blockType("thuth"));
+    callKernel(g, `ad_sums:${o.lanes}`);
+    op(g, "else");
+    constant(g, 0);
+    op(g, "end");
+    opWith(g, "i32.store", w.sums[i]);
+  }
+  opWith(g, "local.get", w.tracked);
+  op(g, "if");
+  chant (immortal l of w.back.lists) ask (l.moves) {
+    constant(g, 0);
+    listAt(g, w, l);
+    callKernel(g, "ad_same");
+    opWith(g, "i32.store", w.at + 4 * l.word);
+  }
+  ask (b !== void) chant (immortal i, o of b.grads) ask (w.news[i] !== 0) {
+    constant(g, 0);
+    listAt(g, w, o.from);
+    callKernel(g, "ad_renew:" + spotsOf(g, o));
+    opWith(g, "i32.store", w.news[i]);
+  }
+  g.backs.push(w);
+  constant(g, w.at);
+  constant(g, w.size);
+  callKernel(g, `ad_chant:${g.backs.length - 1}`);
+  op(g, "end");
+}
+
+// Follows a chant, wherever it ran: what it has read has to stay as it is.
+ritual stay(g: Generator, w: WayBack) {
+  opWith(g, "local.get", w.tracked);
+  op(g, "if");
+  ask (immortal b := w.back.back) chant (immortal o of b.grads) ask (!o.from.enters && o.lanes === 0) {
+    listAt(g, w, o.from);
+    callKernel(g, o.from.elem_ === "float" ? "ad_keep" : "ad_keep_vec");
+  }
+  op(g, "end");
+  freed(g, w.tracked);
+}
+
+// ---- Chants that go on without waiting; see compiler/redo.go ----
+
+ritual sizeSaved(t: words): number { give isVec(t) ? 16 : 8; }
+
+// Whether the program changes this field somewhere.
+ritual changes(g: Generator, m: Member): thuth {
+  immortal cs = g.cards;
+  give cs !== void && m.field >= 0 && m.flow === void && fieldSources(g.prog, m.x.t, m.name).some(s => cs.changes.has(s));
+}
+// Adds the fields on the way to e that the program changes somewhere.
+ritual changingFields(g: Generator, e: Expr, out: Kept[]) {
+  ask (swapOf(e) !== void) give;
+  divine (e) {
+    Member x => {
+      ask (x.flow !== void) give;
+      ask (x.x.t !== "") changingFields(g, x.x, out);
+      ask (changes(g, x)) out.push(evoke Kept { x, at: 0 });
+    }
+    Binary x => { changingFields(g, x.l, out); changingFields(g, x.r, out); }
+    Unary x => changingFields(g, x.x, out);
+    else => { }
+  }
+}
+
+// Saves what a loop needs before the card gets it, if the host may do so later. That goes for one
+// with totals only if they may be owed.
+ritual saveForRedo(g: Generator, id, s: Stmt, sh: Shader, totals, owing: thuth): thuth {
+  ask (sh.totals.length > 0 && !owing || g.taping) give no;
+  immortal r = evoke Redo { chant: id, fn: g.fn, declared: g.declared, loop: s, list: 0, locals: 0, globals: 0, fields: [], mats: [], totals, sh };
+  immortal exprs: Expr[] = sh.inputs.map(one => one.x);
+  chant (immortal l of sh.lists) {
+    ask (l.key.startsWith("codes ")) give no; // nobody notices if words change meanwhile
+    ask (l.vision === void) exprs.push(l.x);
+  }
+  chant (immortal c of sh.columns) { exprs.push(c.from); exprs.push(c.to); }
+  chant (immortal e of exprs) {
+    immortal before = r.fields.length;
+    mortal found = 0;
+    chant (immortal n of nodesIn(e)) ask (n is Member) ask (changes(g, n)) found++;
+    changingFields(g, e, r.fields);
+    ask (r.fields.length - before !== found) give no; // it does not understand this one
+  }
+  immortal globals = g.c.globals.filter(v => !v.fixed);
+  mortal size = 8;
+  chant (immortal i := range(r.declared)) size += sizeSaved(g.fn.locals[i]);
+  immortal afterLocals = size;
+  chant (immortal v of globals) size += sizeSaved(v.t);
+  chant (immortal f of r.fields) { f.at = size; size += sizeSaved(f.x.t); }
+  chant (immortal one of sh.inputs) ask (one.kind === "mat4x4f") {
+    r.mats.push(evoke Kept { x: one.x, at: size });
+    size += 64;
+  }
+  immortal at = reserve(g, size);
+  g.redos.push(r);
+  kernelAt(g, `redo:${id}`);
+  g.chants[id].save = at;
+  g.chants[id].saved = size;
+  r.list = at;
+  r.locals = at + 8;
+  r.globals = at + afterLocals;
+
+  ask (immortal over := sh.over) {
+    constant(g, 0);
+    expr(g, over);
+    opWith(g, "i32.store", at);
+  }
+  mortal to = r.locals;
+  chant (immortal i := range(r.declared)) {
+    immortal t = g.fn.locals[i];
+    constant(g, 0);
+    opWith(g, "local.get", i + g.shift);
+    ask (i >= g.fn.params.length && g.shift === 0) { // see isSlim; the function has no such variables, because it is not at 0
+      ask (t === "int") op(g, "f64.convert_i32_s");
+      else ask (t === "float") op(g, "f64.promote_f32");
+    }
+    store(g, t, to);
+    to += sizeSaved(t);
+  }
+  chant (immortal v of globals) {
+    constant(g, 0);
+    opWith(g, "global.get", v.index + 1);
+    store(g, v.t, to);
+    to += sizeSaved(v.t);
+  }
+  chant (immortal f of r.fields) {
+    f.at += at;
+    immortal m = f.x;
+    ask (m is Member) {
+      constant(g, 0);
+      expr(g, m.x);
+      load(g, storedAs(g, m), placeOf(g, m));
+      store(g, storedAs(g, m), f.at);
+    }
+  }
+  chant (immortal m of r.mats) {
+    m.at += at;
+    constant(g, m.at);
+    expr(g, m.x);
+    opWith(g, "i32.load", 8);
+    constant(g, 64);
+    op(g, "memory.copy");
+  }
+  give yes;
+}
+
+// The type of a field as it is in memory.
+ritual storedAs(g: Generator, m: Member): words {
+  immortal t = base(m.x.t);
+  give g.c.archetypes[g.c.spirits.has(t) ? g.c.spirits[t].of[0].t : t].fields[m.field].t;
+}
+
+ritual redoFunction(g: Generator, id): WasmFunc {
+  immortal r = g.redos[g.redos.findIndex(o => o.chant === id)];
+  immortal f = r.fn;
+  immortal own = f.locals;
+  f.locals = own.slice(0, r.declared);
+  g.code = newCode();
+  g.fn = f;
+  g.freeNumbers = [];
+  g.freeOthers = [];
+  g.freeVecs = [];
+  g.freeSingles = [];
+  g.regs = [];
+  g.counters = [];
+  g.declared = r.declared;
+  g.shift = 1;
+  forget(g);
+  mortal at = r.locals;
+  chant (immortal i := range(r.declared)) {
+    immortal t = f.locals[i];
+    constant(g, 0);
+    load(g, t, at);
+    opWith(g, "local.set", i + 1);
+    at += sizeSaved(t);
+  }
+  opWith(g, "local.get", 0);
+  constant(g, 1);
+  op(g, "i32.eq");
+  op(g, "if");
+  chant (immortal t of r.sh.totals) {
+    immortal x = t.x;
+    ask (isVec(x.t)) { f32Const(g.code, 0); op(g, "f32x4.splat"); }
+    else real(g, 0);
+    ask (x is Ident) ask (immortal v := x.v) setVar(g, v);
+  }
+  immortal s = r.loop;
+  ask (s is For) { guardLoop(g, s, s.body); countLoop(g, s); }
+  else ask (s is ForOf) {
+    immortal list = pointer(g);
+    immortal i = pointer(g);
+    constant(g, 0);
+    opWith(g, "i32.load", r.list);
+    opWith(g, "local.set", list);
+    guardLoop(g, s, s.body);
+    listLoop(g, s, list, i);
+  }
+  chant (immortal i, t of r.sh.totals) {
+    immortal x = t.x;
+    constant(g, 0);
+    ask (x is Ident) ask (immortal v := x.v) getVar(g, v);
+    store(g, x.t, r.totals + 16 * i);
+  }
   op(g, "else");
-  guardLoop(g, s, body);
-  give evoke Started { id, before, then };
+  opWith(g, "local.get", 0);
+  op(g, "i32.eqz");
+  op(g, "if");
+  exchangeGlobals(g, r);
+  chant (immortal k of r.fields) exchangeField(g, k);
+  chant (immortal k of r.mats) exchangeMat(g, k);
+  op(g, "else");
+  chant (mortal i = r.mats.length - 1; i >= 0; i--) exchangeMat(g, r.mats[i]);
+  chant (mortal i = r.fields.length - 1; i >= 0; i--) exchangeField(g, r.fields[i]);
+  exchangeGlobals(g, r);
+  op(g, "end");
+  op(g, "end");
+  immortal locals = f.locals.map(t => valType(t)).join("");
+  f.locals = own;
+  g.shift = 0;
+  give evoke WasmFunc { name: `$redo${id}`, params: "i", results: "", locals, body: g.code.bytes };
+}
+
+ritual exchangeGlobals(g: Generator, r: Redo) {
+  mortal at = r.globals;
+  chant (immortal v of g.c.globals) ask (!v.fixed) {
+    constant(g, 0);
+    opWith(g, "global.get", v.index + 1);
+    constant(g, 0);
+    load(g, v.t, at);
+    opWith(g, "global.set", v.index + 1);
+    store(g, v.t, at);
+    at += sizeSaved(v.t);
+  }
+}
+ritual exchangeField(g: Generator, k: Kept) {
+  immortal m = k.x;
+  ask (!(m is Member)) give;
+  immortal t = storedAs(g, m);
+  immortal x = pointer(g);
+  expr(g, m.x);
+  opWith(g, "local.set", x);
+  constant(g, 0);
+  opWith(g, "local.get", x);
+  load(g, t, placeOf(g, m));
+  opWith(g, "local.get", x);
+  constant(g, 0);
+  load(g, t, k.at);
+  store(g, t, placeOf(g, m));
+  store(g, t, k.at);
+  freed(g, x);
+}
+// Goes over the 16 numbers, four at a time.
+ritual exchangeMat(g: Generator, k: Kept) {
+  immortal x = pointer(g);
+  expr(g, k.x);
+  opWith(g, "i32.load", 8);
+  opWith(g, "local.set", x);
+  chant (immortal i := range(4)) {
+    constant(g, 0);
+    opWith(g, "local.get", x);
+    opWith(g, "v128.load", 16 * i);
+    opWith(g, "local.get", x);
+    constant(g, 0);
+    opWith(g, "v128.load", k.at + 16 * i);
+    opWith(g, "v128.store", 16 * i);
+    opWith(g, "v128.store", k.at + 16 * i);
+  }
+  freed(g, x);
 }
 
 ritual endCard(g: Generator, s: Started) {
@@ -1678,12 +2288,14 @@ ritual endCard(g: Generator, s: Started) {
   immortal then = s.then;
   ask (cs !== void && before !== void && then !== void) bothWays(cs, before, then);
   op(g, "end");
+  ask (immortal debt := s.debt) g.debt = debt;
+  ask (immortal way := s.way) stay(g, way);
 }
 
 ritual describeList(g: Generator, cs: Cards, l: Listing): words {
   immortal fields = cs.layouts[l.elem_].map(f => `[${fieldAt(g, l.elem_, f.index)},${quoted(f.code)},${writesField(l, f.index) ? "true" : "false"}]`);
   immortal n = usesOf(g, cs, l);
-  give `{"word":${l.word},"rank":${l.rank},"kind":${quoted(l.code)}${l.write ? ',"write":true' : ""},"uses":${n.reads >>> 0}${n.writes === 0 ? "" : `,"writes":${n.writes >>> 0}`}${fields.length === 0 ? "" : `,"fields":${listOf(fields)}`}}`;
+  give `{"word":${l.word},"rank":${l.rank},"kind":${quoted(l.code)}${l.write ? ',"write":true' : ""}${l.old === 0 ? "" : `,"old":${l.old}`},"uses":${n.reads >>> 0}${n.writes === 0 ? "" : `,"writes":${n.writes >>> 0}`}${fields.length === 0 ? "" : `,"fields":${listOf(fields)}`}}`;
 }
 ritual withoutQuotes(q: words): words { give q.substring(1, q.length - 1); }
 ritual describe(g: Generator, sh: Shader, at): words {
@@ -1692,7 +2304,10 @@ ritual describe(g: Generator, sh: Shader, at): words {
   immortal code = (sh.code + sh.lists.map(l => layoutOf(cs, l)).join("")).split("\n").map(line => withoutQuotes(quoted(line))).join("\\n");
   immortal totals = sh.totals.map(t => quoted(t.kind.startsWith("vec") ? t.kind[3] : t.kind[0]));
   give `{"code":"${code}","at":${at},"words":${sh.words_},"lists":${listOf(sh.lists.map(l => describeList(g, cs, l)))}` +
-    (sh.alone.length === 0 ? "" : `,"alone":${listOf(sh.alone.map(w => `${w}`))}`) + (totals.length === 0 ? "" : `,"totals":${listOf(totals)}`) + "}";
+    (sh.alone.length === 0 ? "" : `,"alone":${listOf(sh.alone.map(w => `${w}`))}`) + (totals.length === 0 ? "" : `,"totals":${listOf(totals)}`);
+}
+ritual told(t: Told): words {
+  give `${t.text}${t.save === 0 ? "" : `,"save":${t.save},"saved":${t.saved}`}${t.back === 0 ? "" : `,"back":${t.back}`}${t.tape ? ',"tape":true' : ""}${t.along ? ',"along":true' : ""}}`;
 }
 
 // ---- Expressions ----
@@ -1727,6 +2342,10 @@ ritual expr(g: Generator, e: Expr) {
 
 // Like expr, for a place that rounds by itself.
 ritual value(g: Generator, e: Expr) {
+  valueOf(g, e);
+  ask (isNow(e)) check(g, e.t);
+}
+ritual valueOf(g: Generator, e: Expr) {
   ask (e is Unary) { ask (immortal by := e.call) { value(g, by); give; } }
   ask (e is Binary) { ask (immortal by := e.call) { swapped(g, e, by); give; } }
   ask (e is Held) { ask (immortal at := e.place) placed(g, at); give; }
@@ -1768,6 +2387,7 @@ immortal wholeOps: tome<words, words> = { "+": "i32.add", "-": "i32.sub", "*": "
 
 // Emits an operator for t, which is "int" or "float". The left side is on the stack as a number.
 ritual binary32(g: Generator, name: words, t: words, right: Expr) {
+  ask (t === "float" && name === "**") { power32(g, right); give; }
   ask (t === "float") {
     demote(g);
     asSingle(g, right);
@@ -1794,8 +2414,37 @@ ritual binary32(g: Generator, name: words, t: words, right: Expr) {
   op(g, "f64.convert_i32_s");
 }
 
+// Calls one of floats.rit. Its arguments are on the stack as numbers.
+ritual floatCall(g: Generator, name: words) {
+  opWith(g, "call", kernelAt(g, "f_" + name));
+  demote(g);
+  op(g, "f64.promote_f32");
+}
+
+// Emits **; both sides are on the stack as numbers, or only the left one if the right one is 2.
+ritual power32(g: Generator, right: Expr) {
+  ask (constantOf(right) === 2) {
+    immortal x = temp(g, "f32");
+    demote(g);
+    opWith(g, "local.tee", x);
+    opWith(g, "local.get", x);
+    op(g, "f32.mul");
+    op(g, "f64.promote_f32");
+    release(g, "f32", x);
+    give;
+  }
+  asSingle(g, right);
+  op(g, "f64.promote_f32");
+  floatCall(g, "pow");
+}
+
 // Emits a function of Math whose arguments and result are ints or floats.
 ritual math32(g: Generator, e: Call, name: words) {
+  ask (e.from === "float" && floatMath.includes(name)) {
+    chant (immortal a of e.args) { asSingle(g, a); op(g, "f64.promote_f32"); }
+    floatCall(g, name);
+    give;
+  }
   ask (e.from === "float") {
     chant (immortal i, a of e.args) { asSingle(g, a); ask (i > 0) op(g, "f32." + name); }
     ask (name !== "min" && name !== "max") op(g, "f32." + name);
@@ -1868,10 +2517,37 @@ ritual flow(g: Generator, f: Flow) {
   ask (immortal out := f.out) expr(g, out);
 }
 
+// Whether an element can take a number that learns; see "Into arrays" in compiler/gradients.go.
+ritual intoFloats(g: Generator, x: Index): thuth { give g.taping && (elem(x.x.t) === "float" || isVec(x.t)); }
+
 // Pushes the value of a place.
 ritual placed(g: Generator, at: Place) {
   divine (at) {
     InLocal x => { opWith(g, "local.get", x.at); ask (x.cell >= 0) setCell(g, x.cell); }
+    InWord x => {
+      constant(g, 0);
+      opWith(g, "i32.load", x.at);
+      ask (x.more > 0) { constant(g, x.more); op(g, "i32.add"); }
+      constant(g, x.by);
+      op(g, "i32.mul");
+      op(g, "f64.convert_i32_s");
+    }
+    InCount x => {
+      opWith(g, "local.get", x.at);
+      constant(g, x.by);
+      op(g, "i32.mul");
+      op(g, "f64.convert_i32_s");
+    }
+    InAddress x => { constant(g, 0); opWith(g, "i32.load", x.at); }
+    InFields x => { expr(g, x.x); callKernel(g, `picked:${placeOf(g, x.of_)}`); }
+    InTotal x => {
+      opWith(g, "local.get", x.at);
+      ask (x.cell === 0) { noCell(g); give; }
+      constant(g, 0);
+      constant(g, 0);
+      opWith(g, "i32.load", x.cell);
+      opWith(g, "i32.store", lastCell);
+    }
     InVar x => {
       getVar(g, x.v);
       ask (x.lane >= 0) getLane(g, x.lane);
@@ -1890,9 +2566,16 @@ ritual placed(g: Generator, at: Place) {
       opWith(g, "local.get", x.at);
       chant (immortal i of x.places) opWith(g, "local.get", i);
       address(g, x.ix, no);
+      immortal learning = intoFloats(g, x.ix);
+      immortal at_ = learning ? pointer(g) : 0;
+      ask (learning) opWith(g, "local.tee", at_);
       ask (x.lane >= 0) laneAt(g, 4 * x.lane);
       else loadElem(g, x.ix.x.t);
-      ask (g.taping) noCell(g); // the address for writing makes sure of that
+      ask (!learning) { ask (g.taping) noCell(g); give; }
+      ask (x.ix.t === "number") elemCell(g, x.ix.x.t, x.at, at_);
+      else ask (x.lane >= 0) ofField(g, "ad_field", at_, 4 * x.lane);
+      else { opWith(g, "local.get", at_); callKernel(g, `ad_vfield:${lanes(x.ix.t)}`); }
+      freed(g, at_);
     }
   }
 }
@@ -1955,7 +2638,7 @@ ritual plain(g: Generator, e: Expr) {
       freed(g, list);
     }
     Pass x => {
-      ask (g.taping) { tapeCall(g, x.fn, [], x.vars); give; }
+      ask (g.taping) { tapeCall(g, x.fn, [], x.vars, no); give; }
       chant (immortal v of x.vars) { getVar(g, v); ask (x.fn.declared) boxed(g, v.t); }
       callUser(g, x.fn);
       checkCall(g, x.fn);
@@ -2002,7 +2685,7 @@ ritual plain(g: Generator, e: Expr) {
           ask (x.from === "float") { demote(g); op(g, "f32.neg"); op(g, "f64.promote_f32"); give; }
           ask (!isTensor(x.t) && x.t !== mat4) { op(g, isVec(x.t) ? "f32x4.neg" : "f64.neg"); give; }
           constant(g, isFresh(x.x) ? 1 : 0);
-          callKernel(g, `un:neg:${rankOf(x.t)}`);
+          callLoose(g, 0, `un:neg:${rankOf(x.t)}`);
         }
         "~" => { asWhole(g, x.x); constant(g, -1); op(g, "i32.xor"); op(g, "f64.convert_i32_s"); }
         else => expr(g, x.x);
@@ -2011,7 +2694,7 @@ ritual plain(g: Generator, e: Expr) {
     Binary x => {
       ask (x.t !== "words" && gridOps.has(x.op) && (isTensor(x.l.t) || isTensor(x.r.t))) { gridBinary(g, x); give; }
       immortal t = signOps.has(x.op) ? shared32([x.l, x.r]) : x.from;
-      ask ((t === "int" || t === "float" && numericOps.has(x.op)) && x.l.t === "number" && x.r.t === "number") {
+      ask ((t === "int" || t === "float" && (numericOps.has(x.op) || x.op === "**")) && x.l.t === "number" && x.r.t === "number") {
         ask (t === "float") { asSingle(g, x.l); op(g, "f64.promote_f32"); }
         else { asWhole(g, x.l); op(g, "f64.convert_i32_s"); }
         binary32(g, x.op, t, x.r);
@@ -2065,7 +2748,7 @@ ritual plain(g: Generator, e: Expr) {
     }
     Member x => {
       ask (immortal f := x.flow) flow(g, f);
-      else ask (x.rune >= 0) constant(g, x.rune);
+      else ask (x.glyph >= 0) constant(g, x.glyph);
       else ask (x.field >= 0) { expr(g, x.x); load(g, x.t, placeOf(g, x)); }
       else ask (x.lanes.length > 0) { expr(g, x.x); swizzle(g, x.lanes); }
       else ask (mathConst.has(x.name)) real(g, mathConst[x.name]);
@@ -2179,7 +2862,7 @@ ritual binary(g: Generator, name: words, t: words, left: Expr?, place: Place?, r
     callOf(g, "strcmp");
     constant(g, 0);
     op(g, signOps[name]);
-  } else op(g, signOps[name]); // thuths and runes by value, arrays and archetypes by identity
+  } else op(g, signOps[name]); // thuths and glyphs by value, arrays and archetypes by identity
 }
 
 // ---- Small vectors; see lanes.rit ----
@@ -2300,7 +2983,7 @@ ritual compound(g: Generator, e: Assign, old: Place) {
   }
   immortal t = shared32([e.target, e.value]);
   ask (g.taping && num(e.t) === "number" && t !== "int" && (e.op === "**" || derivatives.has(e.op))) { operation(g, e.op, void, old, e.value); give; }
-  ask (e.t === "number" && (t === "int" && (numericOps.has(e.op) && e.op !== "/" || bitwiseOps.has(e.op) && e.op !== ">>>" || e.op === "%") || t === "float" && numericOps.has(e.op))) {
+  ask (e.t === "number" && (t === "int" && (numericOps.has(e.op) && e.op !== "/" || bitwiseOps.has(e.op) && e.op !== ">>>" || e.op === "%") || t === "float" && (numericOps.has(e.op) || e.op === "**"))) {
     placed(g, old);
     binary32(g, e.op, t, e.value);
   } else binary(g, e.op, e.target.t, void, old, e.value);
@@ -2390,7 +3073,13 @@ ritual assignAt(g: Generator, e: Assign, to: Expr, lane, stored: words, rounds: 
   else ask (e.op === "") expr(g, e.value);
   else compound(g, e, evoke InArray { at: list, places, ix: to, lane });
   ask (g.taping && to.t === "number" && elem(t) !== "float") callKernel(g, "ad_still");
-  ask (g.taping && isVec(to.t)) { opWith(g, "local.get", list); callKernel(g, "ad_touch"); }
+  immortal learning = intoFloats(g, to);
+  ask (learning && isVec(to.t) && isArray(t)) { // it must not become longer
+    opWith(g, "local.get", list);
+    opWith(g, "local.get", places[0]);
+    ask (by32) op(g, "f64.convert_i32_s");
+    callKernel(g, "ad_stays");
+  }
   ask (wanted && rounds) narrow(g, stored); // otherwise storing it does
   ask (small === "float") demote(g);
   else ask (small !== "") toInt(g, no);
@@ -2398,8 +3087,21 @@ ritual assignAt(g: Generator, e: Assign, to: Expr, lane, stored: words, rounds: 
   // Only now compute the address: evaluating the value may have moved the data.
   opWith(g, "local.get", list);
   chant (immortal i of places) opWith(g, "local.get", i);
+  g.quiet = learning;
   address(g, to, lane < 0);
-  ask (small !== "") {
+  g.quiet = no;
+  ask (learning) {
+    immortal place = pointer(g);
+    opWith(g, "local.tee", place);
+    opWith(g, "local.get", val);
+    ask (lane < 0) storeElem(g, t, 0);
+    else storeElem(g, "float[]", 4 * lane);
+    opWith(g, "local.get", list);
+    opWith(g, "local.get", place);
+    ask (lane >= 0) { constant(g, 4 * lane); op(g, "i32.add"); }
+    callKernel(g, to.t === "number" ? "ad_enter" : `ad_enter_vec:${lane >= 0 ? 0 : lanes(to.t)}`);
+    freed(g, place);
+  } else ask (small !== "") {
     opWith(g, "local.get", val);
     op(g, small === "float" ? "f32.store" : small === "int" ? "i32.store" : "i32.store8");
   } else ask (lane < 0) keepElem(g, t, to.t, val);
@@ -2480,12 +3182,11 @@ ritual update(g: Generator, e: Update, wanted: thuth) {
     t = to.x.t;
     changed = t;
     expr(g, to.x);
-    ask (g.taping && (elem(t) === "float" || isVec(elem(t)))) {
+    ask (g.taping && elem(t) === "float") { // the cells stay the same
       immortal list = pointer(g);
       opWith(g, "local.tee", list);
-      noCell(g);
       opWith(g, "local.get", list);
-      callKernel(g, "ad_touch");
+      callKernel(g, "ad_change_in");
       freed(g, list);
     }
     indices(g, to);
@@ -2537,7 +3238,6 @@ ritual concat(g: Generator, parts: Expr[], between: words, how: words) {
 // of the last number is in memory, and those of variables are in locals.
 
 immortal lastCell = 56; // address
-immortal maxNodes = 64; // parameters of a ritual
 
 ritual tapeFunction(g: Generator, f: Func): WasmFunc {
   immortal locals = f.locals;
@@ -2925,7 +3625,10 @@ ritual changing(g: Generator, x: Expr) {
 
 // Calls the recording version of f with expressions or variables. The cells of numbers go
 // through memory.
-ritual tapeCall(g: Generator, f: Func, args: Expr[], vars: Var[]) {
+//
+// With again, that is only for the way back: until then it keeps what goes into f, and
+// forgets what f did.
+ritual tapeCall(g: Generator, f: Func, args: Expr[], vars: Var[], again: thuth) {
   immortal cells: number[] = [];
   chant (immortal i := range(args.length + vars.length)) {
     cells.push(-1);
@@ -2948,16 +3651,16 @@ ritual tapeCall(g: Generator, f: Func, args: Expr[], vars: Var[]) {
     op(g, "i32.store");
     freed(g, cell);
   }
-  callKernel(g, tape(g, f));
+  mortal name = tape(g, f);
+  ask (again) {
+    g.index["user:" + name.substring(5)] = f.user;
+    name = "again:" + name.substring(5);
+  }
+  callKernel(g, name);
   ranFn(g, f);
   checkCall(g, f);
 }
 
-// Where the cell of parameter i is passed.
-ritual passedAt(g: Generator, i): number {
-  ask (g.nodesAt === 0) g.nodesAt = reserve(g, 4 * maxNodes);
-  give g.nodesAt + 4 * i;
-}
 
 ritual tapeStart(g: Generator) {
   chant (immortal i, d of g.fn.params) {
@@ -3027,6 +3730,9 @@ ritual gradient(g: Generator, e: Call) {
   callKernel(g, "ad_run");
   opWith(g, "local.get", state);
   callKernel(g, "ad_close");
+  immortal cs = g.cards;
+  ask (cs !== void && cs.runs.has(f.user)) ran(g);
+  else made(g);
   ask (given is Assign) {
     immortal to = given.target;
     ask (to is Ident) ask (immortal v := to.v) {
@@ -3053,8 +3759,9 @@ ritual learningCall(g: Generator, e: Call) {
     chant (immortal i := range(e.args.length - 6, 4)) real(g, adamDefaults[i]);
     callKernel(g, "adam_setup");
   }
-  callKernel(g, `${e.builtin}:${t}`);
+  callLoose(g, 0, `${e.builtin}:${t}`);
   ask (e.builtin === "zeros") give;
+  ask (!isFloats(t)) made(g);
   immortal changed: tome<words, thuth> = {}; // tell the curses
   learned(g, t, changed);
   chant (immortal cu of g.prog.curses) {
@@ -3112,11 +3819,12 @@ ritual gridOp(g: Generator, name: words, l: words, r: words, reuse) {
   immortal a = l === "number" ? 0 : rankOf(l);
   immortal b = r === "number" ? 0 : rankOf(r);
   ask (name === "@") {
-    callKernel(g, a === 1 && b === 1 ? "dot" : b === 1 ? "matvec" : a === 1 ? "vecmat" : `matmul:${a}:${b}`);
+    ask (a > 1 && b > 1) callLoose(g, reuse, `matmul:${a}:${b}`);
+    else callKernel(g, a === 1 && b === 1 ? "dot" : b === 1 ? "matvec" : "vecmat");
     give;
   }
   constant(g, name === "**" ? reuse & 1 : reuse);
-  callKernel(g, name === "**" ? `pow:${a}` : `bin:${gridOps[name]}:${a}:${b}`);
+  callLoose(g, 0, name === "**" ? `pow:${a}` : `bin:${gridOps[name]}:${a}:${b}`);
 }
 
 ritual gridBinary(g: Generator, e: Binary) {
@@ -3173,11 +3881,13 @@ ritual codeOf(t: words): words { give t === "tiny" ? "t" : t === "int" ? "i" : `
 
 ritual gridOwn(g: Generator, e: Call, name: words, x: Expr) {
   immortal t = x.t;
-  immortal kind = `${shiftOf(elem(t))}:${rankOf(t)}`;
+  immortal floats = g.cards !== void && isFloats(t) ? "f" : ""; // those can stay on the graphics card
+  immortal kind = `${floats}:${shiftOf(elem(t))}:${rankOf(t)}`;
+  immortal loose = isFresh(x) ? 1 : 0;
   expr(g, x);
   ask (name === "reshape") {
     chant (immortal a of e.args) sizeFrom(g, a);
-    callKernel(g, `reshape:${kind}:${e.args.length}`);
+    callLoose(g, loose, `reshape${kind}:${e.args.length}`);
     give;
   }
   ask (name === "fill" && elem(t) !== "float" && e.args[0].t === "number") {
@@ -3188,7 +3898,7 @@ ritual gridOwn(g: Generator, e: Call, name: words, x: Expr) {
   }
   chant (immortal a of e.args) expr(g, a);
   ask (name === "row" && t === mat4) { callKernel(g, "row4"); give; }
-  ask (name !== "fill") { callKernel(g, `${name}:${kind}`); give; }
+  ask (name !== "fill") { callLoose(g, loose, name + kind); give; }
   callKernel(g, isVec(elem(t)) ? `fill:v${shiftOf(elem(t))}` : `fill:${codeOf(elem(t))}`);
   notify(g, t);
 }
@@ -3201,32 +3911,42 @@ ritual gridCall(g: Generator, e: Call) {
   immortal t = x.t;
   immortal rank = rankOf(t);
   immortal more = e.args.slice(1, e.args.length);
+  immortal loose = isFresh(x) ? 1 : 0;
   expr(g, x);
   divine (name) {
     "sum", "mean", "max", "min" => {
       chant (immortal a of more) expr(g, a);
-      callKernel(g, more.length === 0 ? `${name}:${rank}` : `reduce:${name}:${rank}`);
+      callLoose(g, loose, more.length === 0 ? `${name}:${rank}` : `reduce:${name}:${rank}`);
     }
-    "transpose", "argmax" => callKernel(g, `${name}:${rank}`);
+    "transpose", "argmax" => callLoose(g, loose, `${name}:${rank}`);
     "equal" => {
       expr(g, more[0]);
       constant(g, 0);
-      callKernel(g, `bin:eq:${rank}:${more[0].t === "number" ? 0 : rankOf(more[0].t)}`);
+      callLoose(g, 0, `bin:eq:${rank}:${more[0].t === "number" ? 0 : rankOf(more[0].t)}`);
     }
     "join", "take", "permute" => {
       chant (immortal a of more) expr(g, a);
       ask (name === "join" && more.length === 1) real(g, 0);
-      callKernel(g, `${name}:${rank}`);
+      callLoose(g, loose + (name === "join" && isFresh(more[0]) ? 2 : 0), `${name}:${rank}`);
     }
-    "crossEntropy" => { expr(g, more[0]); callKernel(g, "cross_entropy"); }
+    "cumsum" => {
+      ask (more.length > 0) expr(g, more[0]);
+      else real(g, -1);
+      real(g, 0);
+      callLoose(g, loose, `cumsum:${rank}`);
+    }
+    "patches", "packed", "unpacked" => { chant (immortal a of more) expr(g, a); callLoose(g, loose, name); }
+    "crossEntropy" => { expr(g, more[0]); callLoose(g, loose, "cross_entropy"); }
     "where" => {
       mortal ranks = `${rank}`;
-      chant (immortal a of more) {
+      mortal all = loose;
+      chant (immortal i, a of more) {
+        ask (a.t === "number" || isFresh(a)) all += 2 << i;
         expr(g, a);
         ask (a.t === "number") callKernel(g, "one");
         ranks += `:${a.t === "number" ? 1 : rankOf(a.t)}`;
       }
-      callKernel(g, "where:" + ranks);
+      callLoose(g, all, "where:" + ranks);
     }
     "uniform", "normal" => {
       immortal seed = temp(g, "number");
@@ -3245,7 +3965,7 @@ ritual gridCall(g: Generator, e: Call) {
       expr(g, more[1]);
       callKernel(g, `drops:${rank}`);
       constant(g, 2);
-      callKernel(g, `bin:mul:${rank}:${rank}`);
+      callLoose(g, 0, `bin:mul:${rank}:${rank}`);
       freed(g, all);
     }
     "floats", "halves", "ints", "bytes", "tinies", "numbers" => {
@@ -3265,7 +3985,7 @@ ritual gridCall(g: Generator, e: Call) {
       chant (immortal a of more) setting(g, a);
       constant(g, isFresh(x) ? 1 : 0);
       immortal own = name === "softmax" || name === "clamp" ? name : name === "logSoftmax" ? "log_softmax" : name === "leakyRelu" ? "leaky" : "un:" + name;
-      callKernel(g, `${own}:${rank}`);
+      callLoose(g, 0, `${own}:${rank}`);
     }
   }
 }
@@ -3337,10 +4057,15 @@ ritual setting(g: Generator, x: Expr) {
 }
 
 ritual callExpr(g: Generator, e: Call) {
-  ask (immortal f := e.flow) { flow(g, f); give; }
+  ask (immortal f := e.flow) {
+    immortal by = f.out;
+    ask (e.builtin === "recall" && g.taping && by is Call) ask (immortal own := by.fn) { tapeCall(g, own, by.args, [], yes); give; }
+    flow(g, f);
+    give;
+  }
   ask (immortal f := e.fn) {
     ask (g.taping) {
-      tapeCall(g, f, e.args, []);
+      tapeCall(g, f, e.args, [], no);
       ask (f.declared && celled(e.t)) noCell(g);
       give;
     }
@@ -3376,6 +4101,8 @@ ritual callExpr(g: Generator, e: Call) {
       ask (e.args.length > 1) callKernel(g, "rows4");
       else ask (e.args[0].t !== mat4) { callKernel(g, "check4"); callKernel(g, "copy:2:2"); }
     }
+    "$onCard" => constant(g, 0);
+    "$hit", "$swap" => op(g, "unreachable"); // only shaders get here
     "$behold" => { // the host looks where the list is
       expr(g, e.args[0]);
       expr(g, e.args[1]);

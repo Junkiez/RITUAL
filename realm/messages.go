@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"image"
+	_ "image/gif"
 	"mime"
 	"net/http"
 	"slices"
@@ -44,6 +46,22 @@ func formatOf(media string) string {
 func isWords(t host.Type) bool { return t.String() == "words" }
 func isBytes(t host.Type) bool { return t.String() == "byte[]" }
 
+// isVision reports whether t is a picture; files with one are decoded.
+func isVision(t host.Type) bool { return t.String() == "vision" }
+
+// decoded reads a PNG, JPEG or GIF. A small file can say that it is a huge picture.
+func decoded(file string) (image.Image, error) {
+	size, _, err := image.DecodeConfig(strings.NewReader(file))
+	if err != nil {
+		return nil, errors.New("is not a PNG, JPEG or GIF")
+	}
+	if size.Width <= 0 || size.Height <= 0 || size.Width > 1<<25/size.Height {
+		return nil, fmt.Errorf("a picture of %d × %d pixels is too large", size.Width, size.Height)
+	}
+	picture, _, err := image.Decode(strings.NewReader(file))
+	return picture, err
+}
+
 // checkMessage rejects archetypes that cannot be a request or response.
 func checkMessage(t host.Type, what string) error {
 	want := map[string]string{"method": "words", "path": "words", "query": "", "body": "", "type": "words", "from": "words"}
@@ -63,7 +81,7 @@ func checkMessage(t host.Type, what string) error {
 			return fmt.Errorf("'%s' of a %s has to be %s, not %s", f.Name, what, kind, f.Type)
 		}
 		if name == "query" && !isWords(f.Type) && !f.Type.Fits("query") {
-			return fmt.Errorf("the query cannot be %s: it has to be words, or an archetype of number, words, thuth, runes and arrays of them", f.Type)
+			return fmt.Errorf("the query cannot be %s: it has to be words, or an archetype of number, words, thuth, glyphs and arrays of them", f.Type)
 		}
 	}
 	return nil
@@ -93,11 +111,11 @@ func checkProgram(p *host.Program) error {
 	if !answers {
 		return errors.New("it has to answer requests: reveal ritual serve(r: Request): Response")
 	}
-	if sig, ok := p.Summoned("read"); ok && !isWords(sig.Result) && !isBytes(sig.Result) && !isArtifact(sig.Result) {
-		return fmt.Errorf("read: it gives words, byte[] or an artifact, not %s", sig.Result)
+	if sig, ok := p.Summoned("read"); ok && !isWords(sig.Result) && !isBytes(sig.Result) && !isArtifact(sig.Result) && !isVision(sig.Result) {
+		return fmt.Errorf("read: it gives words, byte[], an artifact or a vision, not %s", sig.Result)
 	}
-	if sig, ok := p.Summoned("write"); ok && len(sig.Params) == 2 && !isWords(sig.Params[1]) && !isBytes(sig.Params[1]) && !isArtifact(sig.Params[1]) {
-		return fmt.Errorf("write: it takes words, byte[] or an artifact, not %s", sig.Params[1])
+	if sig, ok := p.Summoned("write"); ok && len(sig.Params) == 2 && !isWords(sig.Params[1]) && !isBytes(sig.Params[1]) && !isArtifact(sig.Params[1]) && !isVision(sig.Params[1]) {
+		return fmt.Errorf("write: it takes words, byte[], an artifact or a vision, not %s", sig.Params[1])
 	}
 	if sig, ok := p.Summoned("send"); ok {
 		if err := errors.Join(checkMessage(sig.Params[1], "request"), checkMessage(sig.Result, "response")); err != nil {

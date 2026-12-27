@@ -18,7 +18,7 @@ public enum Kind {
   BOOLEAN("Values//yes, no", KEYWORD),
   BUILTIN("Values//void and names of formats", KEYWORD),
   NUMBER("Values//Number", com.intellij.openapi.editor.DefaultLanguageHighlighterColors.NUMBER),
-  CONSTANT("Values//Rune or constant", com.intellij.openapi.editor.DefaultLanguageHighlighterColors.CONSTANT),
+  CONSTANT("Values//Value of a glyph or constant", com.intellij.openapi.editor.DefaultLanguageHighlighterColors.CONSTANT),
   WORDS("Values//Words", STRING),
   ESCAPE("Values//Escape in words", VALID_STRING_ESCAPE),
   HOLE("Values//${ } in words", VALID_STRING_ESCAPE),

@@ -424,8 +424,8 @@ func (p *Program) parseSafetensors(file []byte, t string) (any, error) {
 		if !ok {
 			return nil, fmt.Errorf("'%s' is missing", path)
 		}
-		if names := p.types.Runes[t]; t != "string" && !slices.Contains(names, word) {
-			return nil, fmt.Errorf("'%s': expected one of the %s runes (%s)", path, t, strings.Join(names, ", "))
+		if names := p.types.Glyphs[t]; t != "string" && !slices.Contains(names, word) {
+			return nil, fmt.Errorf("'%s': expected one of the %s values (%s)", path, t, strings.Join(names, ", "))
 		}
 		return word, nil
 	}

@@ -3,6 +3,7 @@ package compiler
 import (
 	"slices"
 	"strings"
+	"unicode/utf16"
 )
 
 // Tomes: dictionaries from words or numbers to anything.
@@ -121,6 +122,57 @@ func (c *checker) onVision(e *Call, m *Member, name string) Type {
 	return call.T
 }
 
+// blendings are the ways to put a color on another one, in the order of $blend in ready.rit.
+var blendings = []string{"cover", "add", "multiply", "lighten"}
+
+// visionMethods has what the methods of a vision take. Those that draw may also take one of
+// the blendings.
+var visionMethods = map[string][]Type{
+	"dot": {"float2", Number, "float4"}, "line": {"float2", "float2", Number, "float4"},
+	"circle": {"float2", Number, "float4", Number}, "rectangle": {"float2", "float2", "float4", Number},
+	"stamp": {vision, "float2", "float2"}, "text": {"float2", Number, String, "float4"},
+	"at": {Number, Number}, "textWide": {String, Number},
+}
+
+// drawing checks a method of a vision that draws something or looks at it.
+func (c *checker) drawing(e *Call, m *Member) Type {
+	name := m.Name
+	want := visionMethods[name]
+	if name == "at" || name == "textWide" {
+		c.args(e, want...)
+		return c.onVision(e, m, "$"+name)
+	}
+	how := 0
+	if name == "dot" {
+		how = 1
+	}
+	if n := len(e.Args); n > 0 {
+		if s, ok := e.Args[n-1].(*StrLit); ok {
+			text := string(utf16.Decode(s.Val))
+			if how = slices.Index(blendings, text); how < 0 {
+				fail(s.Pos, `'%s' is not a way to blend; there are "cover", "add", "multiply" and "lighten"`, text)
+			}
+			e.Args = e.Args[:n-1]
+		}
+	}
+	edged := name == "circle" || name == "rectangle" // with a width, only along the edge
+	c.argRange(e, len(want)-b2i(edged), want...)
+	if edged && len(e.Args) < len(want) {
+		e.Args = append(e.Args, numLit(0))
+	}
+	if how == 1 && name != "stamp" && name != "text" { // chants on the card can do this
+		if name != "dot" {
+			name += "Add"
+		}
+		return c.onVision(e, m, "$"+name)
+	}
+	if name == "dot" {
+		name = "dotBy"
+	}
+	e.Args = append(e.Args, numLit(float64(how)))
+	return c.onVision(e, m, "$"+name)
+}
+
 func (c *checker) tomeKey(d, key Expr, more []Expr) {
 	k, _ := d.typ().entry()
 	if len(more) > 0 {
@@ -161,7 +213,7 @@ func (c *checker) tomeChange(x *Index) (before []Stmt, place *Index) {
 	d := c.hidden(x.X.typ())
 	c.tomeKey(x.X, x.I, x.More)
 	return []Stmt{setTo(d, x.X)}, &Index{exprBase: exprBase{Pos: x.Pos},
-		X: done(&Member{exprBase: exprBase{Pos: x.Pos, T: c.fields[d.Type][1].Type}, X: useVar(d), Name: "values", Rune: -1, Field: 1}),
+		X: done(&Member{exprBase: exprBase{Pos: x.Pos, T: c.fields[d.Type][1].Type}, X: useVar(d), Name: "values", Glyph: -1, Field: 1}),
 		I: done(c.ask("$place", x.Pos, useVar(d), x.I))}
 }
 
@@ -194,7 +246,7 @@ func (c *checker) chantTome(s *ForOf) {
 	c.push()
 	defer c.pop()
 	field := func(n int) Expr {
-		return &Member{exprBase: exprBase{T: c.fields[t][n].Type}, X: useVar(d), Name: c.fields[t][n].Name, Rune: -1, Field: n}
+		return &Member{exprBase: exprBase{T: c.fields[t][n].Type}, X: useVar(d), Name: c.fields[t][n].Name, Glyph: -1, Field: n}
 	}
 	entry := func(n int, t Type) Expr {
 		x := &Index{X: field(n), I: useVar(i)}
@@ -260,7 +312,7 @@ func (c *checker) sorted(e *Call, list Expr) Type {
 		if l, ok := e.Args[0].(*Lambda); ok && len(l.Params) == 2 {
 			fail(l.Pos, "the function for sort() gets one element and gives what to sort by: sort(x => -x)")
 		}
-		keys = &Call{exprBase: exprBase{Pos: e.Pos}, Callee: &Member{exprBase: exprBase{Pos: e.Pos}, X: done(useVar(from)), Name: "map", Rune: -1, Field: -1}, Args: e.Args}
+		keys = &Call{exprBase: exprBase{Pos: e.Pos}, Callee: &Member{exprBase: exprBase{Pos: e.Pos}, X: done(useVar(from)), Name: "map", Glyph: -1, Field: -1}, Args: e.Args}
 		c.expr(keys, "")
 	}
 	if k := keys.typ().elem().num(); k != Number && k != String {

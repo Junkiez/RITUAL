@@ -141,7 +141,7 @@ export const safetensors = (() => {
       if (Object.hasOwn(types.archetypes, t)) return Object.fromEntries(types.archetypes[t].map(([name, u]) => [name, visit(u, inner(name))]));
       if (!words.has(path)) throw new Error(`'${path}' is missing`);
       const word = words.get(path);
-      if (t !== "string" && !types.runes[t].includes(word)) throw new Error(`'${path}': expected one of the ${t} runes (${types.runes[t].join(", ")})`);
+      if (t !== "string" && !types.glyphs[t].includes(word)) throw new Error(`'${path}': expected one of the ${t} values (${types.glyphs[t].join(", ")})`);
       return word;
     };
     return visit(type, "");

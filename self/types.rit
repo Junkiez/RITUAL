@@ -3,6 +3,9 @@
 reveal immortal maxRank = 8;
 reveal immortal artifact = "artifact";
 reveal immortal vision = "vision"; // pictures; see "Pictures" in ready.rit
+reveal immortal packed = "packed"; // matrices in few bits; see "Small weights" there
+reveal immortal nearby = "neighbours";
+reveal immortal scene = "scene";   // triangles for rays
 reveal immortal nothing = "void?"; // the type of "void" where nothing else is known
 
 immortal aliases: tome<words, words> = { "vector": "float[]", "matrix": "float[,]", "cube": "float[,,]" };

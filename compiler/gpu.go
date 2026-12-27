@@ -81,6 +81,7 @@ const (
 	part                      // an archetype in a list from outside
 	fresh                     // an archetype that the round made
 	lost                      // nothing is known, and there was a warning
+	deeper                    // the counter of a nest, see nests.go; the key says which one
 )
 
 // touch is a use of something from outside.
@@ -88,6 +89,7 @@ type touch struct {
 	root, key string
 	write     bool
 	sum       bool
+	drawn     bool // by a shape
 	pos       Pos
 }
 
@@ -112,7 +114,13 @@ type rounds struct {
 	known  map[string]called
 	gives  []origin
 	loops  int
-	within int // how many asks there are around
+	nests  []nest
+	within int             // how many asks there are around
+	shape  bool            // the ritual draws one
+	sorts  map[string]bool // visions with shapes in order
+
+	painting *painting         // for those, or nil
+	texts    map[localVar]bool // variables with words for a text
 }
 
 type called struct {
@@ -122,7 +130,9 @@ type called struct {
 
 // checkRounds warns about a chant with @gpu that cannot go to the graphics card.
 func (c *checker) checkRounds(s Stmt) {
-	r := &rounds{c: c, vars: map[localVar]origin{}, counter: map[localVar]bool{}, changed: map[localVar]bool{}, known: map[string]called{}}
+	r := &rounds{c: c, vars: map[localVar]origin{}, counter: map[localVar]bool{}, changed: map[localVar]bool{}, known: map[string]called{}, sorts: map[string]bool{},
+		texts: map[localVar]bool{}}
+	r.painting = paintingOf(countedBy(s))
 	switch s := s.(type) {
 	case *ForOf:
 		r.chant, r.pos = s, *s.gpu
@@ -153,18 +163,22 @@ func (r *rounds) counting(s *For) {
 	}
 	r.set(v, origin{kind: index, key: step})
 	r.expr(cond.R)
+	r.nests = nestsIn(s.Body)
 	r.stmt(s.Body)
 	r.compare()
-	s.card = r.finish(s, nil)
+	s.card = r.finish(s, s, nil)
 }
 
 // finish writes the shader, unless there was a warning or a mistake.
-func (r *rounds) finish(loop Stmt, before []Stmt) *script {
+func (r *rounds) finish(s, loop Stmt, before []Stmt) *script {
 	if study := r.c.prog.study; r.warned || study != nil && study.trouble > 0 {
 		return nil
 	}
 	sh := r.shade(loop, before)
 	if sh != nil {
+		if r.c.learned.chants[loop] || r.c.learned.chants[s] {
+			sh.learns = r.shadeBack(loop, before)
+		}
 		r.c.shaded = true
 		r.c.scripts = append(r.c.scripts, sh)
 	}
@@ -242,10 +256,11 @@ func (r *rounds) over(s *ForOf) {
 			}
 			r.vars[key(v.Decls[0].Var)] = o
 		}
+		r.nests = nestsIn(l.Body)
 		r.stmt(l.Body)
 	}
 	r.compare()
-	card := r.finish(loop, before)
+	card := r.finish(s, loop, before)
 	switch l := loop.(type) {
 	case *ForOf:
 		l.card = card
@@ -296,7 +311,7 @@ func (r *rounds) set(v *Var, o origin) {
 	if v == nil {
 		return
 	}
-	if o.kind == index && v.Name != " " && r.changed[key(v)] {
+	if (o.kind == index || o.kind == deeper) && v.Name != " " && r.changed[key(v)] {
 		o = origin{}
 	}
 	r.vars[key(v)] = o
@@ -347,6 +362,10 @@ func (r *rounds) at(pos Pos) {
 
 // compare looks for rounds that need what others change.
 func (r *rounds) compare() {
+	r.nests = r.nests[:r.depth(len(r.nests))]
+	for i := range r.touches {
+		r.touches[i].key, _, _ = strings.Cut(r.touches[i].key, "|")
+	}
 	// If a round adds to any place, that is the one that counts.
 	first := map[string]touch{}
 	for _, t := range r.touches {
@@ -354,9 +373,23 @@ func (r *rounds) compare() {
 			first[t.root] = t
 		}
 	}
+	if r.painting != nil { // if pixels get a color, the other shapes need an order too
+		drawn, set := map[string]bool{}, map[string]bool{}
+		for _, t := range r.touches {
+			drawn[t.root] = drawn[t.root] || t.drawn
+			set[t.root] = set[t.root] || t.write && !t.sum
+			if drawn[t.root] && set[t.root] {
+				r.sorts[t.root] = true
+			}
+		}
+	}
 	for _, t := range r.touches {
 		w, ok := first[t.root]
 		all := w.sum && w.key == ""
+		if r.sorts[t.root] { // no round may look at it, but all can change it, in their order
+			ok, all = !t.write, false
+			w.key = ""
+		}
 		switch {
 		case !ok || all && t.sum || t.key == w.key && t.key != "":
 		case all:
@@ -370,7 +403,7 @@ func (r *rounds) compare() {
 }
 
 func (r *rounds) note(root, key string, write, sum bool) {
-	r.touches = append(r.touches, touch{root, key, write, sum, r.pos})
+	r.touches = append(r.touches, touch{root, key, write, sum, r.shape, r.pos})
 }
 
 // unfit says why a value of a type cannot go to the graphics card, or gives "".
@@ -445,7 +478,10 @@ func (r *rounds) stmt(s Stmt) {
 		for _, d := range s.Decls {
 			r.at(d.Pos)
 			o := origin{}
-			if d.Init != nil {
+			if d.Var != nil && d.Var.Type == String && d.Init != nil && r.painting != nil && !r.changed[key(d.Var)] {
+				r.wording(d.Init)
+				r.texts[key(d.Var)] = true
+			} else if d.Init != nil {
 				o = r.expr(d.Init)
 			}
 			r.set(d.Var, o)
@@ -462,6 +498,10 @@ func (r *rounds) stmt(s Stmt) {
 	case *Block:
 		r.stmts(s.Body)
 	case *If:
+		if by, ok := s.Cond.(*Call); ok && by.Builtin == "$onCard" { // the rest is only for the processor
+			r.stmt(s.Then)
+			return
+		}
 		r.expr(s.Cond)
 		r.within++
 		r.stmt(s.Then)
@@ -478,6 +518,11 @@ func (r *rounds) stmt(s Stmt) {
 	case *For:
 		if s.Init != nil {
 			r.stmt(s.Init)
+		}
+		for i, n := range r.nests {
+			if n.loop == s {
+				r.vars[key(s.Init.(*VarDecl).Decls[0].Var)] = origin{kind: deeper, key: itoa(i)}
+			}
 		}
 		if s.Cond != nil {
 			r.expr(s.Cond)
@@ -666,6 +711,15 @@ func (r *rounds) use(v *Var) origin {
 
 // either is one of two values.
 func (r *rounds) either(a, b origin) origin {
+	if a == b {
+		return a
+	}
+	if a.kind == deeper {
+		a = origin{}
+	}
+	if b.kind == deeper {
+		b = origin{}
+	}
 	switch {
 	case a == b:
 		return a
@@ -718,7 +772,7 @@ func (r *rounds) member(e *Member) origin {
 	if e.Flow != nil {
 		return r.flow(e.Flow)
 	}
-	if e.Rune >= 0 || e.X.typ() == "" { // a rune, or Math.PI
+	if e.Glyph >= 0 || e.X.typ() == "" { // a value of a glyph, or Math.PI
 		return origin{}
 	}
 	o := r.expr(e.X)
@@ -761,18 +815,24 @@ func (r *rounds) field(o origin, name string, t Type) origin {
 
 // place works out which element an index means, if no other round has it.
 func (r *rounds) place(e *Index) string {
-	found := ""
+	found, nests := "", ""
 	if c, ok := e.I.(*Call); ok && c.Fn != nil && c.Fn.Name == "$spot" { // sky[y, x]
 		if place := r.place(&Index{I: c.Args[1], More: c.Args[2:]}); place != "" {
 			found = "spot " + place
 		}
 	}
 	for i, x := range append([]Expr{e.I}, e.More...) {
-		if o := r.expr(x); o.kind == index && found == "" {
+		switch o := r.expr(x); {
+		case o.kind == index && found == "":
 			found = strconv.Itoa(i) + ":" + o.key
+		case o.kind == deeper:
+			nests += "|" + o.key + "|"
 		}
 	}
-	return found
+	if found == "" {
+		return ""
+	}
+	return found + nests
 }
 
 // element is an element of a list, or a lane. If it is there to be changed, it is not read.
@@ -936,7 +996,13 @@ func (r *rounds) call(e *Call) origin {
 	}
 	if e.Fn != nil {
 		var args []origin
+		_, shape := r.c.draws(e.Fn)
 		for _, a := range e.Args {
+			if shape && a.typ() == String {
+				r.wording(a)
+				args = append(args, origin{})
+				continue
+			}
 			args = append(args, r.expr(a))
 		}
 		r.at(e.Pos)
@@ -957,6 +1023,15 @@ func (r *rounds) call(e *Call) origin {
 		}
 	}
 	switch {
+	case e.Builtin == "$hit":
+		corners := r.expr(e.Args[0])
+		r.exprs(e.Args[1:])
+		return r.read(corners.root, "float4", "")
+	case e.Builtin == "$swap":
+		heads := r.expr(e.Args[0])
+		r.exprs(e.Args[1:])
+		r.note(heads.root, "", true, true)
+		return origin{}
 	case e.Builtin == "$room":
 		return r.cannot("a new list" + toCard)
 	case e.Builtin == "Math.random":
@@ -973,10 +1048,64 @@ func (r *rounds) call(e *Call) origin {
 	return origin{}
 }
 
+// wording looks at the words for a text; see the one in shapes.go.
+func (r *rounds) wording(e Expr) {
+	if e.typ() != String {
+		r.expr(e)
+		return
+	}
+	r.at(e.position())
+	if e.swap() == nil {
+		switch e := e.(type) {
+		case *StrLit:
+			return
+		case *TemplateLit:
+			for _, part := range e.Parts {
+				r.wording(part)
+			}
+			return
+		case *Binary:
+			if e.Op == "+" && e.Call == nil {
+				r.wording(e.L)
+				r.wording(e.R)
+				return
+			}
+		case *Ternary:
+			r.expr(e.Cond)
+			r.wording(e.Then)
+			r.wording(e.Else)
+			return
+		case *Ident:
+			if e.Var == nil {
+				return
+			}
+			if _, own := r.vars[key(e.Var)]; !own || e.Var.Global || r.texts[key(e.Var)] {
+				return
+			}
+		case *Index:
+			if o := r.expr(e.X); o.kind == outside && e.X.typ().isArray() {
+				r.place(e)
+				return
+			}
+		case *Member:
+			if e.Field >= 0 && e.Flow == nil {
+				if o := r.expr(e.X); o.kind != fresh {
+					return
+				}
+			}
+		}
+	}
+	r.at(e.position())
+	r.cannot("words" + toCard)
+}
+
 // enter follows a call into the ritual.
 func (r *rounds) enter(f *Func, args []origin) origin {
 	if f.Declared {
 		return r.cannot("'" + f.Name + "' comes from JavaScript, which" + onCard)
+	}
+	if f.kind == "runes" {
+		return r.cannot("'" + f.Name + "' is made of runes, which" + onCard)
 	}
 	for _, g := range r.calls {
 		if g == f {
@@ -986,6 +1115,15 @@ func (r *rounds) enter(f *Func, args []origin) origin {
 	if len(f.vars) != len(args) { // there is a mistake in it
 		return origin{kind: lost}
 	}
+	inOrder, shape := r.c.draws(f)
+	if inOrder && args[0].kind == outside {
+		r.sorts[args[0].root+".pixels"] = true
+		r.watched(args[0].root, arraySource("float4[]"))
+		if f.Name == "$stamp" && args[1].kind == outside {
+			r.note(args[1].root+".pixels", "", false, false)
+		}
+		return origin{}
+	}
 	id := f.Name + " " + strconv.Itoa(f.Pos.File) + ":" + strconv.Itoa(f.Pos.Line) + ":" + strconv.Itoa(f.Pos.Col) + f.charm
 	for _, a := range args {
 		id += " " + strconv.Itoa(int(a.kind)) + a.root + " " + a.key
@@ -994,6 +1132,7 @@ func (r *rounds) enter(f *Func, args []origin) origin {
 	if !ok {
 		was := *r
 		r.fn, r.why, r.calls, r.gives, r.loops, r.within = f, "", append(r.calls[:len(r.calls):len(r.calls)], f), nil, 0, 0
+		r.shape = r.shape || shape
 		r.findChanged(f.Body)
 		for i, v := range f.vars {
 			r.set(v, args[i])
@@ -1007,7 +1146,7 @@ func (r *rounds) enter(f *Func, args []origin) origin {
 			}
 		}
 		res.why = r.why
-		r.fn, r.why, r.calls, r.gives, r.loops, r.within = was.fn, was.why, was.calls, was.gives, was.loops, was.within
+		r.fn, r.why, r.calls, r.gives, r.loops, r.within, r.shape = was.fn, was.why, was.calls, was.gives, was.loops, was.within, was.shape
 		r.known[id] = res
 	}
 	if res.why != "" {

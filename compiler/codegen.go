@@ -56,11 +56,14 @@ type generator struct {
 	index      map[string]int // runtime functions and imports, by name
 	user       map[*Func]int
 	strings    map[string]int // literal -> address
-	runes      map[Type]*Runes
+	glyphs     map[Type]*Glyph
 	archetypes map[Type]bool
-	tables     map[Type]int // address of a table with pointers to the names of runes
+	tables     map[Type]int // address of a table with pointers to the names of glyphs
 	texts      []string     // types converted to words or from and to JSON and the like; val_to_str takes an index into it
 	curses     []*Curse
+	debts      []*owed // see owed.go
+	debt       *owed   // of the statement that has just been compiled
+	owing      Stmt    // the chant that should not wait for its totals
 	fn         *Func
 	free       map[Type][]int // reusable temporaries of the current function
 	loops      []loop
@@ -96,6 +99,11 @@ type generator struct {
 	prog   *Program
 	tags   map[Type]int // see spirits.go
 	chants []chantJSON  // that the graphics card can do
+	redos  []*redo      // see redo.go
+	backs  []*wayBack   // see wayback.go
+	noList int          // an empty one
+	works  []workJSON   // see works.go
+	loose  int          // see callLoose
 	cards  *cards       // see cards.go; nil if there are none
 }
 
@@ -110,10 +118,10 @@ type loop struct {
 func generate(p *Program, c *checker, killable bool) []byte {
 	findWhole(p.Main)
 	g := &generator{killable: killable, index: map[string]int{}, user: map[*Func]int{}, strings: map[string]int{},
-		runes: map[Type]*Runes{}, archetypes: map[Type]bool{}, tables: map[Type]int{}, texts: []string{}, ids: map[*Func]int{},
+		glyphs: map[Type]*Glyph{}, archetypes: map[Type]bool{}, tables: map[Type]int{}, texts: []string{}, ids: map[*Func]int{},
 		declares: map[*Func]int{}, fields: c.fields, prog: p, tags: p.tags}
-	for _, r := range p.Runes {
-		g.runes[Type(r.Name)] = r
+	for _, r := range p.Glyphs {
+		g.glyphs[Type(r.Name)] = r
 	}
 	for _, r := range p.Archetypes {
 		g.archetypes[Type(r.Name)] = true
@@ -134,7 +142,12 @@ func generate(p *Program, c *checker, killable bool) []byte {
 	}
 	if c.shaded {
 		g.index["gpu"] = addImport("env", "gpu", signature{valTypes("ii"), valTypes("i")})
+	}
+	if c.shaded || c.matmul {
 		g.index["settle"] = addImport("env", "settle", signature{params: valTypes("ii")})
+		g.index["look"] = addImport("env", "look", signature{params: valTypes("ii")})
+		g.index["moved"] = addImport("env", "moved", signature{params: valTypes("ii")})
+		g.index["work"] = addImport("env", "work", signature{valTypes("ii"), valTypes("i")})
 	}
 	if c.beholds {
 		g.index["behold"] = addImport("env", "behold", signature{params: valTypes("ii")})
@@ -193,7 +206,7 @@ func generate(p *Program, c *checker, killable bool) []byte {
 	g.index["resume"] = next
 	g.nextFn = next + 1
 	g.globals, g.regions = c.globals, (c.tensors || regionsAlways) && !regionsNever
-	g.startCards(c.scripts, defined)
+	g.startCards(c.scripts, defined, c.matmul)
 
 	g.mod.globals = []byte{valI32} // heap top
 	for _, v := range c.globals {
@@ -264,7 +277,7 @@ func generate(p *Program, c *checker, killable bool) []byte {
 		Main       bool                   `json:"main"` // whether the top-level code waits
 		Exports    map[string]sigJSON     `json:"exports"`
 		Imports    map[string]sigJSON     `json:"imports"`
-		Runes      map[string][]string    `json:"runes"`
+		Glyphs     map[string][]string    `json:"glyphs"`
 		Archetypes map[string][][2]string `json:"archetypes"`      // name and type of each field
 		Kinds      []string               `json:"kinds,omitempty"` // archetypes by their tags; see spirits.go
 		Spirits    []string               `json:"spirits,omitempty"`
@@ -272,10 +285,14 @@ func generate(p *Program, c *checker, killable bool) []byte {
 		Globals    [][2]any               `json:"globals"`
 		Frames     map[int]frameJSON      `json:"frames"`
 		Chants     []chantJSON            `json:"chants,omitempty"` // see shaders.go
+		Works      []workJSON             `json:"works,omitempty"`  // see works.go
 		Cards      *cardsJSON             `json:"cards,omitempty"`  // see cards.go
-	}{g.killable, p.Main.waits, map[string]sigJSON{}, map[string]sigJSON{}, map[string][]string{}, map[string][][2]string{}, p.kinds, nil, g.texts, globals, frames, g.chants, nil}
+	}{g.killable, p.Main.waits, map[string]sigJSON{}, map[string]sigJSON{}, map[string][]string{}, map[string][][2]string{}, p.kinds, nil, g.texts, globals, frames, g.chants, g.works, nil}
 	if g.cards != nil {
 		meta.Cards = &cardsJSON{g.cards.at, g.cards.kinds}
+	}
+	for _, r := range g.redos {
+		g.mod.exports = append(g.mod.exports, wasmExport{"$redo" + itoa(r.chant), g.kernel("redo:" + itoa(r.chant))})
 	}
 	for _, s := range p.Spirits {
 		meta.Spirits = append(meta.Spirits, s.Name)
@@ -285,8 +302,8 @@ func generate(p *Program, c *checker, killable bool) []byte {
 			meta.Archetypes[r.Name] = append(meta.Archetypes[r.Name], [2]string{f.Name, f.Type.js()})
 		}
 	}
-	for _, r := range p.Runes {
-		meta.Runes[r.Name] = r.Names
+	for _, r := range p.Glyphs {
+		meta.Glyphs[r.Name] = r.Names
 	}
 	for _, f := range p.Funcs {
 		s := sigJSON{[]string{}, f.Result.js(), f.Falters.js(), f.waits}
@@ -339,6 +356,10 @@ func (g *generator) compile(f *Func) wasmFunc {
 	}
 	if f.recurs {
 		g.checkTime()
+	}
+	if f.kind == "runes" {
+		g.asm(f.runes, nil)
+		return wasmFunc{f.Name, f.signature(), []byte(valTypes(f.runeLocals)), g.buf}
 	}
 	g.block(f.Body)
 	if f.Result != Void {
@@ -410,12 +431,12 @@ func (g *generator) intern(s []uint16) int {
 	return addr
 }
 
-// runeTable returns the address of an array of pointers to the names of t.
-func (g *generator) runeTable(t Type) int {
+// glyphTable returns the address of an array of pointers to the names of t.
+func (g *generator) glyphTable(t Type) int {
 	addr, ok := g.tables[t]
 	if !ok {
 		var table []byte
-		for _, name := range g.runes[t].Names {
+		for _, name := range g.glyphs[t].Names {
 			table = binary.LittleEndian.AppendUint32(table, uint32(g.intern(utf16.Encode([]rune(name)))))
 		}
 		for len(g.mod.data)%4 != 0 {
@@ -529,10 +550,10 @@ func (g *generator) toString(t Type, how string) {
 		g.op("else")
 		g.ascii("false")
 		g.op("end")
-	case g.runes[t] != nil:
+	case g.glyphs[t] != nil:
 		g.op("i32.const", 2)
 		g.op("i32.shl")
-		g.op("i32.load", g.runeTable(t))
+		g.op("i32.load", g.glyphTable(t))
 	default:
 		g.boxed(t)
 		g.typeIndex(t)
@@ -565,7 +586,7 @@ func (g *generator) truthy(t Type) {
 		g.op("i32.load")
 		g.op("i32.const", 0)
 		g.op("i32.ne")
-	default: // arrays are always truthy; the checker rejects runes and archetypes
+	default: // arrays are always truthy; the checker rejects glyphs and archetypes
 		g.op("drop")
 		g.op("i32.const", 1)
 	}
@@ -663,22 +684,7 @@ func (g *generator) statement(s Stmt) {
 		if s.card != nil {
 			s.card.over.get = func() { g.op("local.get", arr) }
 		}
-		g.onCard(s, s.card, func() {
-			g.op("i32.const", 0)
-			g.op("local.set", i)
-			// The length is re-read on every step, as in JS.
-			g.loop(func() {
-				g.op("local.get", i)
-				g.op("local.get", arr)
-				g.op("i32.load")
-				g.op("i32.lt_u")
-			}, &forOfBody{s, arr, i}, func() {
-				g.op("local.get", i)
-				g.op("i32.const", 1)
-				g.op("i32.add")
-				g.op("local.set", i)
-			}, g.openRegion(s.outer, s.Body))
-		})
+		g.onCard(s, s.card, func() { g.listLoop(s, arr, i) })
 		g.release(Boolean, arr)
 		g.release(Boolean, i)
 	case *forOfBody:
@@ -768,6 +774,24 @@ func (g *generator) statement(s Stmt) {
 	default:
 		panic("unknown statement")
 	}
+}
+
+// listLoop is a chant over the list in the local arr.
+func (g *generator) listLoop(s *ForOf, arr, i int) {
+	g.op("i32.const", 0)
+	g.op("local.set", i)
+	// The length is re-read on every step, as in JS.
+	g.loop(func() {
+		g.op("local.get", i)
+		g.op("local.get", arr)
+		g.op("i32.load")
+		g.op("i32.lt_u")
+	}, &forOfBody{s, arr, i}, func() {
+		g.op("local.get", i)
+		g.op("i32.const", 1)
+		g.op("i32.add")
+		g.op("local.set", i)
+	}, g.openRegion(s.outer, s.Body))
 }
 
 // countLoop is a chant with a counter that has its first value.
@@ -887,6 +911,9 @@ func (g *generator) value(e Expr) {
 		h.get()
 		return
 	}
+	if g.cards != nil && g.cards.checked[e] {
+		defer g.check(e.typ())
+	}
 	if f := e.swap(); f != nil {
 		g.flow(f)
 	} else if g.taping && e.typ().num() == Number {
@@ -957,7 +984,7 @@ func (g *generator) plain(e Expr) {
 		g.release(Boolean, arr)
 	case *Pass:
 		if g.taping {
-			g.tapeCall(e.Fn, len(e.Vars), func(i int) {
+			g.tapeCall(e.Fn, len(e.Vars), false, func(i int) {
 				g.getVar(e.Vars[i])
 				if e.Vars[i].Type.celled() {
 					g.setCell(g.cellOf(e.Vars[i]))
@@ -1072,7 +1099,7 @@ func (g *generator) plain(e Expr) {
 		if signOps[e.Op] != "" {
 			t = shared32(e.L, e.R)
 		}
-		if (t == Int || t == Float && numericOps[e.Op] != "") && e.L.typ() == Number && e.R.typ() == Number {
+		if (t == Int || t == Float && (numericOps[e.Op] != "" || e.Op == "**")) && e.L.typ() == Number && e.R.typ() == Number {
 			g.push32(e.L, t)
 			g.binary32(e.Op, t, e.R)
 			return
@@ -1130,8 +1157,8 @@ func (g *generator) plain(e Expr) {
 			g.flow(e.Flow)
 			return
 		}
-		if e.Rune >= 0 {
-			g.op("i32.const", e.Rune)
+		if e.Glyph >= 0 {
+			g.op("i32.const", e.Glyph)
 			return
 		}
 		if e.Field >= 0 {
@@ -1255,7 +1282,7 @@ func (g *generator) binary(op string, l, r Type, left, right func()) {
 		g.call("strcmp")
 		g.op("i32.const", 0)
 		g.op(signOps[op])
-	default: // booleans and runes by value, arrays and archetypes by identity
+	default: // booleans and glyphs by value, arrays and archetypes by identity
 		g.op(signOps[op])
 	}
 }
@@ -1278,7 +1305,7 @@ func (g *generator) compound(e *Assign, old func()) {
 		return
 	}
 	if t := shared32(e.Target, e.Value); e.T == Number && (t == Int && e.Op != "/" && (numericOps[e.Op] != "" || bitwiseOps[e.Op] != "" && e.Op != ">>>" || e.Op == "%") ||
-		t == Float && numericOps[e.Op] != "") {
+		t == Float && (numericOps[e.Op] != "" || e.Op == "**")) {
 		old()
 		g.binary32(e.Op, t, e.Value)
 	} else {
@@ -1425,6 +1452,7 @@ func (g *generator) assign(e *Assign, want bool) {
 			kind = single
 		}
 	}
+	learns := g.taping && (t.elem() == Float || ix.T.isVec())
 	arr, val := g.temp(t), g.temp(kind)
 	g.expr(ix.X)
 	g.op("local.set", arr)
@@ -1465,18 +1493,41 @@ func (g *generator) assign(e *Assign, want bool) {
 	} else {
 		g.compound(e, func() {
 			address(false)
-			load()
-			if g.taping {
-				g.noCell() // address(true) makes sure of that
+			if !learns {
+				load()
+				if g.taping {
+					g.noCell()
+				}
+				return
 			}
+			p := g.temp(Boolean)
+			g.op("local.tee", p)
+			load()
+			if ix.T == Number {
+				g.elemCell(t, arr, p)
+			} else {
+				g.op("local.get", p)
+				if lane >= 0 {
+					g.op("i32.const", 4*lane)
+					g.op("i32.add")
+					g.callKernel("ad_field")
+				} else {
+					g.callKernel("ad_vfield:%d", ix.T.lanes())
+				}
+			}
+			g.release(Boolean, p)
 		})
 	}
 	if g.taping && ix.T == Number && t.elem() != Float {
 		g.callKernel("ad_still")
 	}
-	if g.taping && ix.T.isVec() {
+	if learns && ix.T.isVec() && t.isArray() { // it must not become longer
 		g.op("local.get", arr)
-		g.callKernel("ad_touch")
+		g.op("local.get", at[0])
+		if at32 == Boolean {
+			g.op("f64.convert_i32_s")
+		}
+		g.callKernel("ad_stays")
 	}
 	if want {
 		round() // otherwise storing it does
@@ -1488,8 +1539,30 @@ func (g *generator) assign(e *Assign, want bool) {
 	}
 	g.op("local.set", val)
 	// Only now compute the address: evaluating the value may have moved the data.
+	g.quiet = learns
 	address(lane < 0)
-	if g.regions && g.isPointer(ix.T) {
+	g.quiet = false
+	if learns { // see "Into arrays" in gradients.go
+		p := g.temp(Boolean)
+		g.op("local.tee", p)
+		g.op("local.get", val)
+		store()
+		g.op("local.get", arr)
+		g.op("local.get", p)
+		if lane >= 0 {
+			g.op("i32.const", 4*lane)
+			g.op("i32.add")
+		}
+		switch {
+		case ix.T == Number:
+			g.callKernel("ad_enter")
+		case lane >= 0:
+			g.callKernel("ad_enter_vec:0")
+		default:
+			g.callKernel("ad_enter_vec:%d", ix.T.lanes())
+		}
+		g.release(Boolean, p)
+	} else if g.regions && g.isPointer(ix.T) {
 		slot := g.temp(Boolean)
 		g.op("local.tee", slot)
 		g.op("local.get", val)
@@ -1627,12 +1700,11 @@ func (g *generator) update(e *Update, want bool) {
 		of = ix.X.typ()
 		changed = arraySource(of)
 		g.expr(ix.X)
-		if g.taping && (of.elem() == Float || of.elem().isVec()) {
+		if g.taping && of.elem() == Float { // the cells stay the same
 			arr := g.temp(Boolean)
 			g.op("local.tee", arr)
-			g.noCell()
 			g.op("local.get", arr)
-			g.callKernel("ad_touch")
+			g.callKernel("ad_change_in")
 			g.release(Boolean, arr)
 		}
 		g.indices(ix)
@@ -1700,12 +1772,17 @@ func (g *generator) separator(e *Call) {
 }
 
 func (g *generator) callExpr(e *Call) {
+	if e.Builtin == "recall" && g.taping {
+		call := e.Flow.Out.(*Call)
+		g.tapeCall(call.Fn, len(call.Args), true, func(i int) { g.expr(call.Args[i]) })
+		return
+	}
 	if e.Flow != nil {
 		g.flow(e.Flow)
 		return
 	}
 	if e.Fn != nil && g.taping {
-		g.tapeCall(e.Fn, len(e.Args), func(i int) { g.expr(e.Args[i]) })
+		g.tapeCall(e.Fn, len(e.Args), false, func(i int) { g.expr(e.Args[i]) })
 		if e.Fn.Declared && e.T.celled() {
 			g.noCell()
 		}
@@ -1770,6 +1847,12 @@ func (g *generator) callExpr(e *Call) {
 		return
 	case "$room":
 		g.room(e)
+		return
+	case "$onCard":
+		g.op("i32.const", 0)
+		return
+	case "$hit", "$swap": // only shaders get here
+		g.op("unreachable")
 		return
 	case "$behold": // the host looks where the list is
 		g.expr(e.Args[0])

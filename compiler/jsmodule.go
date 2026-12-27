@@ -88,7 +88,7 @@ func jsModule(p *Program, wasmFile string, usesFormats, usesSafetensors, usesMat
 func typings(p *Program, beholds bool) []byte {
 	var b strings.Builder
 	b.WriteString(GeneratedHeader + "\n")
-	for _, r := range p.Runes {
+	for _, r := range p.Glyphs {
 		var names []string
 		for _, n := range r.Names {
 			names = append(names, quoteJS(n))
@@ -111,7 +111,11 @@ func typings(p *Program, beholds bool) []byte {
 		}
 		var params []string
 		for _, prm := range f.Params {
-			params = append(params, prm.Name+": "+prm.Type.ts())
+			t := prm.Type.ts()
+			if t == vision {
+				t += " | ImageData | CanvasImageSource"
+			}
+			params = append(params, prm.Name+": "+t)
 		}
 		result := f.Result.ts()
 		if f.waits || p.readsFiles(f) {

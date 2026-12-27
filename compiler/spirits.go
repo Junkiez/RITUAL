@@ -402,7 +402,7 @@ func (c *checker) divined(d *Divine) {
 		}
 		seen[name] = true
 	}
-	r := c.runes[string(t)]
+	r := c.glyphs[string(t)]
 	s := c.spirits[t.base()]
 	for _, k := range d.Kinds {
 		if name := string(c.kind(s, k.Name, k.Pos)); name != "" { // otherwise, "is" complains
@@ -410,12 +410,12 @@ func (c *checker) divined(d *Divine) {
 		}
 	}
 	for _, v := range d.Values {
-		if m, ok := v.(*Member); ok && c.runesNamed(m.X) != nil {
+		if m, ok := v.(*Member); ok && c.glyphNamed(m.X) != nil {
 			twice(m.Name, m.Pos)
 		}
 	}
 	if s == nil && r == nil && (t != Number && t != String && !t.isMaybe()) {
-		fail(d.Pos, "divine is for spirits, runes, numbers and words, not for %s", t)
+		fail(d.Pos, "divine is for spirits, glyphs, numbers and words, not for %s", t)
 	}
 	if d.last == nil {
 		return

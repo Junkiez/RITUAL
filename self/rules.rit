@@ -66,7 +66,7 @@ immortal one = "a #0 #0 f64.const 0 f64.const 0 #0"; // records only a
 immortal both = "a b #0 f64.const 0 f64.const 0 #0"; // two arrays
 immortal withX = "a #0 #0 x f64.const 0 #0";         // an array and a setting
 immortal touch = "a $ad_touch ";                     // it changes a
-immortal sum = " g .data g .len $r_sum ";            // of the gradient
+immortal sum = " @g g .data g .len $r_sum ";         // of the gradient
 immortal minus = " f64.const -1 f64.mul ";           // for numbers
 
 // The rule for a kernel. Those without one do not depend on their inputs in a way that a
@@ -84,16 +84,21 @@ reveal ritual ruleOf(name: words): Rule? {
       ask (!changes.has(second)) give void;
       give rule(one, gives("a", rank, rank, `g a o x $der:${second}:${r}`, yes));
     }
+    "cumsum" => give rule(withX, gives("a", rank, rank, `g x f64.const 1 $cumsum:${r}`, yes));
+    "patches" => give prepared("#32 $alloc =k k kh f64.store k kw f64.store 8 k s f64.store 16 k z f64.store 24", "a #0 #0 f64.const 0 f64.const 0 k",
+      gives("a", 4, 4, "g a k f64.load k f64.load 8 k f64.load 16 k f64.load 24 $unpatch", yes));
+    "packed" => give prepared("#24 $alloc =k k height f64.store k wide f64.store 8 k bits f64.store 16", "a b d f64.const 0 f64.const 0 k",
+      gives("a", 2, 2, "g b c k f64.load k f64.load 8 k f64.load 16 $unpacked $transpose:2 $matmul:2:2", yes));
     "leaky" => give rule(withX, gives("a", rank, rank, `g a o x $der:leaky:${r}`, yes));
     "clamp" => give rule(one, gives("a", rank, rank, `g a o x $der:clamp:${r}`, yes));
     "pow" => give rule(`a #0 ${cell} y f64.const 0 #0`,
       gives("a", rank, rank, `a x f64.const 1 f64.sub #0 $pow:${r} x #1 $bin:mul:${r}:0 g #1 $bin:mul:${r}:${r}`, yes) +
-      ` c if a #0 $un:log:${r} o #1 $bin:mul:${r}:${r} =a c c f64.load g .data a .data g .len $r_dot f64.add f64.store end `);
+      ` c if a #0 $un:log:${r} o #1 $bin:mul:${r}:${r} =a c c f64.load @g @a g .data a .data g .len $r_dot f64.add f64.store end `);
     "softmax", "log_softmax" => give rule(one, gives("a", rank, rank, `g o $back_${kind}:${r}`, yes));
     "sum" => give ofNumber(one, gives("a", rank, rank, `a g $filled:${r}`, yes));
     "mean" => give ofNumber(one, gives("a", rank, rank, `a g a .len f64.convert_i32_u f64.div $filled:${r}`, yes));
     "max", "min" => give ofNumber("a #0 #0 out f64.const 0 #0", // several winners share it
-      ` a x #0 $bin:eq:${r}:0 =b ` + gives("a", rank, rank, `b g b .data b .len $r_sum f64.div #1 $bin:mul:${r}:0`, yes));
+      ` a x #0 $bin:eq:${r}:0 =b ` + gives("a", rank, rank, `b g @b b .data b .len $r_sum f64.div #1 $bin:mul:${r}:0`, yes));
     "reduce" => {
       immortal less = rank - 1;
       immortal grown = `g a x $unreduce:${r}`;
@@ -125,9 +130,9 @@ reveal ritual ruleOf(name: words): Rule? {
     "mul4" => give rule(both, gives("a", 2, 2, "g b $transpose:2 $mul4", yes) + gives("b", 2, 2, "a $transpose:2 g $mul4", yes));
     "matmul" => {
       immortal a = whole(second);
-      immortal first = gives("a", a, a, `g b $transpose:${r} $matmul:${a}:${r}`, yes);
-      ask (a === rank) give rule(both, first + gives("b", a, a, `a $transpose:${a} g $matmul:${a}:${a}`, yes));
-      give rule(both, first + gives("b", 2, 2, `a $flat:${a} $transpose:2 g $flat:${a} $matmul:2:2`, yes));
+      immortal first = gives("a", a, a, `g b $transpose:${r} $2~matmul:${a}:${r}`, yes);
+      ask (a === rank) give rule(both, first + gives("b", a, a, `a $transpose:${a} g $1~matmul:${a}:${a}`, yes));
+      give rule(both, first + gives("b", 2, 2, `a $flat:${a} $transpose:2 g $flat:${a} $1~matmul:2:2`, yes));
     }
     "cross_entropy" => give ofNumber(both, gives("a", 2, 2, "g a b $back_entropy", yes));
     else => { }
@@ -164,12 +169,12 @@ ritual binRule(name: words, ra, rb): Rule? {
   immortal record = `a #0 ${cell} x f64.const 0 #0`;
   divine (name) {
     "add" => give rule(record, same + toCell(sum));
-    "mul" => give rule(record, gives("a", most, most, two("mul", "g", most, "x", 0, "#0"), yes) + toCell(" g .data a .data g .len $r_dot "));
+    "mul" => give rule(record, gives("a", most, most, two("mul", "g", most, "x", 0, "#0"), yes) + toCell(" @g @a g .data a .data g .len $r_dot "));
     "sub" => give rule(record, ra === 0 ? gives("a", most, most, negated, yes) + toCell(sum) : same + toCell(sum + minus));
     else => {
-      ask (ra > 0) give rule(record, gives("a", most, most, two("div", "g", most, "x", 0, "#0"), yes) + toCell(" g .data o .data g .len $r_dot x f64.div" + minus));
+      ask (ra > 0) give rule(record, gives("a", most, most, two("div", "g", most, "x", 0, "#0"), yes) + toCell(" @g @o g .data o .data g .len $r_dot x f64.div" + minus));
       give rule(record, gives("a", most, most, two("div", two("mul", "g", most, "o", most, "#0"), most, "a", most, "#1") + ` #1 $un:neg:${most}`, yes) +
-        " c if " + two("div", "g", most, "a", most, "#0") + " =a c c f64.load a .data a .len $r_sum f64.add f64.store end ");
+        " c if " + two("div", "g", most, "a", most, "#0") + " =a c c f64.load @a a .data a .len $r_sum f64.add f64.store end ");
     }
   }
 }

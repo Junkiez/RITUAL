@@ -1,6 +1,9 @@
 package compiler
 
-import "math"
+import (
+	"math"
+	"slices"
+)
 
 // Rituals that wait.
 //
@@ -143,7 +146,7 @@ func (g *generator) noDeadline() {
 
 // leave returns from a plain function without a meaningful result.
 func (g *generator) leave() {
-	if g.fn.Result == Number {
+	if g.fn.Result.num() == Number {
 		g.f64(0)
 	} else if g.fn.Result.isVec() {
 		g.op("v128.zero")
@@ -241,13 +244,25 @@ func (g *generator) buries(from int) {
 func (g *generator) block(list []Stmt) {
 	n := len(g.scopes)
 	g.scopes = append(g.scopes, nil)
-	for _, s := range list {
+	debts := len(g.debts)
+	for i, s := range list {
+		if len(g.debts) > debts {
+			g.owe(s, debts)
+		}
 		if b, ok := s.(*Bury); ok {
 			g.scopes[n] = append(g.scopes[n], b.Body)
 		} else {
+			loop := g.mayOwe(list, i)
+			if loop != nil {
+				g.owing = loop
+			}
 			g.stmt(s)
+			if loop != nil && g.debt != nil {
+				g.debts, g.debt = append(slices.Clone(g.debts), g.debt), nil
+			}
 		}
 	}
+	g.owe(nil, debts)
 	if !diverts(&Block{list}) {
 		g.buries(n)
 	}

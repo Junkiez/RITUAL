@@ -41,6 +41,9 @@ func selfTexts() string {
 	}
 	slices.Sort(ops)
 	list("opcodeLines", "Instructions: name, bytes, kind of the operand and the bytes around it", ops)
+	list("runeLines", "Instructions that runes may use, by what they take and give", strings.Split(runeOps, "\n"))
+	list("backLines", "What shaders for the way back of a gradient have, see backward.go", strings.Split(backLibrary, "\n"))
+	list("textLines", "What shaders have that draw text, see shapes.go", strings.Split(textLibrary, "\n"))
 	return b.String()
 }
 

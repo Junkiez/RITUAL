@@ -15,7 +15,7 @@ type metadata struct {
 	Main       bool                   `json:"main"`
 	Exports    map[string]signature   `json:"exports"`
 	Imports    map[string]signature   `json:"imports"`
-	Runes      map[string][]string    `json:"runes"`
+	Glyphs     map[string][]string    `json:"glyphs"`
 	Archetypes map[string][][2]string `json:"archetypes"` // name and type of each field
 	Kinds      []string               `json:"kinds"`      // archetypes of spirits, by tag; see compiler/spirits.go
 	Spirits    []string               `json:"spirits"`
@@ -25,6 +25,7 @@ type metadata struct {
 		At    uint32
 		Kinds []string
 	}
+	Works  []workInfo `json:"works"` // see works.go
 	Chants []chantInfo
 	Frames map[int32]struct {
 		Vars            uint32
@@ -242,7 +243,7 @@ func (p *Program) collect() {
 	if h.min > 0 && top < h.limit {
 		return
 	}
-	if p.fetch(0, everything) != nil { // lists are about to move
+	if p.moved(h.start, 0) != nil { // lists are about to move
 		return
 	}
 	p.setU32(regionHead, 0) // no loop is running
@@ -292,6 +293,9 @@ func (p *Program) collect() {
 			data := copy(get(old[ptr+8:]), length*l.each, room*l.each)
 			put(out[to+4:], room)
 			put(out[to+8:], start+data)
+			if p.cards.moves != nil {
+				p.cards.moves[get(old[ptr+8:])] = start + data
+			}
 		case kindArchetype:
 			to = copy(ptr-l.before, l.size+l.before, l.size+l.before) + l.before
 		case kindFrame:
@@ -360,6 +364,7 @@ func (p *Program) collect() {
 		}
 	}
 
+	defer p.moveLists(start) // it writes into the memory
 	live := uint32(len(out))
 	n := uint32(copyBytes(old[start:], out))
 	clear(old[start+n:])

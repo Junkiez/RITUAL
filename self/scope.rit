@@ -2,9 +2,9 @@
 
 summon { Kind, Pos, Problem } from "./lexer.rit";
 summon {
-  Archetype, Bury, Expr, Func, Ident, Program, Runes, Shader, Spirit, Stmt, Var, VarDecl, Lambda, assign, binary, declarator, ident, numLit, update
+  Archetype, Bury, Expr, Func, Ident, Program, Glyph, Shader, Spirit, Stmt, Var, VarDecl, Lambda, Node, assign, binary, declarator, ident, numLit, update
 } from "./tree.rit";
-summon { artifact, base, elem, isArray, isFixed, isGrid, isMaybe, isSmall, isTome, isVec, nothing, num, slots } from "./types.rit";
+summon { artifact, base, elem, isArray, isFixed, isGrid, isMaybe, isSmall, isTome, isVec, nothing, num, slots, packed } from "./types.rit";
 summon { bad, key, typeNamed } from "./program.rit";
 summon { nodesOf } from "./walk.rit";
 
@@ -17,10 +17,13 @@ reveal archetype Caught { falters: words, mixed: thuth }
 // A call of gradient() for a ritual.
 reveal archetype Gradient { pos: Pos, fn: Func }
 
+// What the rituals behind gradients have: chants with @gpu, and fields and arrays that they change.
+reveal archetype Followed { chants: Stmt[], changes: tome<words, thuth> }
+
 reveal archetype Checker {
   prog: Program,
   funcs: tome<words, Func>, sigils: tome<words, Func>, // sigils by operator and types
-  runes: tome<words, Runes>, archetypes: tome<words, Archetype>, spirits: tome<words, Spirit>,
+  glyphs: tome<words, Glyph>, archetypes: tome<words, Archetype>, spirits: tome<words, Spirit>,
   globals: Var[],
   mathUsed: tome<words, thuth>,
   formats: tome<words, thuth>, // TOML, CSV and FLOAT, if used
@@ -30,6 +33,7 @@ reveal archetype Checker {
   burying: thuth,
   matmul: thuth,               // whether several cores may help
   gradients: Gradient[],
+  learned: Followed,
   gpu: Stmt[],                 // chants with @gpu
   shaded: thuth,               // whether one of them can go to the graphics card
   scripts: Shader[],           // their shaders
@@ -66,7 +70,7 @@ reveal ritual funcNamed(c: Checker, name: words, pos: Pos): Func? {
 // Requires that no type has the given name.
 reveal ritual notNamed(c: Checker, given: words, pos: Pos) falters Problem {
   immortal name = typeNamed(c.prog, given, pos);
-  ask (c.runes.has(name)) falter bad(pos, `'${name}' is already declared as runes`);
+  ask (c.glyphs.has(name)) falter bad(pos, `'${name}' is already declared as a glyph`);
   ask (c.archetypes.has(name)) falter bad(pos, `'${name}' is already declared as an archetype`);
   ask (c.spirits.has(name)) falter bad(pos, `'${name}' is already declared as a spirit`);
 }
@@ -135,7 +139,7 @@ reveal ritual isTensor(t: words): thuth { give (isArray(t) || isGrid(t)) && isSm
 reveal ritual isFloats(t: words): thuth { give isTensor(t) && elem(t) === "float"; }
 reveal ritual isNumbers(t: words): thuth { give isGrid(t) || isArray(t) && num(elem(t)) === "number"; }
 
-// Whether t was declared with "runes", "archetype" or "spirit".
+// Whether t was declared with "glyph", "archetype" or "spirit".
 reveal ritual isDeclared(t: words): thuth {
   give !isArray(t) && !isGrid(t) && !isFixed(t) && t !== "number" && !isSmall(t) && t !== "thuth" && t !== "words" && t !== "void";
 }
@@ -171,7 +175,7 @@ reveal ritual joined(c: Checker, t: words, u: words, hint: words): words {
   ask (hint !== "" && becomes(c, t, hint) && becomes(c, u, hint)) give hint;
   ask (t === nothing || u === nothing) {
     immortal one = t === nothing ? u : t;
-    give num(one) === "number" || one === "thuth" || isFixed(one) || c.runes.has(one) ? "" : base(one) + "?";
+    give num(one) === "number" || one === "thuth" || isFixed(one) || c.glyphs.has(one) ? "" : base(one) + "?";
   }
   give becomes(c, t, u) ? u : becomes(c, u, t) ? t : "";
 }
@@ -345,9 +349,10 @@ immortal changing: tome<words, thuth> = {
 };
 
 // The names that code assigns to.
-reveal ritual changedIn(body: Stmt[]): tome<words, thuth> {
+reveal ritual changedIn(body: Stmt[]): tome<words, thuth> { give changesOf(nodesOf(body)); }
+reveal ritual changesOf(all: Node[]): tome<words, thuth> {
   immortal out: tome<words, thuth> = {};
-  chant (immortal n of nodesOf(body)) divine (n) {
+  chant (immortal n of all) divine (n) {
     Assign x => noteTarget(out, x.target);
     Update x => noteTarget(out, x.target);
     Call x => { chant (immortal a of x.args) ask (a is Lambda) lookInside(out, a); } // functions are only parsed when they are used
@@ -368,6 +373,7 @@ ritual lookInside(out: tome<words, thuth>, l: Lambda) {
 
 // Whether a t has floats, which a gradient is about. The others, such as numbers, are settings.
 reveal ritual learns(c: Checker, t: words, seen: tome<words, thuth>): thuth {
+  ask (t === packed) give no;
   ask (t === "float" || isFloats(t) || isFixed(t)) give yes;
   ask (isNumbers(t)) give no;
   ask (isArray(t)) give learns(c, elem(t), seen);

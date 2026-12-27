@@ -1,0 +1,88 @@
+// Chants right inside of a chant with @gpu, as for the rows and columns of a picture. See
+// compiler/nests.go for what this is about.
+
+summon { Assign, Binary, Block, Branch, Call, Expr, For, ForOf, Ident, If, Member, Stmt, Update, Var, VarDecl } from "./tree.rit";
+summon { nodesIn } from "./walk.rit";
+summon { signedStep } from "./whole.rit";
+
+// A chant with a counter in another one, which has nothing else in it than some variables before.
+reveal archetype Nest { vars: VarDecl[], loop: For, step, own: Var, start: Expr, cond: Binary }
+
+reveal ritual isSame(e: Expr, v: Var): thuth {
+  ask (e is Ident) ask (immortal w := e.v) give w.fn === v.fn && w.index === v.index && w.global === v.global;
+  give no;
+}
+
+// Finds the chants in the body of another.
+reveal ritual nestsIn(given: Stmt): Nest[] {
+  immortal out: Nest[] = [];
+  mortal vars: VarDecl[] = [];
+  mortal body = given;
+  chant {
+    immortal s = body;
+    ask (s is Block) {
+      immortal last = s.body.length - 1;
+      ask (last < 0) give out;
+      chant (immortal i, v of s.body) ask (i < last) {
+        ask (v is VarDecl) vars.push(v);
+        else give out;
+      }
+      body = s.body[last];
+    } else ask (s is If) {
+      immortal by = s.cond;
+      ask (!(by is Call) || by.builtin !== "$onCard") give out;
+      body = s.then;
+    } else ask (s is ForOf) {
+      immortal to = s.to;
+      ask (to === void) give out;
+      body = to;
+    } else ask (s is For) {
+      immortal nest = nestOf(s, vars);
+      ask (nest === void) give out;
+      out.push(nest);
+      vars = [];
+      body = s.body;
+    } else give out;
+  }
+}
+
+ritual nestOf(s: For, vars: VarDecl[]): Nest? {
+  immortal init = s.init;
+  immortal cond = s.cond;
+  immortal post = s.post;
+  ask (post === void || !(init is VarDecl) || !(cond is Binary) || init.decls.length !== 1 || ![">", "<", ">=", "<="].includes(cond.op)) give void;
+  immortal own = init.decls[0].v;
+  immortal start = init.decls[0].start;
+  ask (own === void || start === void) give void;
+  immortal step = signedStep(post);
+  immortal target: Expr = post is Assign ? post.target : post is Update ? post.target : post;
+  ask (step === 0 || !isSame(cond.l, own) || !isSame(target, own) || endsEarly(s.body)) give void;
+  immortal fixed = [own];
+  chant (immortal v of vars) chant (immortal d of v.decls) ask (immortal w := d.v) fixed.push(w);
+  ask (sets(s.body, fixed)) give void;
+  give evoke Nest { vars, loop: s, step, own, start, cond };
+}
+
+// Whether something changes one of the variables.
+reveal ritual sets(body: Stmt, vars: Var[]): thuth {
+  chant (immortal n of nodesIn(body)) {
+    mortal target: Expr? = void;
+    ask (n is Assign) target = n.target;
+    ask (n is Update) target = n.target;
+    immortal to = target;
+    ask (to === void) continue;
+    immortal x: Expr = to is Member && to.lanes.length > 0 ? to.x : to;
+    ask (vars.some(v => !v.global && isSame(x, v))) give yes;
+  }
+  give no;
+}
+
+// Whether a chant with this body has a banish.
+ritual endsEarly(s: Stmt): thuth {
+  ask (s is Block) give s.body.some(x => endsEarly(x));
+  ask (s is If) {
+    immortal other = s.other;
+    give endsEarly(s.then) || other !== void && endsEarly(other);
+  }
+  give s is Branch && !s.next;
+}

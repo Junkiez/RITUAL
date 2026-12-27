@@ -22,6 +22,10 @@
           },
           {
             "type": "SYMBOL",
+            "name": "glyph_declaration"
+          },
+          {
+            "type": "SYMBOL",
             "name": "runes_declaration"
           },
           {
@@ -69,6 +73,10 @@
         {
           "type": "CHOICE",
           "members": [
+            {
+              "type": "SYMBOL",
+              "name": "glyph_declaration"
+            },
             {
               "type": "SYMBOL",
               "name": "runes_declaration"
@@ -772,12 +780,12 @@
         }
       ]
     },
-    "runes_declaration": {
+    "glyph_declaration": {
       "type": "SEQ",
       "members": [
         {
           "type": "STRING",
-          "value": "runes"
+          "value": "glyph"
         },
         {
           "type": "FIELD",
@@ -799,7 +807,7 @@
               "members": [
                 {
                   "type": "SYMBOL",
-                  "name": "rune"
+                  "name": "glyph_value"
                 },
                 {
                   "type": "REPEAT",
@@ -812,7 +820,7 @@
                       },
                       {
                         "type": "SYMBOL",
-                        "name": "rune"
+                        "name": "glyph_value"
                       }
                     ]
                   }
@@ -842,9 +850,77 @@
         }
       ]
     },
-    "rune": {
+    "glyph_value": {
       "type": "SYMBOL",
       "name": "identifier"
+    },
+    "runes_declaration": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "STRING",
+          "value": "runes"
+        },
+        {
+          "type": "FIELD",
+          "name": "name",
+          "content": {
+            "type": "SYMBOL",
+            "name": "identifier"
+          }
+        },
+        {
+          "type": "FIELD",
+          "name": "parameters",
+          "content": {
+            "type": "SYMBOL",
+            "name": "parameters"
+          }
+        },
+        {
+          "type": "SYMBOL",
+          "name": "type_annotation"
+        },
+        {
+          "type": "STRING",
+          "value": "{"
+        },
+        {
+          "type": "REPEAT",
+          "content": {
+            "type": "CHOICE",
+            "members": [
+              {
+                "type": "SYMBOL",
+                "name": "instruction"
+              },
+              {
+                "type": "SYMBOL",
+                "name": "identifier"
+              },
+              {
+                "type": "SYMBOL",
+                "name": "number"
+              },
+              {
+                "type": "STRING",
+                "value": "-"
+              }
+            ]
+          }
+        },
+        {
+          "type": "STRING",
+          "value": "}"
+        }
+      ]
+    },
+    "instruction": {
+      "type": "TOKEN",
+      "content": {
+        "type": "PATTERN",
+        "value": "[a-z][a-z0-9]*\\.[a-z][a-z0-9_]*"
+      }
     },
     "archetype_declaration": {
       "type": "SEQ",
@@ -1700,7 +1776,7 @@
           "type": "ALIAS",
           "content": {
             "type": "SYMBOL",
-            "name": "_rune_path"
+            "name": "_glyph_path"
           },
           "named": true,
           "value": "member_expression"
@@ -1720,7 +1796,7 @@
         }
       ]
     },
-    "_rune_path": {
+    "_glyph_path": {
       "type": "SEQ",
       "members": [
         {

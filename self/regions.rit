@@ -4,7 +4,7 @@ summon { Expr, Node, Stmt, Var } from "./tree.rit";
 summon { isArray, isGrid, mat4 } from "./types.rit";
 summon { nodesIn } from "./walk.rit";
 summon { Generator, Region, callKernel, constant, freed, getVar, isMovable, isPointer, moveLayout, op, opWith, pointer, reserve, setVar } from "./emit.rit";
-summon { settleAll } from "./cards.rit";
+summon { movedOnCard } from "./cards.rit";
 
 // Addresses that such loops use.
 reveal immortal regionHead = 48;
@@ -60,7 +60,11 @@ reveal ritual sweep(g: Generator, r: Region?) {
     op(g, "i32.gt_u");
     op(g, "if");
   }
-  settleAll(g);
+  ask (g.cards !== void) {
+    opWith(g, "local.get", r.record);
+    opWith(g, "i32.load", 4);
+    movedOnCard(g, 0);
+  }
   immortal vars: number[] = [];
   chant (immortal i := range(r.outer)) ask (isMovable(g.fn.locals[i])) vars.push(i);
   // What was declared in the loop is over, and may refer to garbage soon.
@@ -80,6 +84,10 @@ reveal ritual sweep(g: Generator, r: Region?) {
     callKernel(g, "rescue");
   }
   callKernel(g, "rescue_rest");
+  ask (g.cards !== void) {
+    constant(g, 0);
+    movedOnCard(g, 1);
+  }
   chant (immortal i, v of vars) {
     constant(g, spill + 4 * i);
     op(g, "i32.load");

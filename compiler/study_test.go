@@ -144,7 +144,7 @@ archetype Soul {
   name: words,
   age, // in years
 }
-runes Moon { New, Full }
+glyph Moon { New, Full }
 spirit Being { Soul, Ghost }
 archetype Ghost { name: words }
 immortal souls = [evoke Soul { name: "Ada", age: 36 }];
@@ -177,7 +177,7 @@ func TestStudyNames(t *testing.T) {
 		{"first(souls)", "ritual first<T>(list: T[]): T", "", "17:8"},
 		{"one;", "immortal one: Soul", "", "17:42"},
 		{"souls)", "immortal souls: Soul[]", "", "9:10"},
-		{"Moon.Full", "runes Moon {\n  New,\n  Full\n}", "", "6:7"},
+		{"Moon.Full", "glyph Moon {\n  New,\n  Full\n}", "", "6:7"},
 		{"Full;", "Moon.Full", "", "6:19"},
 		{"filter", "filter(x => ...)", "Keeps those for which this is yes.", "0:0"},
 		{"x.age", "immortal x: Soul", "", "20:41"},
@@ -201,7 +201,7 @@ func TestStudyNames(t *testing.T) {
 	for _, sym := range s.Outline {
 		outline = append(outline, fmt.Sprintf("%s %s %d-%d %d", sym.Kind, sym.Name, sym.Start.Line, sym.End.Line, len(sym.Inside)))
 	}
-	want := "archetype Soul 2-5 2; runes Moon 6-6 2; spirit Being 7-7 0; archetype Ghost 8-8 1; immortal souls 9-9 0; ritual older 12-16 0; ritual first 17-17 0; immortal old 18-18 0; mortal moon 19-19 0; ritual is 21-21 0"
+	want := "archetype Soul 2-5 2; glyph Moon 6-6 2; spirit Being 7-7 0; archetype Ghost 8-8 1; immortal souls 9-9 0; ritual older 12-16 0; ritual first 17-17 0; immortal old 18-18 0; mortal moon 19-19 0; ritual is 21-21 0"
 	if got := strings.Join(outline, "; "); got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
 	}

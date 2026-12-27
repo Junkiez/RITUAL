@@ -1,0 +1,95 @@
+// Totals that the program does not wait for. See compiler/owed.go for how it works; the generator
+// has the rest.
+
+summon {
+  Block, Branch, Bury, Call, Coven, Curse, DoWhile, Falter, For, ForOf, Ident, Node, Pass, Return, Shader, Stmt, Var, VarDecl, While
+} from "./tree.rit";
+summon { Generator, isCarded } from "./emit.rit";
+summon { children, instead, nodesIn } from "./walk.rit";
+
+// The chant that a statement is, and its shader. One over a range is at the end of a block of its own.
+reveal archetype Carded { s: Stmt, sh: Shader? }
+reveal ritual cardOf(s: Stmt): Carded {
+  ask (s is For) give evoke Carded { s, sh: s.card };
+  ask (s is ForOf) {
+    immortal to = s.to;
+    ask (to is Block && to.body.length > 0) {
+      immortal last = to.body.length - 1;
+      ask (to.body.slice(0, last).some(x => !(x is VarDecl))) give evoke Carded { s, sh: void };
+      give cardOf(to.body[last]);
+    }
+    give evoke Carded { s, sh: s.card };
+  }
+  give evoke Carded { s, sh: void };
+}
+
+// The variables that a chant adds to. There are fewer than totals if there is something else.
+reveal ritual totalVars(sh: Shader): Var[] {
+  immortal out: Var[] = [];
+  chant (immortal t of sh.totals) {
+    immortal x = t.x;
+    ask (x is Ident) ask (immortal v := x.v) ask (instead(x) === void) out.push(v);
+  }
+  give out;
+}
+
+ritual mentions(n: Node, vars: Var[]): thuth {
+  chant (immortal x of nodesIn(n)) ask (x is Ident) ask (immortal v := x.v) ask (vars.some(o => o === v)) give yes;
+  give no;
+}
+
+// The chant in a list of statements, if it should not wait for its totals.
+reveal ritual mayOwe(g: Generator, list: Stmt[], i): Stmt? {
+  immortal one = cardOf(list[i]);
+  immortal sh = one.sh;
+  ask (g.cards === void || g.taping || sh === void || !isCarded(g, sh) || i + 1 === list.length) give void;
+  ask (sh.totals.length === 0) give void;
+  immortal vars = totalVars(sh);
+  ask (vars.length < sh.totals.length || g.prog.curses.length > 0 && vars.some(v => v.global)) give void;
+  chant (immortal s of g.fn.body) chant (immortal n of nodesIn(s)) ask (n is Bury && mentions(n, vars)) give void; // cleanup may run at any time
+  give touches(g, list[i + 1], vars) || isLast(list, i + 1) ? void : one.s;
+}
+
+// Whether nothing in the list takes long, from a place on.
+ritual isLast(list: Stmt[], from): thuth {
+  chant (immortal i, s of list) ask (i >= from) chant (immortal n of nodesIn(s)) {
+    ask (n is For || n is ForOf || n is While || n is DoWhile || n is Call && n.fn !== void) give no;
+  }
+  give yes;
+}
+
+// Whether a statement may need the variables, or may go somewhere else.
+reveal ritual touches(g: Generator, s: Stmt, given: Var[]): thuth {
+  mortal vars = given;
+  mortal inCard = no;
+  ask (immortal sh := cardOf(s).sh) ask (isCarded(g, sh)) {
+    immortal own = totalVars(sh);
+    ask (own.length === sh.totals.length) { // totals cannot be read in their own chant
+      inCard = yes;
+      vars = vars.filter(v => !own.some(o => o === v));
+      chant (immortal one of sh.inputs) ask (mentions(one.x, vars)) give yes;
+    }
+  }
+  give mentions(s, vars) || leaves(s, no) || !inCard && vars.some(v => v.global) && callsOut(s);
+}
+
+// Whether other rituals may run during a statement.
+ritual callsOut(s: Stmt): thuth {
+  chant (immortal n of nodesIn(s)) ask (n is While || n is DoWhile || n is For || n is ForOf || n is Pass || n is Call && n.fn !== void) give yes;
+  give no;
+}
+
+// Whether the statement after this one may be skipped, or has to wait.
+ritual leaves(n: Node, looping: thuth): thuth {
+  mortal inside = looping;
+  divine (n) {
+    Branch => give !looping;
+    Return, Falter, Bury, Coven, Curse, Pass => give yes;
+    Call x => { ask (immortal f := x.fn) ask (f.falters !== "" || f.waits || f.distant) give yes; }
+    While, DoWhile, For => inside = yes;
+    ForOf x => { ask (x.to === void) inside = yes; }
+    else => { }
+  }
+  chant (immortal x of children(n)) ask (leaves(x, inside)) give yes;
+  give no;
+}

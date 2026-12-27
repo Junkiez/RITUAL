@@ -22,7 +22,7 @@ const (
 	carefully = 256 * groupSize       // how many the first time, when nobody knows how long they take
 	pause     = 50 * time.Millisecond // how long the card may work before it looks around
 	maxChants = 256                   // that stay compiled
-	maxSpare  = 16
+	maxSpare  = 64
 )
 
 // chants is what the card keeps for chants with @gpu.
@@ -30,13 +30,28 @@ type chants struct {
 	known map[string]*chant
 	have  []kept // buffers, which stay for a while
 	spare []kept // those that lists had
+	batch batch  // see works.go
+	sent  []*sentChant
+	seen  int // of how many of those it is known how they went
+
 }
 
 type chant struct {
 	pipeline *wgpu.ComputePipeline
 	layout   *wgpu.BindGroupLayout
 	rate     float64 // rounds for each second
+	draw     *drawing
+	room     int // which of tapes it needs
 }
+
+// tapes says how many rounds at once share how many bytes for their steps on the way back of a
+// gradient. If that is not enough for some, the next one is.
+var tapes = []struct {
+	rounds int
+	size   uint64
+}{{16384, 64 << 20}, {4096, 64 << 20}, {1024, 64 << 20}, {1024, 256 << 20}, {256, 256 << 20}, {64, 256 << 20}, {64, 1 << 30}}
+
+var errTape = errors.New("a round takes more steps than there is room for")
 
 type kept struct {
 	buffer *wgpu.Buffer
@@ -45,10 +60,19 @@ type kept struct {
 }
 
 // list is what a program has on the card; see host/cards.go.
-type list struct{ kept }
+type list struct {
+	kept
+	lost error // why there is nothing in it
+}
 
 // newList takes a buffer that nobody needs anymore, or makes one.
 func (c *Card) newList(size uint64) (kept, error) {
+	k, _, err := c.takeList(size)
+	return k, err
+}
+
+// takeList also says whether something was in it before.
+func (c *Card) takeList(size uint64) (kept, bool, error) {
 	best := -1
 	for i, k := range c.chants.spare {
 		if k.size >= size && k.size <= 2*size+4096 && (best < 0 || k.size < c.chants.spare[best].size) {
@@ -58,19 +82,22 @@ func (c *Card) newList(size uint64) (kept, error) {
 	if best >= 0 {
 		k := c.chants.spare[best]
 		c.chants.spare = append(c.chants.spare[:best], c.chants.spare[best+1:]...)
-		return k, nil
+		return k, true, nil
 	}
-	return c.makeBuffer(size, listUsage)
+	k, err := c.makeBuffer(size, listUsage)
+	return k, false, err
 }
 
 // put away a buffer for the next list.
-func (c *chants) put(k kept) {
+func (c *Card) put(k kept) {
+	s := &c.chants
 	if k.buffer != nil {
-		c.spare = append(c.spare, k)
+		s.spare = append(s.spare, k)
 	}
-	if len(c.spare) > maxSpare {
-		c.spare[0].destroy()
-		c.spare = c.spare[1:]
+	if len(s.spare) > maxSpare {
+		c.flush() // what waits may need it
+		s.spare[0].destroy()
+		s.spare = s.spare[1:]
 	}
 }
 
@@ -86,12 +113,53 @@ func (c *Card) Free(held any) {
 	if l, ok := held.(*list); ok {
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		c.chants.put(l.kept)
+		c.put(l.kept)
 		l.kept = kept{}
 		if c.timer != nil {
 			c.timer.Reset(idle)
 		}
 	}
+}
+
+// Copy is for host.Chanter.
+func (c *Card) Copy(held any, size int) (copied any, err error) {
+	l, ok := held.(*list)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !ok || l.buffer == nil {
+		return nil, errors.New("the list is gone")
+	}
+	c.flush()
+	if l.lost != nil {
+		return nil, l.lost
+	}
+	defer c.timer.Reset(idle)
+	defer func() {
+		if r := recover(); r != nil {
+			c.failures, copied, err = 3, nil, fmt.Errorf("%v", r)
+		}
+	}()
+	var to kept
+	err = c.try(func() (err error) {
+		if to, err = c.newList(roundUp(size)); err != nil {
+			return err
+		}
+		encoder := c.device.CreateCommandEncoder(nil)
+		encoder.CopyBufferToBuffer(l.buffer, 0, to.buffer, 0, roundUp(size))
+		commands := encoder.Finish(nil)
+		encoder.Release()
+		if commands == nil {
+			return errors.New("the work was refused")
+		}
+		c.queue.Submit(commands)
+		commands.Release()
+		return nil
+	})
+	if err != nil {
+		c.put(to)
+		return nil, err
+	}
+	return &list{kept: to}, nil
 }
 
 // Read is for host.Chanter.
@@ -102,6 +170,11 @@ func (c *Card) Read(held any, to []byte) (err error) {
 	if !ok || l.buffer == nil {
 		return errors.New("the list is gone")
 	}
+	c.flush()
+	if l.lost != nil {
+		return l.lost
+	}
+	c.chants.batch.ahead = 0
 	if len(to) == 0 {
 		return nil
 	}
@@ -136,13 +209,13 @@ func (c *Card) Read(held any, to []byte) (err error) {
 	}
 	err = c.try(func() error {
 		c.queue.Submit(commands)
-		return result.MapAsync(c.device, wgpu.MapModeRead, 0, size)
+		return c.mapBack(result, size)
 	})
 	if err != nil {
 		return err
 	}
 	defer result.Unmap()
-	from := result.GetMappedRange(0, size)
+	from := mapped(result, size)
 	if from == nil {
 		return errors.New("the result cannot be read")
 	}
@@ -150,7 +223,28 @@ func (c *Card) Read(held any, to []byte) (err error) {
 	return nil
 }
 
+// mapBack lets this program read a buffer that work which was sent has written.
+//
+// Without waiting for the card first, the library now and then says that the buffer is there
+// while its last numbers are still those of the read before. See TestReadBack.
+func (c *Card) mapBack(b *wgpu.Buffer, size uint64) error {
+	c.device.Poll(true)
+	return b.MapAsync(c.device, wgpu.MapModeRead, 0, size)
+}
+
+// mapped returns the memory of a buffer after mapBack. The processor may still have cached some
+// of what was there the last time, and with some drivers it does not notice that the card has
+// written there since; then a few numbers would be old ones.
+func mapped(b *wgpu.Buffer, size uint64) unsafe.Pointer {
+	from := b.GetMappedRange(0, size)
+	if from != nil {
+		dropLines(from, uintptr(size))
+	}
+	return from
+}
+
 func (c *chants) free() {
+	c.batch.inputs = nil
 	for _, k := range c.spare {
 		k.destroy()
 	}
@@ -159,6 +253,11 @@ func (c *chants) free() {
 		k.destroy()
 	}
 	c.have = nil
+	for _, p := range c.known {
+		if p.draw != nil {
+			p.draw.free()
+		}
+	}
 }
 
 const (
@@ -196,23 +295,28 @@ func (c *Card) makeBuffer(size uint64, usage gputypes.BufferUsage) (kept, error)
 }
 
 // compiled returns the program for a chant; one that does not compile has no pipeline.
-func (c *Card) compiled(code string) *chant {
+func (c *Card) compiled(library, code string) *chant {
 	if known := c.chants.known[code]; known != nil {
 		return known
 	}
 	if c.chants.known == nil || len(c.chants.known) >= maxChants {
+		c.flush()
 		for _, old := range c.chants.known {
 			if old.pipeline != nil {
 				old.layout.Release()
 				old.pipeline.Release()
+			}
+			if old.draw != nil {
+				old.draw.free()
+				old.draw.pipeline.Release()
 			}
 		}
 		c.chants.known = map[string]*chant{}
 	}
 	out := &chant{}
 	c.chants.known[code] = out
-	err := c.try(func() error {
-		module := c.device.CreateShaderModuleWGSL(shader.Chant + code)
+	err := c.try(func() (err error) {
+		module := c.device.CreateShaderModuleWGSL(library + code)
 		if module == nil {
 			return errors.New("the shader does not compile")
 		}
@@ -222,7 +326,8 @@ func (c *Card) compiled(code string) *chant {
 			return errors.New("the shader does not work")
 		}
 		out.layout = out.pipeline.GetBindGroupLayout(0)
-		return nil
+		out.draw, err = c.newDrawing(module, code)
+		return err
 	})
 	if err != nil {
 		out.pipeline = nil
@@ -232,6 +337,9 @@ func (c *Card) compiled(code string) *chant {
 }
 
 var lastError error // for the tests
+
+// LastError tells why the card could not do something, for tests.
+func LastError() error { return lastError }
 
 // Chant runs a chant with @gpu; see host.Chanter.
 func (c *Card) Chant(ctx context.Context, job *host.Chant) (ok bool) {
@@ -252,14 +360,20 @@ func (c *Card) Chant(ctx context.Context, job *host.Chant) (ok bool) {
 			c.failures, ok = 3, false
 		}
 	}()
-	program := c.compiled(job.Code)
-	if program.pipeline == nil {
+	program := c.compiled(shader.Chant, job.Code)
+	if program.pipeline == nil || job.Back != "" && c.compiled(shader.Chant, job.Back).pipeline == nil {
 		return false
 	}
+	c.flush()
 	err := c.chant(ctx, program, job)
+	for err == errTape && program.room+1 < len(tapes) {
+		program.room++
+		err = c.chant(ctx, program, job)
+	}
 	if err != nil {
 		lastError = err
 		if ctx.Err() == nil && !job.Fault {
+			c.look()
 			c.chants.free()
 		}
 	}
@@ -276,17 +390,31 @@ func (c *Card) chant(ctx context.Context, program *chant, job *host.Chant) (err 
 	var totals uint64
 	lists := make([]*list, len(job.Lists))
 	saved := make([]kept, len(job.Lists)) // copies of what the chant changes, until it has worked
+	var sums *list                        // the totals, if nobody waits
 	defer func() {
 		if r := recover(); r != nil {
 			c.failures, err = 3, fmt.Errorf("%v", r)
 		}
 		worked := err == nil
+		if worked && job.Sent {
+			c.chants.sent = append(c.chants.sent, &sentChant{job, lists, saved, fresh(job), sums})
+			if sums != nil {
+				job.Held = sums
+			}
+			for i, l := range lists {
+				job.Lists[i].Held = l
+			}
+			return
+		}
+		if sums != nil {
+			c.put(sums.kept)
+		}
 		for i, l := range lists {
 			switch {
 			case l == nil:
 			case worked:
 				job.Lists[i].Held = l
-				c.chants.put(saved[i])
+				c.put(saved[i])
 			case job.Lists[i].Held == nil:
 				l.destroy()
 			case saved[i].buffer != nil:
@@ -313,12 +441,15 @@ func (c *Card) chant(ctx context.Context, program *chant, job *host.Chant) (err 
 			size := roundUp(l.Size)
 			if l.Held != nil {
 				lists[i] = l.Held.(*list)
+				if lists[i].lost != nil {
+					return lists[i].lost
+				}
 			} else {
 				b, err := c.newList(size)
 				if err != nil {
 					return err
 				}
-				lists[i] = &list{b}
+				lists[i] = &list{kept: b}
 				if len(l.Data) > 0 {
 					c.queue.WriteBuffer(b.buffer, 0, l.Data)
 				}
@@ -334,6 +465,20 @@ func (c *Card) chant(ctx context.Context, program *chant, job *host.Chant) (err 
 		if err != nil {
 			return err
 		}
+		if job.Tape {
+			size := min(tapes[program.room].size, c.limit&^15)
+			tape, err := c.chantBuffer(6, size, listUsage)
+			if err != nil {
+				return err
+			}
+			entries = append(entries, wgpu.BufferBindingEntry(uint32(len(entries)), tape, 0, size))
+		}
+		if program.draw != nil {
+			if err := c.fit(program.draw, job.Inputs); err != nil {
+				return err
+			}
+			entries = append(entries, wgpu.TextureBindingEntry(uint32(len(entries)), program.draw.views[0]))
+		}
 		group = c.device.CreateBindGroupSimple(program.layout, entries)
 		if group == nil {
 			return errors.New("the buffers do not fit the shader")
@@ -347,6 +492,27 @@ func (c *Card) chant(ctx context.Context, program *chant, job *host.Chant) (err 
 		return err
 	}
 
+	later := job.Later
+	var flags *wgpu.Buffer
+	if later {
+		if c.unseen() >= mostFlags {
+			c.look()
+		}
+		err := c.try(func() (err error) {
+			if len(job.Totals) > 0 {
+				k, err := c.newList(roundUp(4 * len(job.Totals)))
+				if err != nil {
+					return err
+				}
+				sums = &list{kept: k}
+			}
+			flags, err = c.chantBuffer(4, 4*mostFlags, listUsage)
+			return err
+		})
+		if err != nil {
+			return err
+		}
+	}
 	for first := 0; first < job.Count; {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -355,7 +521,11 @@ func (c *Card) chant(ctx context.Context, program *chant, job *host.Chant) (err 
 		if program.rate > 0 {
 			n = max(groupSize, int(min(program.rate*pause.Seconds(), mostOnce))/groupSize*groupSize)
 		}
+		if job.Tape {
+			n = min(n, tapes[program.room].rounds)
+		}
 		n = min(n, job.Count-first)
+		last := first+n >= job.Count
 		start := time.Now()
 		var commands *wgpu.CommandBuffer
 		err := c.try(func() error {
@@ -369,13 +539,27 @@ func (c *Card) chant(ctx context.Context, program *chant, job *host.Chant) (err 
 					encoder.CopyBufferToBuffer(lists[i].buffer, 0, s.buffer, 0, roundUp(job.Lists[i].Size))
 				}
 			}
+			if program.draw != nil && first == 0 {
+				i := program.draw.corners
+				corners, err := program.draw.draw(c, encoder, lists[i].buffer, job.Lists[i].Size)
+				if err != nil {
+					encoder.Release()
+					return err
+				}
+				defer corners.Release()
+			}
 			pass := encoder.BeginComputePass(nil)
 			pass.SetPipeline(program.pipeline)
 			pass.SetBindGroup(0, group, nil)
 			pass.DispatchWorkgroups(uint32((n+groupSize-1)/groupSize), 1, 1)
 			pass.End()
 			pass.Release()
-			if first+n >= job.Count {
+			if last && later {
+				encoder.CopyBufferToBuffer(out, 0, flags, uint64(4*c.unseen()), 4)
+				if sums != nil {
+					encoder.CopyBufferToBuffer(out, 4, sums.buffer, 0, uint64(4*len(job.Totals)))
+				}
+			} else if last {
 				encoder.CopyBufferToBuffer(out, 0, result, 0, totals)
 			}
 			commands = encoder.Finish(nil)
@@ -394,11 +578,17 @@ func (c *Card) chant(ctx context.Context, program *chant, job *host.Chant) (err 
 		err = c.try(func() error {
 			c.queue.Submit(commands)
 			commands.Release()
-			c.device.Poll(true)
+			if !later || !last { // the card has to look around in between
+				c.device.Poll(true)
+			}
 			return nil
 		})
 		if err != nil {
 			return err
+		}
+		if later && last {
+			job.Sent = true
+			return nil
 		}
 		first += n
 		// A few rounds say little, because starting takes time as well.
@@ -407,15 +597,18 @@ func (c *Card) chant(ctx context.Context, program *chant, job *host.Chant) (err 
 		}
 	}
 
-	if err := c.try(func() error { return result.MapAsync(c.device, wgpu.MapModeRead, 0, totals) }); err != nil {
+	if err := c.try(func() error { return c.mapBack(result, totals) }); err != nil {
 		return err
 	}
 	defer result.Unmap()
-	from := result.GetMappedRange(0, totals)
+	from := mapped(result, totals)
 	if from == nil {
 		return errors.New("the result cannot be read")
 	}
 	words := unsafe.Slice((*uint32)(from), totals/4)
+	if job.Tape && words[0] == 2 {
+		return errTape
+	}
 	if words[0] != 0 {
 		job.Fault = true
 		return errors.New("a round found something that only the processor can deal with")

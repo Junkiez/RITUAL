@@ -5,7 +5,7 @@ summon { Pos, Token } from "./lexer.rit";
 
 reveal archetype Param { name: words, t: words, pos: Pos }
 
-reveal archetype Runes { name: words, names: words[] }
+reveal archetype Glyph { name: words, names: words[] }
 reveal archetype Archetype {
   name: words, pos: Pos, fields: Param[],
   charms: Charm[],
@@ -57,14 +57,15 @@ reveal archetype Func {
   charmPos: Pos?,        // of a ready-made enchantment, whose own positions mean nothing
   charm: words,          // where a wrapper comes from, for messages
   op: words,             // for a sigil: its operator
-  kind: words            // "ward" or "curse", or "archetype" for one that makes it; otherwise it is a ritual
+  kind: words,           // "ward", "curse" or "runes", or "archetype" for one that makes it; otherwise it is a ritual
+  runes_: words[], runeLocals: words // instructions, see runes.rit
 }
 
 reveal ritual makeFunc(name: words, pos: Pos): Func {
   give evoke Func {
     name, pos, params: [], result: "void", body: [], exported: no, declared: no, from: "", falters: "", distant: no, waits: no, explicitResult: no,
     vars: [], outer: void, captures: [], hint: "", given: no, never: no, stops: no, recurs: no, locals: [], user: 0, id: 0, watched: void,
-    relic: void, charms: [], inner: void, hidden: no, charmPos: void, charm: "", op: "", kind: "",
+    relic: void, charms: [], inner: void, hidden: no, charmPos: void, charm: "", op: "", kind: "", runes_: [], runeLocals: "",
   };
 }
 
@@ -96,8 +97,8 @@ reveal archetype FieldInit { name: words, pos: Pos, value: Expr, index }
 reveal archetype ArchetypeLit { pos: Pos, t: words, to: words, from: words, swap: Flow?, done: thuth, name: words, fields: FieldInit[], bare: thuth } // bare: inside of the enchantments
 reveal archetype Ident { pos: Pos, t: words, to: words, from: words, swap: Flow?, done: thuth, name: words, v: Var? }
 // In these three, "call" is what a sigil makes of the operator.
-reveal archetype Unary { pos: Pos, t: words, to: words, from: words, swap: Flow?, done: thuth, op: words, x: Expr, call: Call? }
-reveal archetype Binary { pos: Pos, t: words, to: words, from: words, swap: Flow?, done: thuth, op: words, l: Expr, r: Expr, call: Call? }
+reveal archetype Unary { pos: Pos, t: words, to: words, from: words, swap: Flow?, done: thuth, op: words, x: Expr, call: Call?, now: thuth }
+reveal archetype Binary { pos: Pos, t: words, to: words, from: words, swap: Flow?, done: thuth, op: words, l: Expr, r: Expr, call: Call?, now: thuth }
 reveal archetype Assign { pos: Pos, t: words, to: words, from: words, swap: Flow?, done: thuth, op: words, target: Expr, value: Expr, call: Call? }
 reveal archetype Logical { pos: Pos, t: words, to: words, from: words, swap: Flow?, done: thuth, op: words, l: Expr, r: Expr, cond: thuth }
 reveal archetype Ternary { pos: Pos, t: words, to: words, from: words, swap: Flow?, done: thuth, cond: Expr, yea: Expr, nay: Expr }
@@ -105,9 +106,10 @@ reveal archetype Update { pos: Pos, t: words, to: words, from: words, swap: Flow
 reveal archetype Call {
   pos: Pos, t: words, to: words, from: words, swap: Flow?, done: thuth, callee: Expr, args: Expr[],
   fn: Func?, flow: Flow?, builtin: words, // one of these says what it does
-  piped: thuth                            // written as x |> f
+  piped: thuth,                           // written as x |> f
+  now: thuth                              // like in the two before, whether the card has to give back the value at once; see cards.rit
 }
-reveal archetype Member { pos: Pos, t: words, to: words, from: words, swap: Flow?, done: thuth, x: Expr, name: words, rune, field, flow: Flow?, lanes: number[] } // of a small vector, such as 0 for v.x
+reveal archetype Member { pos: Pos, t: words, to: words, from: words, swap: Flow?, done: thuth, x: Expr, name: words, glyph, field, flow: Flow?, lanes: number[] } // of a small vector, such as 0 for v.x
 reveal archetype Index { pos: Pos, t: words, to: words, from: words, swap: Flow?, done: thuth, x: Expr, i: Expr, more: Expr[], make: words, flat: thuth, adds: thuth }
 reveal archetype Is { pos: Pos, t: words, to: words, from: words, swap: Flow?, done: thuth, x: Expr, name: words, kind: words, tag }
 // The tokens of the body are kept to parse it again: from start up to end.
@@ -136,7 +138,12 @@ reveal archetype Held { pos: Pos, t: words, to: words, from: words, swap: Flow?,
 // Where the generator finds a value: in a local, a variable, a field of the archetype in a
 // local, or an element of the array in a local. With a lane that is not -1, it is a number
 // in the small vector there.
-reveal spirit Place { InLocal, InVar, InField, InArray }
+reveal spirit Place { InLocal, InTotal, InVar, InField, InArray, InWord, InCount, InAddress, InFields }
+reveal archetype InWord { at, more, by } // a whole number at an address, with some more, multiplied
+reveal archetype InCount { at, by }      // a whole number in a local, multiplied
+reveal archetype InAddress { at }        // a list that is there
+reveal archetype InFields { x: Expr, of_: Member } // the words in a field of each archetype in a list
+reveal archetype InTotal { at, cell } // the same as InLocal, but this is an address with the cell, or 0
 reveal archetype InLocal { at, cell } // -1 without a cell; see "Gradients" in generator.rit
 reveal archetype InVar { v: Var, lane }
 reveal archetype InField { at, t: words, offset, lane }
@@ -153,14 +160,14 @@ reveal ritual templateLit(pos: Pos): TemplateLit { give evoke TemplateLit { pos,
 reveal ritual arrayLit(pos: Pos, elems: Expr[]): ArrayLit { give evoke ArrayLit { pos, t: "", to: "", from: "", swap: void, done: no, elems, dims: void }; }
 reveal ritual archetypeLit(pos: Pos, name: words): ArchetypeLit { give evoke ArchetypeLit { pos, t: "", to: "", from: "", swap: void, done: no, name, fields: [], bare: no }; }
 reveal ritual ident(pos: Pos, name: words): Ident { give evoke Ident { pos, t: "", to: "", from: "", swap: void, done: no, name, v: void }; }
-reveal ritual unary(pos: Pos, op: words, x: Expr): Unary { give evoke Unary { pos, t: "", to: "", from: "", swap: void, done: no, op, x, call: void }; }
-reveal ritual binary(pos: Pos, op: words, l: Expr, r: Expr): Binary { give evoke Binary { pos, t: "", to: "", from: "", swap: void, done: no, op, l, r, call: void }; }
+reveal ritual unary(pos: Pos, op: words, x: Expr): Unary { give evoke Unary { pos, t: "", to: "", from: "", swap: void, done: no, op, x, call: void, now: no }; }
+reveal ritual binary(pos: Pos, op: words, l: Expr, r: Expr): Binary { give evoke Binary { pos, t: "", to: "", from: "", swap: void, done: no, op, l, r, call: void, now: no }; }
 reveal ritual assign(pos: Pos, op: words, target: Expr, value: Expr): Assign { give evoke Assign { pos, t: "", to: "", from: "", swap: void, done: no, op, target, value, call: void }; }
 reveal ritual logical(pos: Pos, op: words, l: Expr, r: Expr): Logical { give evoke Logical { pos, t: "", to: "", from: "", swap: void, done: no, op, l, r, cond: no }; }
 reveal ritual ternary(pos: Pos, cond: Expr, yea: Expr, nay: Expr): Ternary { give evoke Ternary { pos, t: "", to: "", from: "", swap: void, done: no, cond, yea, nay }; }
 reveal ritual update(pos: Pos, op: words, prefix: thuth, target: Expr): Update { give evoke Update { pos, t: "", to: "", from: "", swap: void, done: no, op, prefix, target }; }
-reveal ritual makeCall(pos: Pos, callee: Expr, args: Expr[]): Call { give evoke Call { pos, t: "", to: "", from: "", swap: void, done: no, callee, args, fn: void, flow: void, builtin: "", piped: no }; }
-reveal ritual member(pos: Pos, x: Expr, name: words): Member { give evoke Member { pos, t: "", to: "", from: "", swap: void, done: no, x, name, rune: -1, field: -1, flow: void, lanes: [] }; }
+reveal ritual makeCall(pos: Pos, callee: Expr, args: Expr[]): Call { give evoke Call { pos, t: "", to: "", from: "", swap: void, done: no, callee, args, fn: void, flow: void, builtin: "", piped: no, now: no }; }
+reveal ritual member(pos: Pos, x: Expr, name: words): Member { give evoke Member { pos, t: "", to: "", from: "", swap: void, done: no, x, name, glyph: -1, field: -1, flow: void, lanes: [] }; }
 reveal ritual indexed(pos: Pos, x: Expr, i: Expr): Index { give evoke Index { pos, t: "", to: "", from: "", swap: void, done: no, x, i, more: [], make: "", flat: no, adds: no }; }
 reveal ritual isA(pos: Pos, x: Expr, name: words): Is { give evoke Is { pos, t: "", to: "", from: "", swap: void, done: no, x, name, kind: "", tag: 0 }; }
 reveal ritual makePass(pos: Pos, fn: Func, args: number[]): Pass { give evoke Pass { pos, t: "", to: "", from: "", swap: void, done: no, fn, args, vars: [] }; }
@@ -195,8 +202,11 @@ reveal archetype Divine { pos: Pos, x: Expr, kinds: Param[], values: Expr[], not
 // "outer" is how many variables there are before the body.
 reveal archetype While { cond: Expr, body: Stmt, outer }
 reveal archetype DoWhile { body: Stmt, cond: Expr, outer }
-reveal archetype For { init: Stmt?, cond: Expr?, post: Expr?, body: Stmt, outer, gpu: Pos?, card: Shader? } // gpu, card: as in ForOf
-reveal archetype ForOf { index: Declarator?, decl: Declarator, fixed: thuth, x: Expr, body: Stmt, to: Stmt?, outer, gpu: Pos?, card: Shader? } // gpu: of "@gpu" in front of it, see gpu.rit; card: how the graphics card does it
+reveal archetype For { init: Stmt?, cond: Expr?, post: Expr?, body: Stmt, outer, gpu: Pos?, card: Shader?, paint: Painting? } // gpu, card, paint: as in ForOf
+reveal archetype ForOf { index: Declarator?, decl: Declarator, fixed: thuth, x: Expr, body: Stmt, to: Stmt?, outer, gpu: Pos?, card: Shader?, paint: Painting? } // gpu: of "@gpu" in front of it, see gpu.rit; card: how the graphics card does it
+// What it needs for shapes in order; see shapes.rit. The font is for letters or stamps, "codes" and
+// "codesOf" are for words, "empty" is a picture, and the last two are for a number of shapes that is not fixed.
+reveal archetype Painting { notes: Call, paint: Call, font: Call?, codes: Call?, codesOf: Call?, empty: Call?, counts: Call?, starts: Call? }
 reveal archetype Return { pos: Pos, x: Expr? }
 reveal archetype Doom { x: Expr }
 reveal archetype Falter { pos: Pos, x: Expr }
@@ -209,13 +219,33 @@ reveal ritual declarator(name: words, pos: Pos, t: words, start: Expr?): Declara
 // ---- Shaders; see shaders.rit ----
 
 // "over" is the list that the chant goes over; otherwise it is "count".
-reveal archetype Shader { code: words, words_, inputs: Input[], lists: Listing[], totals: Tally[], alone: number[], over: Held?, count: For?, step }
+reveal archetype Shader { code: words, words_, inputs: Input[], lists: Listing[], totals: Tally[], columns: Column[], draw: words, corners: Listing?, alone: number[], over: Held?, count: For?, step, starts: Listing?, counts: Shader?, font: Listing?, stamps: Expr[], stamped: words[], learns: Shader?, back: Backward? }
+// "starts" says where the notes of each round start, if their number is not fixed, and "counts" is the
+// shader that counts them; there, "starts" is for the numbers. The stamps are pictures, with their names.
+// Learns is the shader for the way back of a gradient, and back is what such a one has besides.
 // "kind" is one of WGSL, or "address". With "sure", there is no need to look whether it is a whole number.
-reveal archetype Input { x: Expr, key: words, kind: words, word, sure: thuth }
+// For the way back: "on" is the word that says whether it depends on what is learned, or 0, and "first"
+// its first float among those of the inputs.
+reveal archetype Input { x: Expr, key: words, kind: words, word, sure: thuth, on, first }
 // "code" says how the program stores the elements.
-reveal archetype Listing { x: Expr, key: words, name: words, elem_: words, code: words, rank, word, write: thuth, adds: thuth, plain: thuth, fields: FieldUse[] }
-reveal archetype FieldUse { index, at, code: words, write: thuth }
+// A chant in the chant that became a part of the number of a round, see nests.rit. The word says where
+// the shader finds how many rounds it has.
+reveal archetype Column { from: Expr, to: Expr, op: words, step, word }
+reveal archetype Listing { x: Expr, key: words, name: words, elem_: words, code: words, rank, word, write: thuth, adds: thuth, plain: thuth, enters: thuth, moves: thuth, old, vision: Expr?, room, picks: Expr?, picked: Member?, fields: FieldUse[] }
+// In a listing, "enters" means that rounds put floats there that learn, and "moves" that others may get into
+// it before the way back, which then needs a copy. "old" is the word that says which copy of the host this
+// is, or 0. With a vision, it has notes of shapes for that one, and so much room for each round; see
+// shapes.rit. With picks, it is for the words from a field of the archetypes there.
+reveal archetype FieldUse { index, at, code: words, write: thuth, reads: thuth }
 reveal archetype Tally { x: Expr, key: words, name: words, kind: words }
+// See backward.rit. "inputs" is where rounds add for the inputs, which have that many floats.
+reveal archetype Backward { seeds: Seed[], grads: Grad[], inputs: Listing?, floats }
+reveal archetype Seed { key: words, word, lanes }         // tells the shader how the loss changes with a total
+// The gradient of a list. The word has how many copies there are, or 0. For archetypes, it has the fields, with so many lanes.
+reveal archetype Grad { from: Listing, to: Listing?, on, fields: FieldCell[], lanes }
+// The index is -1 for the elements of a list of float4x4. With "kept", it gets other values elsewhere,
+// so the program has to note its cells.
+reveal archetype FieldCell { index, at, lanes, enters: thuth, kept: thuth }
 
 // ---- The program ----
 
@@ -228,7 +258,7 @@ reveal archetype Imported { name: Token, here: Token }
 reveal archetype Summons { file, end, names: Imported[] }
 reveal archetype SourceFile {
   path: words, toks: Token[],
-  types: tome<words, words>,    // names of its archetypes and runes -> their names in the whole program
+  types: tome<words, words>,    // names of its archetypes and glyphs -> their names in the whole program
   declared: tome<words, thuth>, // its names -> whether they are revealed
   links: tome<words, Link>,     // what it summons, by its name here
   summons: tome<number, Summons>,
@@ -236,10 +266,10 @@ reveal archetype SourceFile {
 }
 
 reveal archetype Program {
-  runes: Runes[], archetypes: Archetype[], spirits: Spirit[], funcs: Func[], curses: Curse[], main: Func,
+  glyphs: Glyph[], archetypes: Archetype[], spirits: Spirit[], funcs: Func[], curses: Curse[], main: Func,
   enchantments: tome<words, Enchantment>, wards: tome<words, Func>, templates: tome<words, Template[]>,
   ready,                        // the file with the ready-made rituals, or 0 if they are not needed
-  runeNames: tome<words, thuth>,
+  glyphNames: tome<words, thuth>,
   kinds: words[],               // archetypes that belong to a spirit
   tags: tome<words, number>,    // their places in kinds, from 1 on
   files: SourceFile[], sources: tome<words, words>, warnings: words[],
@@ -249,7 +279,7 @@ reveal archetype Program {
 reveal ritual newProgram(): Program {
   immortal main = makeFunc("$main", evoke Pos { line: 1, col: 1, file: 0 });
   give evoke Program {
-    runes: [], archetypes: [], spirits: [], funcs: [], curses: [], main, enchantments: {}, wards: {}, templates: {},
-    ready: 0, runeNames: {}, kinds: [], tags: {}, files: [], sources: {}, warnings: [], warded: no,
+    glyphs: [], archetypes: [], spirits: [], funcs: [], curses: [], main, enchantments: {}, wards: {}, templates: {},
+    ready: 0, glyphNames: {}, kinds: [], tags: {}, files: [], sources: {}, warnings: [], warded: no,
   };
 }

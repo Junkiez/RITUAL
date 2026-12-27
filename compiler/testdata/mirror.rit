@@ -5,7 +5,7 @@ archetype Party { name: words, places: Point[], leader: Point, note: words?, nex
 archetype Circle { r: number, at: Point }
 archetype Square { side: number }
 spirit Shape { Circle, Square }
-runes Mood { calm, wild }
+glyph Mood { calm, wild }
 archetype Net { w: matrix, b: vector, bytes: byte[], mood: Mood }
 archetype Link { id: number, to: Link?, all: Link[] }
 

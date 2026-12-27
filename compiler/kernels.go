@@ -85,8 +85,28 @@ func (g *generator) kernel(name string) int {
 	return i
 }
 
+// callLoose is callKernel for operands of which the bits say whether nobody else has them.
+func (g *generator) callLoose(loose int, format string, args ...any) {
+	if g.cards != nil && !g.taping {
+		g.loose = loose
+	}
+	g.callKernel(format, args...)
+	g.loose = 0
+}
+
 func (g *generator) callKernel(format string, args ...any) {
 	name := fmt.Sprintf(format, args...)
+	if loose := g.loose; g.cards != nil && carded(name) {
+		g.loose = 0
+		if _, ok := ruleOf(withoutCard(name)); ok && g.taping && !g.quiet {
+			name = "t:" + withoutCard(name)
+		} else {
+			name = fmt.Sprintf("c%d:%s", loose, name)
+		}
+		g.op("call", g.kernel(name))
+		g.made()
+		return
+	}
 	if g.taping && !g.quiet {
 		if _, ok := ruleOf(name); ok {
 			name = "t:" + name
@@ -110,6 +130,8 @@ func (g *generator) compileKernels() {
 			f = g.tapeFunction(atoi(id))
 		} else if id, ok := strings.CutPrefix(name, "door:"); ok {
 			f = g.door(atoi(id))
+		} else if id, ok := strings.CutPrefix(name, "redo:"); ok {
+			f = g.redoFunction(atoi(id))
 		} else if name == "ad_run" {
 			last = len(g.mod.funcs)
 		} else {
@@ -215,6 +237,18 @@ func isResized(name string) bool {
 var verbs = map[string]string{"add": "add", "sub": "subtract", "div": "divide", "mul": "multiply", "@": "multiply", "join": "join", "where": "choose from"}
 
 func (g *generator) kernelCode(name string) kernel {
+	if name[0] == 'c' && name[2] == ':' {
+		return g.cardKernel(name[3:], int(name[1]-'0'))
+	}
+	if name == "current" {
+		return g.currentKernel()
+	}
+	if name == "unneeded" {
+		return g.unneededKernel()
+	}
+	if k, ok := floatKernels[name]; ok {
+		return k
+	}
 	if k, ok := laneKernels(g, name); ok {
 		return k
 	}
@@ -505,6 +539,7 @@ func (g *generator) kernelCode(name string) kernel {
 			start #0 top start - memory.fill start =top`}
 	}
 	if k, ok := g.gradientKernels(part, rank); ok {
+		k.body = g.withCard(k.body)
 		return k
 	}
 	if k, ok := tensorKernels(g, part, rank); ok {

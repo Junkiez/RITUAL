@@ -158,7 +158,7 @@ func (c *checker) guarded(target Expr, pos Pos, after bool, change func(target E
 		} else {
 			f.Type = c.shared(c.spirits[kind], place).Type
 		}
-		m := &Member{exprBase: exprBase{Pos: place.Pos}, X: x, Name: f.Name, Rune: -1, Field: i, At: place.At}
+		m := &Member{exprBase: exprBase{Pos: place.Pos}, X: x, Name: f.Name, Glyph: -1, Field: i, At: place.At}
 		m.T = m.readFrom(f.Type)
 		return done(m)
 	}
@@ -174,7 +174,7 @@ func (c *checker) guarded(target Expr, pos Pos, after bool, change func(target E
 		if lane == "" {
 			return done(x)
 		}
-		m := &Member{exprBase: exprBase{Pos: target.position()}, X: done(x), Name: lane, Rune: -1, Field: -1}
+		m := &Member{exprBase: exprBase{Pos: target.position()}, X: done(x), Name: lane, Glyph: -1, Field: -1}
 		c.expr(m, "")
 		return done(m)
 	}

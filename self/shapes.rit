@@ -1,0 +1,251 @@
+// Shapes for which the order matters, in chants on the card. See compiler/shapes.go for how it
+// works.
+
+summon { Pos } from "./lexer.rit";
+summon { Assign, Binary, Call, DoWhile, Expr, For, ForOf, Func, Index, Listing, Member, Node, Shader, Stmt, Update, VarDecl, While, held, member } from "./tree.rit";
+summon { vision } from "./types.rit";
+summon { Checker, nowhere } from "./scope.rit";
+summon { nodesIn } from "./walk.rit";
+summon { isSame, sets } from "./nests.rit";
+summon { constantOf, signedStep } from "./whole.rit";
+summon { textLines } from "./texts.rit";
+summon { input, noWay } from "./backward.rit";
+summon { Letters, Shading, Term, as_, cannot, elsewhere, emit, emitAll, lanesOf, listFor, nameOf, newListing, toCard } from "./shading.rit";
+
+reveal immortal mostNotes = 2 ** 21; // elements in a list of notes; more than that is for the processor
+reveal immortal mostStamps = 3;      // pictures that one chant can stamp
+immortal numberLength = 11;          // of the longest whole number, with its sign
+
+immortal inOrder = ["$line", "$circle", "$rectangle", "$dotBy", "$text", "$stamp", "$clear"];
+immortal adding = ["$lineAdd", "$circleAdd", "$rectangleAdd", "$dot"];
+
+// Whether a ritual draws a shape: 0 if not, 1 if it adds, and 2 if the order matters.
+reveal ritual draws(c: Checker, f: Func): number {
+  ask (c.prog.ready === 0 || f.pos.file !== c.prog.ready) give 0;
+  give inOrder.includes(f.name) ? 2 : adding.includes(f.name) ? 1 : 0;
+}
+
+// What is in a chant: shapes in order and others, pixels that get a color, text, pictures, and chants
+// without a fixed number of rounds.
+reveal archetype Drawing { ordered: thuth, adds: thuth, sets: thuth, text: thuth, stamp: thuth, open: thuth }
+
+// Finds out what a chant draws.
+reveal ritual drawingIn(c: Checker, chanted: Stmt): Drawing {
+  immortal d = evoke Drawing { ordered: no, adds: no, sets: no, text: no, stamp: no, open: no };
+  look(c, chanted, chanted, d, []);
+  give d;
+}
+ritual look(c: Checker, n: Node, chanted: Stmt, d: Drawing, seen: Func[]) {
+  chant (immortal x of nodesIn(n)) divine (x) {
+    While, DoWhile => d.open = yes;
+    ForOf l => { immortal s: Stmt = l; ask (l.to === void && s !== chanted) d.open = yes; }
+    For l => { immortal s: Stmt = l; ask (s !== chanted && turnsOf(l) === 0) d.open = yes; }
+    Assign e => { ask (pixelOf(e.target) !== void) d.sets = yes; }
+    Update e => { ask (pixelOf(e.target) !== void) d.sets = yes; }
+    Call e => { ask (immortal f := e.fn) {
+      immortal how = draws(c, f);
+      ask (how > 0) {
+        ask (how === 2) d.ordered = yes;
+        else d.adds = yes;
+        ask (f.name === "$text") d.text = yes;
+        ask (f.name === "$stamp") d.stamp = yes;
+      } else ask (!seen.some(o => o === f)) {
+        seen.push(f);
+        chant (immortal s of f.body) look(c, s, chanted, d, seen);
+      }
+    } }
+    else => { }
+  }
+}
+
+// e if it is a pixel of a vision. With a lane, that is one too.
+reveal ritual pixelOf(e: Expr): Index? {
+  immortal x: Expr = e is Member && e.lanes.length > 0 ? e.x : e;
+  ask (x is Index && x.more.length === 0) {
+    immortal m = x.x;
+    ask (m is Member && m.name === "pixels" && m.x.t === vision) give x;
+  }
+  give void;
+}
+
+reveal immortal open = "open"; // the number of shapes in a round is not fixed
+
+// The list with the shapes for a vision. Rounds that count have none.
+ritual notesOf(s: Shading, v: Term): Listing {
+  immortal key = "notes " + v.key;
+  ask (immortal of_ := s.counting) {
+    immortal i = of_.lists.findIndex(l => l.key === key);
+    ask (i >= 0) give newListing(held(nowhere, ""), key, `m${i}`, "float4", 1, 0);
+  }
+  immortal l = own(s, key, "float4[]");
+  l.write = yes;
+  l.vision = v.x;
+  give l;
+}
+// A list that only the program sees.
+reveal ritual own(s: Shading, key: words, t: words): Listing { give listFor(s, held(nowhere, t), key, t); }
+
+// Adds a shape with the parts of its three elements.
+reveal ritual note(s: Shading, v: Term, head: words, place: words, color: words) {
+  immortal l = notesOf(s, v);
+  more(s, l, 3);
+  ask (s.counting !== void) { emit(s, `${l.name}at += 3;`); give; }
+  immortal at = nameOf(s, "t");
+  emit(s, `let ${at} = ${l.name}at;`);
+  emit(s, `${l.name}at += 3;`);
+  emit(s, `${l.name}[${at}] = vec4f(${head});`);
+  emit(s, `${l.name}[${at} + 1] = vec4f(${place});`);
+  emit(s, `${l.name}[${at} + 2] = ${color};`);
+}
+
+// Makes room for n elements, or notes that the number is not fixed.
+ritual more(s: Shading, l: Listing, n) {
+  ask (s.times === 0 || n === 0) opens(s);
+  else s.room[l.name] = s.room.get(l.name, 0) + n * s.times;
+}
+reveal ritual opens(s: Shading) {
+  immortal p = s.painting;
+  ask (p === void || p.starts === void) cannot(s, "a shape in a chant like this" + toCard);
+  else ask (s.counting === void && !s.broken.has(open)) { s.broken[open] = yes; s.again = yes; }
+}
+
+// A field of a vision from outside.
+reveal ritual sizeIn(s: Shading, v: Term, name: words): Term {
+  immortal m = member(nowhere, v.x ?? held(nowhere, vision), name);
+  m.t = "number";
+  m.field = s.c.archetypes[vision].fields.findIndex(f => f.name === name);
+  give input(s, m, v.key + "." + name, yes);
+}
+
+// Notes a shape, unless f is something else or the shape can be added at once.
+reveal ritual drawn(s: Shading, f: Func, args: Term[]): thuth {
+  immortal drawing = draws(s.c, f);
+  ask (drawing === 0 || args[0].kind !== elsewhere) give no;
+  immortal v = args[0];
+  immortal known = "drawn " + v.key;
+  s.sets["shape " + v.key] = yes;
+  ask ((drawing === 2 || s.sets.has("set " + v.key)) && !s.broken.has(known)) { s.broken[known] = yes; s.again = yes; }
+  ask (!s.broken.has(known)) give no;
+  ask (s.back !== void) { cannot(s, noWay); give yes; }
+  immortal how = drawing === 2 ? as_(args[args.length - 1], "f32") : "1f";
+  mortal kind = 0;
+  mortal wide = "0f";
+  mortal color = "";
+  mortal to = "";
+  divine (f.name) {
+    "$clear" => {
+      note(s, v, "7f, 0f, 0f, 0f", `0f, 0f, ${as_(sizeIn(s, v, "wide"), "f32")}, ${as_(sizeIn(s, v, "high"), "f32")}`, args[1].code);
+      give yes;
+    }
+    "$text" => { textAt(s, v, args[1].code, as_(args[2], "f32"), args[3].letters, args[4].code, how); give yes; }
+    "$stamp" => {
+      mortal which = s.out.stamped.indexOf(args[1].key);
+      ask (which < 0) {
+        which = s.out.stamped.push(args[1].key) - 1;
+        s.out.stamps.push(args[1].x ?? held(nowhere, vision));
+      }
+      ask (which === mostStamps) cannot(s, `stamping more than ${mostStamps} pictures in one chant${toCard}`);
+      note(s, v, `6f, ${how}, 0f, ${which}f`, `${args[2].code}, ${args[3].code}`, "vec4f(1f)");
+      give yes;
+    }
+    "$line", "$lineAdd" => { to = args[2].code; wide = as_(args[3], "f32"); color = args[4].code; }
+    "$circle", "$circleAdd" => { kind = 1; to = `vec2f(${as_(args[2], "f32")})`; color = args[3].code; wide = as_(args[4], "f32"); }
+    "$rectangle", "$rectangleAdd" => { kind = 2; to = args[2].code; color = args[3].code; wide = as_(args[4], "f32"); }
+    else => { kind = 3; to = `vec2f(max(${as_(args[2], "f32")} / 2f, 1f))`; color = args[3].code; }
+  }
+  note(s, v, `${kind + 1}f, ${how}, ${wide}, 0f`, `${args[1].code}, ${to}`, color);
+  give yes;
+}
+
+// ---- Words; those that make them are in shaders.rit ----
+
+reveal ritual lettersOf(text: words, number: words, codes: Listing?, index: words): Letters {
+  give evoke Letters { text, number, codes, index, cond: "", first: [], second: [], yea: [], nay: [] };
+}
+
+// How many letters there are at most, or -1 if that is not fixed.
+ritual lengthOf(list: Letters[]): number {
+  mortal n = 0;
+  chant (immortal p of list) {
+    ask (p.codes !== void) give -1;
+    n += p.text.length + (p.number !== "" ? numberLength : 0);
+    ask (p.cond !== "") {
+      immortal a = lengthOf(p.yea);
+      immortal b = lengthOf(p.nay);
+      ask (a < 0 || b < 0) give -1;
+      n += Math.max(a, b);
+    }
+  }
+  give n;
+}
+
+// Notes the letters of a text.
+ritual textAt(s: Shading, v: Term, at: words, size: words, list: Letters[], color: words, how: words) {
+  immortal n = lengthOf(list);
+  ask (n === 0) give;
+  immortal l = notesOf(s, v);
+  more(s, l, Math.max(3 * n, 0));
+  ask (s.counting === void) {
+    immortal font = own(s, "$font", "float4[]");
+    font.plain = yes;
+    s.out.font = font;
+    immortal library = textLines.join("\n").split("L").join(l.name).split("F[").join(font.name + "[");
+    ask (!s.funcs.includes(library)) s.funcs.push(library);
+    emit(s, `${l.name}text(${at}, ${size}, ${color}, ${how});`);
+  }
+  spell(s, l, list);
+}
+ritual spell(s: Shading, l: Listing, list: Letters[]) {
+  immortal count = s.counting !== void;
+  chant (immortal p of list) {
+    immortal codes = p.codes;
+    ask (p.number !== "") emit(s, count ? `${l.name}at += ${3 * numberLength};` : `${l.name}number(${p.number});`);
+    else ask (codes !== void) {
+      immortal from = p.index === "" ? "0" : `${codes.name}[${p.index}]`;
+      immortal to = p.index === "" ? `u.a${codes.word}` : `${codes.name}[${p.index} + 1]`;
+      ask (count) { emit(s, `${l.name}at += 3 * (${to} - ${from});`); continue; }
+      immortal i = nameOf(s, "n");
+      emit(s, `for (var ${i} = ${from}; ${i} < ${to}; ${i}++) { ${l.name}letter(${codes.name}[${i}]); }`);
+    } else ask (p.cond !== "") {
+      emit(s, `if (${p.cond}) {`);
+      emitAll(s, p.first);
+      spell(s, l, p.yea);
+      emit(s, "} else {");
+      emitAll(s, p.second);
+      spell(s, l, p.nay);
+      emit(s, "}");
+    } else ask (count && p.text.length > 0) emit(s, `${l.name}at += ${3 * p.text.length};`);
+    else chant (immortal i := range(p.text.length)) emit(s, `${l.name}letter(${p.text.charCodeAt(i)});`);
+  }
+}
+
+// How many rounds a chant inside of another has, or 0 if that is not fixed.
+reveal ritual turnsOf(l: For): number {
+  immortal init = l.init;
+  immortal cond = l.cond;
+  immortal post = l.post;
+  ask (post === void || !(init is VarDecl) || !(cond is Binary) || init.decls.length !== 1 || ![">", "<", ">=", "<="].includes(cond.op)) give 0;
+  immortal own = init.decls[0].v;
+  immortal start = init.decls[0].start;
+  ask (own === void || start === void) give 0;
+  immortal by = signedStep(post);
+  immortal from = constantOf(start);
+  immortal to = constantOf(cond.r);
+  immortal target: Expr = post is Assign ? post.target : post is Update ? post.target : post;
+  ask (by === 0 || isNaN(from) || isNaN(to) || !isSame(cond.l, own) || !isSame(target, own) || sets(l.body, [own])) give 0;
+  immortal n = (to - from) / by;
+  give Math.min(Math.max(cond.op.length === 1 ? Math.ceil(n) : Math.floor(n) + 1, 1), mostNotes);
+}
+
+// Goes before the round: it says where the notes of each one start.
+reveal ritual startNotes(s: Shading): words {
+  mortal out = "";
+  immortal drawn_ = s.out.lists.filter(l => l.vision !== void);
+  immortal starts = s.out.starts;
+  chant (immortal i, l of drawn_) {
+    ask (starts !== void) { out += `${l.name}at = ${starts.name}[n * ${drawn_.length} + ${i}] * 3;\n`; continue; }
+    l.room = Math.min(s.room.get(l.name, 0), mostNotes);
+    out += `${l.name}at = n * ${l.room};\n`;
+  }
+  give out;
+}

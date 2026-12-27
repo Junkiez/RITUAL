@@ -51,14 +51,14 @@ export async function load(source, { host = {}, formats, log = console.log, minH
   const isPacked = (t) => /^((float|half|int|byte|tiny)\[,*\]|float4x4)$/.test(t);
   const stored = (t) => (baseOf(t) === "half" ? Uint16Array : packed(t)); // how the program has them
 
-  const isRunes = (type) => Object.hasOwn(types.runes, type);
+  const isGlyph = (type) => Object.hasOwn(types.glyphs, type);
 
   const kindOf = new WeakMap(); // which archetype of a spirit something is; see compiler/spirits.go
 
   // "seen" holds the archetypes already copied in this call, by address. It keeps
   // one archetype one object, and ends cycles.
   function lift(value, type, seen = new Map()) {
-    if (staleOnCard) look(type);
+    if (staleOnCard && !(isMovable(type) && currentList(value >>> 0, false))) look(type);
     if (type.endsWith("?")) return value === 0 ? null : lift(value, type.slice(0, -1), seen);
     if (types.spirits?.includes(type)) type = types.kinds[view().getUint32((value >>> 0) - 8, true) - 1];
     if (type === "boolean") return value !== 0;
@@ -89,7 +89,7 @@ export async function load(source, { host = {}, formats, log = console.log, minH
         elem === "number" ? mem.getFloat64(data + i * 8, true) : lift(read(data + i * size, elem), elem, seen));
     }
     if (isNumber(type) || type === "void") return value;
-    if (isRunes(type)) return types.runes[type][value];
+    if (isGlyph(type)) return types.glyphs[type][value];
     const ptr = value >>> 0;
     let archetype = seen.get(ptr);
     if (!archetype) {
@@ -110,6 +110,7 @@ export async function load(source, { host = {}, formats, log = console.log, minH
   let cardLost = false;
   let copied = 0; // ms that copying back has taken
   const kindsOf = new Map(); // the kinds in a value of each type
+  const isMovable = (type) => /^(number|float|half|int|byte|tiny|float[234])\[,*\]$/.test(type);
 
   // Here "seen" holds the address of each object, for each type it was used as.
   function lower(value, type, seen = new Map()) {
@@ -153,9 +154,9 @@ export async function load(source, { host = {}, formats, log = console.log, minH
     if (type === "number") return Number(value);
     if (isNumber(type)) return fit(Number(value), type);
     if (type === "void") return undefined;
-    if (!isRunes(type)) return lowerArchetype(value, type, seen);
-    const index = types.runes[type].indexOf(value);
-    if (index < 0) throw new TypeError(`"${value}" is not one of the ${type} runes (${types.runes[type].join(", ")})`);
+    if (!isGlyph(type)) return lowerArchetype(value, type, seen);
+    const index = types.glyphs[type].indexOf(value);
+    if (index < 0) throw new TypeError(`"${value}" is not one of the ${type} values (${types.glyphs[type].join(", ")})`);
     return index;
   }
 
@@ -231,7 +232,32 @@ export async function load(source, { host = {}, formats, log = console.log, minH
     return { type: "", ...value };
   }
 
+  // lowerPicture makes a vision of whatever a canvas can draw.
+  function lowerPicture(picture) {
+    let from = picture;
+    if (!(picture.data && picture.width)) {
+      if (picture instanceof Blob) throw new TypeError("a picture has to be ready: await createImageBitmap(file)");
+      const wide = picture.naturalWidth ?? picture.videoWidth ?? picture.displayWidth ?? picture.width;
+      const high = picture.naturalHeight ?? picture.videoHeight ?? picture.displayHeight ?? picture.height;
+      if (!(wide > 0 && high > 0) || !globalThis.OffscreenCanvas) throw new TypeError("expected a vision or a picture that has been loaded");
+      const context = new OffscreenCanvas(wide, high).getContext("2d");
+      context.drawImage(picture, 0, 0, wide, high);
+      from = context.getImageData(0, 0, wide, high);
+    }
+    const { data, width, height } = from;
+    const list = wasm.$alloc(12) >>> 0, at = wasm.$alloc(data.length * 4) >>> 0;
+    new Uint32Array(wasm.memory.buffer, list, 3).set([data.length / 4, data.length / 4, at]);
+    const to = new Float32Array(wasm.memory.buffer, at, data.length);
+    for (let i = 0; i < to.length; i++) to[i] = data[i] / 255;
+    const [first, second, third, size] = places("vision"), ptr = wasm.$alloc(size) >>> 0;
+    write(ptr + first, width, "int");
+    write(ptr + second, height, "int");
+    write(ptr + third, list, "float4[]");
+    return ptr;
+  }
+
   function lowerArchetype(value, type, seen) {
+    if (type === "vision" && value !== null && typeof value === "object" && !value.pixels) return lowerPicture(value);
     if (value === null || typeof value !== "object") throw new TypeError(`expected ${type === "artifact" ? "an artifact" : `a ${type} archetype`}, got ${value}`);
     if (!seen.has(type)) seen.set(type, new Map());
     const made = seen.get(type);
@@ -450,9 +476,9 @@ export async function load(source, { host = {}, formats, log = console.log, minH
       }
     }
     const isObject = value !== null && typeof value === "object" && !Array.isArray(value);
-    if (typeof value === "string" && isRunes(type)) {
-      if (types.runes[type].includes(value)) return value;
-      throw new Error(`${where}expected one of the ${type} runes (${types.runes[type].join(", ")})`);
+    if (typeof value === "string" && isGlyph(type)) {
+      if (types.glyphs[type].includes(value)) return value;
+      throw new Error(`${where}expected one of the ${type} values (${types.glyphs[type].join(", ")})`);
     }
     if (isObject && Object.hasOwn(types.archetypes, type)) {
       const archetype = {};
@@ -570,7 +596,7 @@ export async function load(source, { host = {}, formats, log = console.log, minH
     const heap = wasm["$.0"];
     const top = heap.value >>> 0;
     if (top < heapLimit) return;
-    fetchCard(0, -1); // lists are about to move
+    movedOnCard(heapStart, 0); // lists are about to move; nothing is on its way to the card
     // Positions below count 32-bit words from the start of the heap.
     new Uint32Array(wasm.memory.buffer, REGION, 2).fill(0); // no loop is running
     const old = new Uint32Array(wasm.memory.buffer, heapStart, (top - heapStart) / 4);
@@ -598,6 +624,7 @@ export async function load(source, { host = {}, formats, log = console.log, minH
         to = copy(at, l.header);
         out[to + 1] = room;
         out[to + 2] = heapStart + copy(data, l.words(length), l.words(room)) * 4;
+        cardMoves?.set(old[at + 2], out[to + 2]);
         if (l.elem) todo.push(to, l);
       } else if (l === FRAME) {
         // Nobody needs the variables of a ritual that has ended.
@@ -644,6 +671,7 @@ export async function load(source, { host = {}, formats, log = console.log, minH
 
     old.set(out.subarray(0, end));
     old.fill(0, end);
+    if (cardMoves) movedOnCard(heapStart, 1); // what is on the card has new addresses
     heap.value = heapStart + end * 4;
     heapLimit = minHeap && heapStart + end * 4 + Math.max(minHeap, end * 4);
   }
@@ -725,7 +753,15 @@ export async function load(source, { host = {}, formats, log = console.log, minH
     depth++;
     since = performance.now();
     try {
-      return fn();
+      try {
+        return fn();
+      } finally {
+        catchUp(); // an error in there was before whatever came after it
+        if (depth === 1) {
+          needed();
+          forgive();
+        }
+      }
     } catch (err) {
       upset = true;
       throw err;
@@ -763,7 +799,7 @@ export async function load(source, { host = {}, formats, log = console.log, minH
   // turn runs rituals whose slumber is over in the middle of a calculation.
   function turn() {
     const now = performance.now();
-    if (now - since < 10 || depth >= 50 || !(timers[0]?.due <= now)) return now;
+    if (now - since < 10 || depth >= 50 || redoing || !(timers[0]?.due <= now)) return now;
     const root = active;
     while (timers[0]?.due <= now) wake(timers[0]);
     pin();
@@ -861,8 +897,11 @@ export async function load(source, { host = {}, formats, log = console.log, minH
     float_to_str: (x) => lower(String(short(x, "float")), "string"),
     half_to_str: (x) => lower(String(short(x, "half")), "string"),
     cores: (...args) => (team ??= makeTeam())(...args),
-    gpu: (id, done) => (types.chants && card.on ? chant(id, done) : 0),
+    gpu: (id, how) => (types.chants && card.on ? how === 2 ? payUp(id) : chant(id, how) : 0),
     settle: (reads, writes) => fetchCard(reads, writes),
+    look: (list, how) => { how & 4 ? unneededList(list >>> 0) : currentList(list >>> 0, how & 2); },
+    moved: (from, to) => movedOnCard(from >>> 0, to >>> 0),
+    work: (id, step) => (card.on || step === 2 ? work(id, step) : 0),
     behold: (list, wide) => showList(list >>> 0, wide),
     fmod: (a, b) => a % b,
     doom: (ptr) => {
@@ -1021,9 +1060,9 @@ export async function load(source, { host = {}, formats, log = console.log, minH
             Atomics.add(new Int32Array(shown), 0, 1);
             present(data.picture, data.number);
           };
-          worker.onerror = () => done("the worker for it could not start");
-        }).then((why) => { card.on = !(card.why = why); });
-        worker.postMessage({ memory, shader: part && webgpu.shader, library: webgpu.chant, chants: types.chants ?? [], shown });
+          worker.onerror = () => done({ why: "the worker for it could not start" });
+        }).then(({ why, bad }) => { card.on = !(card.why = why); card.bad = new Set(bad); });
+        worker.postMessage({ memory, shader: part && webgpu.shader, library: webgpu.chant, chants: types.chants ?? [], workLibrary: webgpu.work, works: types.works ?? [], shown });
       }
     } catch (err) {
       card = { on: false, why: String(err), jobs: 0 };
@@ -1043,11 +1082,17 @@ export async function load(source, { host = {}, formats, log = console.log, minH
       return [Math.min(...t.card) < Math.min(...t.cores) ? "card" : "cores", t];
     };
     // onCard returns whether the graphics card has done the work.
-    const onCard = (which = 0) => {
+    const send = (which) => {
       Atomics.store(state, 12, 0);
       Atomics.store(state, 13, which);
       Atomics.add(state, 11, 1);
       Atomics.notify(state, 11);
+    };
+    const onCard = (which = 0) => {
+      send(which);
+      return answer(which);
+    };
+    const answer = (which) => {
       let end = performance.now() + 20000, beat = Atomics.load(state, 15);
       let done;
       while (!(done = Atomics.load(state, 12))) {
@@ -1065,11 +1110,13 @@ export async function load(source, { host = {}, formats, log = console.log, minH
       else if (done < 0) card.on = false; // otherwise it is only this chant
       return done === 1;
     };
-    shared = { memory, state, onCard, base: 64 + cores * 128 };
+    shared = { memory, state, onCard, send, answer, base: 64 + cores * 128 };
     if (!part) return alone;
     return (a, p, c, rows, k, cols) => {
       const isTeam = Atomics.load(state, 3) >= cores - 1;
-      if (!isTeam && !card.on) return 0;
+      const mayUseCard = card.on && !works.refused;
+      if (!isTeam && !mayUseCard) return 0;
+      flushWorks();
       const sizes = [rows * k * 4, k * ((cols + 7) >> 3) * 32, rows * cols * 4];
       const at = [];
       let end = 64 + cores * 128;
@@ -1089,7 +1136,7 @@ export async function load(source, { host = {}, formats, log = console.log, minH
       to.fill(0, at[2], at[2] + sizes[2]);
       state.set([...at, rows, k, cols, Math.ceil(rows / cores / 16) * 4], 4);
       let way = "cores", tried;
-      if (card.on && Math.max(...sizes) * 1.25 <= Atomics.load(state, 14)) [way, tried] = choose(rows * k * cols);
+      if (mayUseCard && Math.max(...sizes) * 1.25 <= Atomics.load(state, 14)) [way, tried] = choose(rows * k * cols);
       if (!isTeam) way = "card";
       const start = performance.now();
       const finish = () => {
@@ -1119,11 +1166,44 @@ export async function load(source, { host = {}, formats, log = console.log, minH
   // program does it. The same is in host/chants.go.
 
   const chants = [];
+  // How long the fastest one took as long as the program waited, and the last one, if it was
+  // timed on the card. Later, the program only waits if something needs the result before the
+  // next chant. Without that, there is no trip to the card and back.
+  let trip = Infinity, lastChant, trial;
+  const cardTime = (t, later) => (later && !t.needed ? Math.max(Math.min(...t.card) - trip, 0) : Math.min(...t.card));
+  // together returns whether the card is faster if it does all chants that may have to do with
+  // the same lists. If the processor does one in between, everything has to come back, and
+  // nobody sees that in the time of a single one.
+  function together(id) {
+    const uses = (i) => types.chants[i].lists.reduce((all, l) => all | l.uses, 0);
+    if (!chants[id].group) {
+      const group = chants[id].group = new Set([id]); // this finds what is added on the way, too
+      for (const i of group) types.chants.forEach((_, j) => { if (uses(i) & uses(j)) group.add(j); });
+    }
+    let cpu = 0, onCard = 0;
+    for (const i of chants[id].group) {
+      const st = chants[i], t = st?.last;
+      if (!t) continue;
+      if (t.cpu.length < 2 || t.card.length < 2) return false;
+      if (Math.min(...t.card) === Infinity) continue;
+      cpu += st.calls * Math.min(...t.cpu);
+      onCard += st.calls * cardTime(t, types.chants[i].saved && !st.wary);
+    }
+    return onCard < cpu;
+  }
+  function needed() {
+    if (lastChant) lastChant.needed = true;
+    lastChant = undefined;
+  }
   const lanesOf = (kind) => (kind === "m" ? 16 : +kind || 1);
 
   // With done, the program did the chant.
   function chant(id, done) {
-    const st = chants[id] ??= { times: new Map(), faults: 0 };
+    const st = chants[id] ??= { times: new Map(), faults: 0, calls: 0 };
+    if (done && types.chants[id].tape) { // nobody needs the way back
+      dropOlds(types.chants[id]);
+      return 1;
+    }
     if (done) {
       // It made the card copy things back, which will have to go there again.
       if (st.tried?.cpu.length < 2) st.tried.cpu.push(performance.now() - st.start + copied - st.copied);
@@ -1133,28 +1213,52 @@ export async function load(source, { host = {}, formats, log = console.log, minH
     if (st.faults >= 3) return 0;
     const info = types.chants[id];
     const count = view().getInt32(info.at + 4, true);
+    if (info.tape) { // the way back of a gradient; the card has already done the way there
+      lastChant = undefined;
+      return chantOnCard(info, id, st, count, false) || loseCard();
+    }
     if (count <= 0) return 0;
-    if (gpu === "on") return chantOnCard(info, id, st, count);
+    if (gpu === "on") return chantOnCard(info, id, st, count, true);
+    if (info.along) { // the card did the chant before, so its time also has this one
+      const start = performance.now();
+      lastChant = undefined;
+      const ok = chantOnCard(info, id, st, count, !trial);
+      if (trial) trial.card[trial.card.length - 1] += performance.now() - start;
+      return ok;
+    }
+    trial = undefined;
     // For about as many rounds, "auto" tries both twice and then takes the faster one.
     const key = Math.round(Math.log2(count) * 2);
     if (!st.times.has(key)) st.times.set(key, { card: [], cpu: [] });
     const t = st.times.get(key);
     const unsure = t.card.length < 2 || t.cpu.length < 2;
+    st.last = t;
+    st.calls++;
     // The card goes first, because it only gets the lists once.
-    if (unsure ? t.card.length >= 2 : Math.min(...t.cpu) <= Math.min(...t.card)) {
+    if (unsure ? t.card.length >= 2 : Math.min(...t.cpu) <= cardTime(t, info.saved && !st.wary) && (Math.min(...t.card) === Infinity || !together(id))) {
+      lastChant = undefined;
       st.tried = t;
       st.start = performance.now();
       st.copied = copied;
       return 0;
     }
     const start = performance.now();
-    const ok = chantOnCard(info, id, st, count);
-    if (!ok) t.card = [Infinity, Infinity];
-    else if (t.card.length < 2) t.card.push(performance.now() - start);
+    const ok = chantOnCard(info, id, st, count, !unsure);
+    lastChant = undefined;
+    if (!ok) [t.card, t.needed] = [[Infinity, Infinity], true];
+    else if (t.card.length < 2) {
+      const took = performance.now() - start;
+      t.card.push(took);
+      t.needed = false;
+      trip = Math.min(trip, took);
+      lastChant = trial = t;
+    }
     return ok;
   }
 
-  function chantOnCard(info, id, st, count) {
+  // With sure, the program knows already how long the card takes. The result is 0 if the program
+  // has to do the chant. If it is more than 1, the totals are still on the card; see payUp.
+  function chantOnCard(info, id, st, count, sure) {
     const { memory, state, onCard, base } = shared;
     const buffer = wasm.memory.buffer;
     const own = new Uint32Array(buffer);
@@ -1165,31 +1269,40 @@ export async function load(source, { host = {}, formats, log = console.log, minH
     for (const l of info.lists) {
       const at = inputs[l.word];
       if (!at) return 0;
-      const n = word(at), data = word(at + 8);
+      const old = l.old ? olds.get(word(info.at + 4 * l.old)) : undefined;
+      if (l.old && !old) return 0;
+      const n = old ? old.n : word(at), data = word(at + 8);
       inputs[l.word] = n;
       if (l.rank > 1) for (let d = 0; d < l.rank; d++) inputs[l.word + 1 + d] = word(at + 12 + 4 * d);
       const same = (o) => o.at === data && o.n === n && o.kind === l.kind;
-      lists.push(cardLists.find(same) ?? lists.find(same) ?? newCardList(l, data, n, word));
+      lists.push(old ?? cardLists.find(same) ?? lists.find(same) ?? newCardList(l, data, n, word));
     }
     if (!areApart(info.lists, lists)) return 0;
     for (const w of info.alone ?? []) {
       if (lists.some((l) => !l.kind && l.places.includes(inputs[w]))) return 0;
     }
-    makeRoom(lists);
-    const fresh = lists.filter((l, i) => !l.held && lists.indexOf(l) === i);
-    const slots = new Set(cardLists.map((l) => l.slot));
-    let slot = 0;
-    for (const l of fresh) {
-      while (slots.has(slot)) slot++;
-      slots.add(l.slot = slot);
+    // Once it has worked, the program goes on while the card is at it.
+    const later = sure && info.saved && st.good >= 2 && !st.wary && lists.every((l) => l.n);
+    if (sent.length && (!later || isInTheWay(info, lists))) {
+      const before = undone;
+      catchUp();
+      if (before !== undone) return chantOnCard(info, id, st, count, sure); // the lists are other ones now
     }
+    makeRoom(lists);
+    flushWorks();
+    const fresh = lists.filter((l, i) => !l.held && lists.indexOf(l) === i);
+    const back = info.back && types.chants[info.back];
+    if (back && !keepOlds(back, lists, word)) return 0;
+    giveSlots(fresh);
 
     // What the worker gets: rounds, inputs, totals and their size, how many lists there are on
-    // the card, and which. For each list of the chant: which it is, how large, where it is or 0
-    // if the card has it, and whether it changes.
+    // the card, whether nobody waits for the result, and which lists. For each list of the chant:
+    // which it is, how large, where it is or 0 if the card has it, and whether it changes.
     const totals = info.totals ?? [];
     const width = totals.reduce((sum, kind) => sum + lanesOf(kind), 0);
-    const job = [count, 0, 0, count * width * 4, cardLists.length, ...cardLists.map((l) => l.slot)];
+    const debt = later && width ? ++debts + 1 : 0;
+    const slots = slotsInUse();
+    const job = [count, 0, 0, count * width * 4, slots.length, later ? 1 : 0, debt, forgiven, ...slots];
     let end = base + 4 * (job.length + 4 * lists.length);
     const room = (size) => {
       const at = Math.ceil(end / 16) * 16;
@@ -1197,45 +1310,64 @@ export async function load(source, { host = {}, formats, log = console.log, minH
       return at;
     };
     job[1] = room(info.words * 4);
-    job[2] = room(job[3]);
+    if (!later) job[2] = room(job[3]);
     for (const l of fresh) l.to = room(l.size) >> 2;
     lists.forEach((l, i) => job.push(l.slot, l.size, l.held ? 0 : l.to * 4, info.lists[i].write ? 1 : 0));
     const missing = Math.ceil((end - memory.buffer.byteLength) / 65536);
     try {
       if (missing > 0) memory.grow(missing);
     } catch {
+      if (back) dropOlds(back);
       return 0;
     }
-    const sent = {
+    const theirs = {
       f: new Float32Array(memory.buffer), i: new Int32Array(memory.buffer), u: new Uint32Array(memory.buffer),
     };
-    sent.u.set(job, base >> 2);
-    sent.u.set(inputs, job[1] >> 2);
+    theirs.u.set(job, base >> 2);
+    theirs.u.set(inputs, job[1] >> 2);
     const mine = arraysOf(buffer);
-    for (const l of fresh) toCard(l, mine, sent);
+    for (const l of fresh) toCard(l, mine, theirs);
+    const one = later && {
+      id, lists, size: job[3], before: lists.map((l) => ({ fresh: !l.held, stale: l.stale, changed: [...l.changed] })),
+      save: mine.bytes.slice(info.save, info.save + info.saved),
+      copies: lists.reduce((sum, l, i) => sum + (info.lists[i].write ? l.size : 0), 0),
+    };
     state[4] = base;
     if (!onCard(id + 1)) {
-      if (++st.faults === 3) {
+      if (back) dropOlds(back);
+      if (++st.faults === 3 && !info.tape) {
         console.warn("ritual: a chant with @gpu now always runs on the processor: the graphics card could not do it, or it does something that only the processor can deal with, such as an index beyond the end or a whole number over 2 billion");
       }
       return 0;
     }
+    st.good = (st.good ?? -1) + 1;
+    if (later) sent.push(one);
+    if (debt) owed.set(debt, one);
     for (const l of fresh) l.held = true;
-    cardLists.push(...fresh);
+    cardLists.push(...fresh.filter((l) => !info.lists[lists.indexOf(l)].old));
+    if (info.tape) dropOlds(info);
     lists.forEach((l, i) => {
-      const { write, writes = 0, fields = [] } = info.lists[i];
-      if (!write) return;
+      const { write, writes = 0, fields = [], old } = info.lists[i];
+      if (!write || old) return;
       l.stale |= writes;
       fields.forEach(([, , changes], j) => { l.changed[j] ||= changes; });
       cardLists = cardLists.filter((m) => m === l || !overlap(l, m));
     });
     cardLists = cardLists.filter((l) => l.n); // the address of an empty one says nothing
     markCard();
-    let first = job[2] >> 2;
-    const last = first + count * width;
+    if (!later) addUp(info, job[2], job[3]);
+    return debt || 1;
+  }
+
+  // addUp puts the sums of what the rounds add where the program expects them.
+  function addUp({ totals = [], at }, start, size) {
+    const theirs = arraysOf(shared.memory.buffer), mine = arraysOf(wasm.memory.buffer);
+    const width = totals.reduce((sum, kind) => sum + lanesOf(kind), 0);
+    let first = start >> 2;
+    const last = first + size / 4;
     totals.forEach((kind, i) => {
-      const to = info.at - 16 * (totals.length - i);
-      const from = kind === "i" ? sent.i : sent.f;
+      const to = at - 16 * (totals.length - i);
+      const from = kind === "i" ? theirs.i : theirs.f;
       for (let lane = 0; lane < lanesOf(kind); lane++) {
         let sum = 0;
         for (let at = first + lane; at < last; at += width) sum += from[at];
@@ -1244,7 +1376,402 @@ export async function load(source, { host = {}, formats, log = console.log, minH
       }
       first += lanesOf(kind);
     });
+  }
+
+  // ---- Lists as they were before a chant ----
+  //
+  // The way back of a gradient needs what the rounds have read. If that may change, there is a
+  // copy from before the chant, if possible on the card. The same is in host/olds.go.
+
+  const olds = new Map(); // by the number that the program gets
+  let lastOld = 0;
+  const slotsInUse = () => [...cardLists, ...olds.values()].filter((l) => l.held).map((l) => l.slot);
+
+  // keepOlds makes the copies for the chant back, before the one there starts, which has the lists.
+  function keepOlds(back, lists, word) {
+    for (const info of back.lists) {
+      if (!info.old || !word(back.at + 4 * info.old)) continue;
+      const at = word(back.at + 4 * info.word), n = word(at), data = word(at + 8);
+      const same = (o) => o.at === data && o.n === n && o.kind === info.kind;
+      const from = lists.find(same) ?? cardLists.find(same) ?? newCardList(info, data, n, word);
+      const { kind, fields, size } = from;
+      const old = { kind, fields, n, size, at: 0, low: 0, up: 0, stale: 0, changed: fields.map(() => false) };
+      const all = [...olds.values()].reduce((sum, l) => sum + l.size, size);
+      if (all > 2 ** 29) {
+        dropOlds(back);
+        return false;
+      }
+      if (from.held) {
+        const lists = new Set(slotsInUse());
+        for (old.slot = 0; lists.has(old.slot);) old.slot++;
+        new Uint32Array(shared.memory.buffer).set([from.slot, old.slot, size], shared.base >> 2);
+        shared.state[4] = shared.base;
+        if (!shared.onCard(-6)) {
+          dropOlds(back);
+          return false;
+        }
+        old.held = true;
+      } else {
+        const bytes = new ArrayBuffer(Math.ceil(size / 8) * 8);
+        from.to = 0;
+        toCard(from, arraysOf(wasm.memory.buffer), arraysOf(bytes));
+        old.data = new Uint32Array(bytes, 0, size / 4);
+      }
+      olds.set(++lastOld, old);
+      view().setUint32(back.at + 4 * info.old, lastOld, true);
+    }
+    return true;
+  }
+
+  function dropOlds({ at, lists }) {
+    for (const { old } of lists) if (old) olds.delete(view().getUint32(at + 4 * old, true));
+  }
+
+  // ---- Chants that the program does not wait for ----
+  //
+  // The worker only sends these to the card, and the program goes on. Before it sees a result,
+  // or changes a list that such a chant needs, or anything in the memory moves, and when a call
+  // ends, it catches up. If one was too much for the card, what this one and those after it did
+  // is taken back, and the program does them, with what it has saved for that; see
+  // compiler/redo.go. The same is in host/sent.go.
+
+  let sent = []; // { id, lists, how these were before, the memory with what the program saved, bytes of copies }
+  let undone = 0; // how often some were taken back
+  let redoing = false;
+  const isSent = (l) => sent.some((s) => s.lists.includes(l));
+
+  // Totals that the program will ask for, by a number above 1; see compiler/owed.go.
+  const owed = new Map();
+  let debts = 0, forgiven = 1; // nobody asks for those up to this one
+
+  function payUp(debt) {
+    const one = owed.get(debt);
+    if (!one) throw new Error("nobody owes these totals");
+    if (sent.includes(one)) {
+      needed();
+      catchUp();
+    }
+    owed.delete(debt);
+    const info = types.chants[one.id];
+    if (one.totals) {
+      new Uint8Array(wasm.memory.buffer).set(one.totals, info.at - one.totals.length);
+      return 1;
+    }
+    const start = performance.now();
+    addUp(info, readCard(-5, debt, one.size), one.size);
+    copied += performance.now() - start;
     return 1;
+  }
+
+  function forgive() {
+    owed.clear();
+    olds.clear();
+    forgiven = debts + 1;
+  }
+
+  // readCard brings something from the card into the memory that is shared, and says where.
+  function readCard(what, which, size) {
+    const { memory, state, onCard, base } = shared;
+    const at = Math.ceil((base + 12) / 16) * 16;
+    const missing = Math.ceil((at + size - memory.buffer.byteLength) / 65536);
+    if (missing > 0) memory.grow(missing);
+    new Uint32Array(memory.buffer).set([which, size, at], base >> 2);
+    state[4] = base;
+    if (!onCard(what)) loseCard();
+    return at;
+  }
+
+  // isInTheWay returns whether a chant with these lists would need others to come back or go.
+  function isInTheWay(info, lists) {
+    if (lists.some((l, i) => cardLists.some((m) => m !== l && (!l.held && m.stale || info.lists[i].write) && overlap(l, m)))) return true;
+    const size = [...lists.filter((l) => !l.held), ...cardLists].reduce((sum, l) => sum + l.size, 0);
+    return size > 2 ** 29 || sent.length >= 64 || sent.reduce((sum, s) => sum + s.copies, 0) > 2 ** 28;
+  }
+
+  function catchUp() {
+    if (!sent.length) return;
+    const all = sent;
+    sent = [];
+    flushWorks();
+    const { memory, state, onCard, base } = shared;
+    new Uint32Array(memory.buffer)[base >> 2] = all.length;
+    state[4] = base;
+    if (!onCard(-4)) loseCard();
+    const good = new Uint32Array(memory.buffer)[base >> 2];
+    if (good === all.length) return;
+
+    undone++;
+    chants[all[good].id].wary = true; // the program always waits for this one now
+    for (const s of all.slice(good).reverse()) {
+      s.lists.forEach((l, i) => {
+        const { fresh, stale, changed } = s.before[i];
+        [l.stale, l.changed] = [stale, changed];
+        if (!fresh) return;
+        l.held = false;
+        cardLists = cardLists.filter((m) => m !== l);
+      });
+    }
+    for (const l of cardLists) copyBack(l);
+    cardLists = [];
+    markCard();
+    redoing = true;
+    try {
+      for (const one of all.slice(good)) {
+        const { id, save } = one, { at, totals = [] } = types.chants[id];
+        const block = () => new Uint8Array(wasm.memory.buffer, types.chants[id].save, save.length);
+        const now = block().slice(); // the program may be about to start this chant again
+        block().set(save);
+        wasm[`$redo${id}`](0);
+        try {
+          wasm[`$redo${id}`](1);
+          one.totals = new Uint8Array(wasm.memory.buffer).slice(at - 16 * totals.length, at);
+        } finally {
+          wasm[`$redo${id}`](2);
+          block().set(now);
+        }
+      }
+    } finally {
+      redoing = false;
+    }
+  }
+
+  function giveSlots(lists) {
+    const slots = new Set(slotsInUse());
+    let slot = 0;
+    for (const l of lists) {
+      while (slots.has(slot)) slot++;
+      slots.add(l.slot = slot);
+    }
+  }
+
+  // ---- Operations on whole matrices on the graphics card ----
+  //
+  // The program puts what the shader needs into its memory and asks; see compiler/works.go.
+  // Nobody waits for the card here: the result is a list that is newer there. Operations are
+  // collected, and the worker gets many at once. The same is in host/works.go.
+
+  const works = {
+    classes: new Map(), // what is faster, by about how many steps
+    open: [], spent: 0, // since the program has waited for the last time
+    tried: null, start: 0, refused: false, // while the processor does one
+    liked: false, // whether the last large multiplication went to the card
+    batch: [], steps: 0, end: 0, // for the worker
+    sent: false, // it has not said yet that it took the last batch
+  };
+
+  function classOf(steps) {
+    const key = Math.round(2 * Math.log2(steps));
+    if (!works.classes.has(key)) works.classes.set(key, { waits: 0, card: [], cpu: [] });
+    return works.classes.get(key);
+  }
+
+  // waited shares the time among all that was sent.
+  function waited(took) {
+    const total = works.open.reduce((sum, o) => sum + o.steps, 0);
+    const seen = new Set([undefined]);
+    for (const { of, steps } of works.open) {
+      if (seen.has(of)) continue;
+      seen.add(of);
+      if (++of.waits > 1 && of.card.length < 4) of.card.push((took + works.spent) * steps / total);
+    }
+    works.open = [];
+    works.spent = 0;
+  }
+
+  // With 0, work says whether the card should do an operation. With 1, it sends it; the bits
+  // after that say which operands nobody needs anymore. With 2, the processor has done one.
+  function work(id, step) {
+    const least = 2 ** 18, waits = 4; // the first one is for getting started
+    if (step === 2) {
+      works.tried?.cpu.push(performance.now() - works.start);
+      works.tried = null;
+      works.refused = false;
+      return 0;
+    }
+    team ??= makeTeam();
+    if (!shared || !card.on || card.bad?.has(id)) return 0;
+    const info = types.works[id];
+    const mem = view();
+    const word = (at) => mem.getUint32(at, true);
+    if (step === 0) {
+      let newer = false;
+      for (let i = 0; i < info.lists + (info.changes ?? 0); i++) {
+        const at = word(info.at + 12 + 4 * i);
+        if (!at) continue;
+        if (!word(at)) return 0;
+        const l = listAt(word(at + 8));
+        newer ||= l?.stale;
+
+      }
+      if (!info.big) return newer || works.liked && word(word(info.at + 12)) >= least ? 1 : 0;
+      const steps = word(info.at + 4) * word(info.at + 8);
+      works.liked ||= gpu === "on";
+      if (gpu === "on") return 1;
+      if (steps < least) return newer ? 1 : 0;
+      const c = classOf(steps);
+      works.liked = true;
+      if (c.waits < waits) return 1;
+      if (c.cpu.length < 2) {
+        works.tried = c;
+        works.start = performance.now();
+      } else if (Math.min(...c.card) < Math.min(...c.cpu)) return 1;
+      works.refused = true;
+      works.liked = false;
+      return 0;
+    }
+
+    catchUp();
+    const start = performance.now();
+    const given = new Uint32Array(wasm.memory.buffer, info.at, 32).slice();
+    given[0] = 0;
+    const lists = [], { changes = 0 } = info;
+    for (let i = 0; i < info.lists + (changes || 1); i++) {
+      const at = given[3 + i], n = word(at), data = word(at + 8);
+      if (!n) return 0;
+      const same = (o) => o.kind === "f" && o.at === data && o.n === n;
+      const known = (i < info.lists || changes) && (cardLists.find(same) ?? lists.find(same));
+      if (known && i >= info.lists && lists.includes(known)) return 0; // a shader cannot have it twice
+      lists.push(known || newCardList({ kind: "f", uses: info.uses }, data, n, word));
+    }
+    if (Math.max(...lists.map((l) => l.size)) + 16 > Atomics.load(shared.state, 14)) return 0;
+    const result = changes ? undefined : lists[info.lists];
+    if (result) cardLists = cardLists.filter((m) => lists.includes(m) || !overlap(result, m)); // nobody needs what was there
+    makeRoom(lists);
+    const fresh = lists.filter((l, i) => !l.held && lists.indexOf(l) === i);
+    const upload = fresh.filter((l) => l !== result).reduce((sum, l) => sum + l.size + 16, 0);
+    if (works.sent || works.batch.length >= 64 || works.end + upload > 2 ** 28) flushWorks();
+    if (!card.on) return 0;
+    if (!works.batch.length) works.end = Math.ceil(shared.base / 16) * 16;
+    if (!roomFor(works.end + upload)) return 0;
+    giveSlots(fresh);
+    const job = [id, ...given];
+    const sent = upload && { f: new Float32Array(shared.memory.buffer) };
+    const mine = upload && { f: new Float32Array(wasm.memory.buffer) };
+    for (const l of lists) {
+      job.push(l.slot, l.size, 0);
+      if (l.held || l === result) continue;
+      l.to = works.end >> 2;
+      job[job.length - 1] = works.end;
+      sent.f.set(mine.f.subarray(l.at >> 2, (l.at >> 2) + l.n), l.to);
+      works.end = Math.ceil((works.end + l.size) / 16) * 16;
+      l.held = true;
+      cardLists.push(l);
+    }
+    if (result) {
+      result.held = true;
+      cardLists.push(result);
+    }
+    for (const l of lists.slice(info.lists)) l.stale = info.uses;
+    for (let i = 0; i < info.lists; i++) {
+      if (step >> (2 + i) & 1 && lists.indexOf(lists[i]) === lists.lastIndexOf(lists[i])) cardLists = cardLists.filter((l) => l !== lists[i]);
+    }
+    markCard();
+    works.batch.push(job);
+    card.jobs++;
+    const steps = given[1] * given[2];
+    const open = { steps };
+    if (info.big && steps >= least) open.of = classOf(steps);
+    works.open.push(open);
+    if ((works.steps += steps) > 2 ** 27) sendWorks();
+    works.spent += performance.now() - start;
+    return 1;
+  }
+
+  function roomFor(end) {
+    const missing = Math.ceil((end - shared.memory.buffer.byteLength) / 65536);
+    try {
+      if (missing > 0) shared.memory.grow(missing);
+    } catch {
+      return false;
+    }
+    return true;
+  }
+
+  // sendWorks gives the worker what was collected, and does not wait for it.
+  function sendWorks() {
+    const slots = slotsInUse();
+    const words = [works.batch.length, slots.length, ...slots, ...works.batch.flat()];
+    works.batch = [];
+    works.steps = 0;
+    if (!roomFor(works.end + 4 * words.length)) return loseCard();
+    new Uint32Array(shared.memory.buffer).set(words, works.end >> 2);
+    shared.state[4] = works.end;
+    shared.send(-3);
+    works.sent = true;
+  }
+
+  // flushWorks is for whoever needs the worker, or the memory that it shares.
+  function flushWorks() {
+    if (works.sent) takenWorks();
+    if (!works.batch.length) return;
+    sendWorks();
+    takenWorks();
+  }
+
+  function takenWorks() {
+    works.sent = false;
+    if (!shared.answer(-3)) loseCard();
+  }
+
+  function loseCard() {
+    cardLost = true;
+    throw new Error("the graphics card failed, and some results were only there");
+  }
+
+  const listAt = (data) => cardLists.find((l) => l.kind && l.at === data);
+
+  // currentList makes sure that the program can read a list, or also change it.
+  function currentList(list, change) {
+    const l = list && listAt(view().getUint32(list + 8, true));
+    if (l && (l.stale || change)) {
+      if (cardLost) loseCard();
+      if (isSent(l)) {
+        const before = undone;
+        catchUp();
+        if (before !== undone) return true; // everything is back
+      }
+      copyBack(l);
+      if (change) cardLists = cardLists.filter((m) => m !== l);
+      markCard();
+    }
+    return true;
+  }
+
+  // unneededList forgets what the card has of a list that nobody reads anymore.
+  function unneededList(list) {
+    const l = list && listAt(view().getUint32(list + 8, true));
+    if (!l) return;
+    if (isSent(l)) catchUp();
+    cardLists = cardLists.filter((m) => m !== l);
+    markCard();
+  }
+
+  // movedOnCard follows a sweep; see movedOnCard in compiler/regions.go.
+  let cardMoves, cardFloor = 0;
+  function movedOnCard(from, to) {
+    if (to > 1) return void cardMoves.set(from, to);
+    if (!to) catchUp();
+    if (!cardLists.length && !to) {
+      cardMoves = undefined;
+      return;
+    }
+    if (!to) { // everything from there on moves or goes
+      cardFloor = from;
+      cardMoves = new Map();
+      const goes = (l) => l.n && (l.kind ? l.kind === "m" && l.at >= from : l.at >= from || l.up > from);
+      for (const l of cardLists) if (goes(l)) copyBack(l);
+      cardLists = cardLists.filter((l) => !goes(l));
+    } else if (cardMoves) {
+      cardLists = cardLists.filter((l) => {
+        if (!l.kind || l.at < cardFloor) return true;
+        const at = cardMoves.get(l.at);
+        if (at === undefined) return false;
+        [l.low, l.up, l.at] = [at, l.up - l.low + at, at];
+        return true;
+      });
+      cardMoves = undefined;
+    }
+    markCard();
   }
 
   const arraysOf = (buffer) => ({
@@ -1257,8 +1784,8 @@ export async function load(source, { host = {}, formats, log = console.log, minH
   function areApart(infos, lists) {
     return lists.every((l, i) => {
       const { write } = infos[i];
-      if (!l.kind && write && !(l.single ||= new Set(l.places).size === l.n)) return false;
-      return lists.slice(0, i).every((m, j) => !(write || infos[j].write) || !l.n || l !== m && !overlap(l, m));
+      if (!l.kind && write && !infos[i].old && !(l.single ||= new Set(l.places).size === l.n)) return false;
+      return lists.slice(0, i).every((m, j) => infos[i].old || infos[j].old || !(write || infos[j].write) || !l.n || l !== m && !overlap(l, m));
     });
   }
 
@@ -1315,27 +1842,21 @@ export async function load(source, { host = {}, formats, log = console.log, minH
   // copyBack makes the memory as new as the card.
   function copyBack(l) {
     if (!l.stale) return;
+    needed();
     const start = performance.now();
-    const { memory, state, onCard, base } = shared;
-    const at = Math.ceil((base + 12) / 16) * 16;
-    const missing = Math.ceil((at + l.size - memory.buffer.byteLength) / 65536);
-    if (missing > 0) memory.grow(missing);
-    new Uint32Array(memory.buffer).set([l.slot, l.size, at], base >> 2);
-    state[4] = base;
-    if (!onCard(-1)) {
-      cardLost = true;
-      throw new Error("the graphics card failed, and some results were only there");
-    }
-    l.to = at >> 2;
-    fromCard(l, arraysOf(wasm.memory.buffer), arraysOf(memory.buffer));
+    flushWorks();
+    l.to = readCard(-1, l.slot, l.size) >> 2;
+    fromCard(l, arraysOf(wasm.memory.buffer), arraysOf(shared.memory.buffer));
     l.stale = 0;
     l.changed.fill(false);
     copied += performance.now() - start;
+    waited(performance.now() - start);
   }
 
   // fetchCard makes sure that the program can read some kinds, and change others.
   function fetchCard(reads, writes) {
     if (cardLost) throw new Error("the graphics card failed, and some results were only there");
+    if (cardLists.some((l) => l.stale & reads || l.uses & writes && isSent(l))) catchUp();
     if (!cardLists.length) return;
     try {
       for (const l of cardLists) if (l.stale & reads || l.uses & writes) copyBack(l);
@@ -1371,7 +1892,14 @@ export async function load(source, { host = {}, formats, log = console.log, minH
     const mem = view(), n = mem.getUint32(list, true), at = mem.getUint32(list + 8, true), high = n / wide;
     const number = ++pictures;
     const l = cardLists.find((l) => l.kind === "4" && l.at === at && l.n === n);
+    if (l && isSent(l)) {
+      const before = undone;
+      catchUp();
+      if (before !== undone) return showList(list, wide);
+    }
     if (l) {
+      needed();
+      flushWorks();
       const { memory, state, onCard, base } = shared;
       new Uint32Array(memory.buffer).set([l.slot, wide, high, number], base >> 2);
       state[4] = base;
@@ -1415,7 +1943,7 @@ export async function load(source, { host = {}, formats, log = console.log, minH
       return i < 0 ? 0 : 1 << Math.min(i, 31);
     };
     if (types.spirits?.includes(type)) return -1;
-    if (type === "float4x4") return bit("[]float");
+    if (type === "float4x4") return bit("float4x4");
     if (type.endsWith("]")) {
       const of = type.slice(0, type.lastIndexOf("["));
       return bit("[]" + of) | kindsIn(of, seen);
@@ -1426,6 +1954,7 @@ export async function load(source, { host = {}, formats, log = console.log, minH
 
   function toCard(l, mine, sent) {
     let to = l.to;
+    if (l.data) return sent.u.set(l.data, to);
     const data = (at) => mine.u[(mine.u[at >>> 2] + 8) >>> 2] >>> 2; // of a float4x4
     if (!l.kind) {
       for (const place of l.places) {
@@ -1529,6 +2058,7 @@ export async function load(source, { host = {}, formats, log = console.log, minH
   heapLimit = minHeap && heapStart + minHeap;
   depth++;
   const main = wasm.$main(); // run the top-level statements
+  catchUp();
   depth--;
   if (types.main) await start(main, { result: "void" });
   else collect();

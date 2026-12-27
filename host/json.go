@@ -128,11 +128,11 @@ func (p *Program) fromJSON(v any, t, path string, depth int) (any, error) {
 		if t == "string" {
 			return v, nil
 		}
-		if names, ok := p.types.Runes[t]; ok {
+		if names, ok := p.types.Glyphs[t]; ok {
 			if slices.Contains(names, v) {
 				return v, nil
 			}
-			return nil, fmt.Errorf("%sexpected one of the %s runes (%s)", where, t, strings.Join(names, ", "))
+			return nil, fmt.Errorf("%sexpected one of the %s values (%s)", where, t, strings.Join(names, ", "))
 		}
 	case []any:
 		kind = "an array"

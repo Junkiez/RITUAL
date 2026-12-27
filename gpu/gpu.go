@@ -197,12 +197,14 @@ var wanted struct {
 }
 
 // drivers returns what to try, one after the other. By default the library starts
-// all, and on Windows that takes 210 MB; Vulkan alone takes 175, and Direct3D 90.
+// all, and on Windows that takes 210 MB; Vulkan alone takes 175, and Direct3D 90. But a
+// shader compiles in 20 to 50 ms with Vulkan, and in 350 to 450 with Direct3D, and programs
+// may have dozens of them.
 func drivers() []uint64 {
 	const vulkan, metal, direct3D = 1 << 0, 1 << 2, 1 << 3 // in wgpu.h
 	switch runtime.GOOS {
 	case "windows":
-		return []uint64{direct3D, vulkan}
+		return []uint64{vulkan, direct3D}
 	case "darwin":
 		return []uint64{metal}
 	}
@@ -358,6 +360,8 @@ func (c *Card) free(which ...int) {
 func (c *Card) rest() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.flush()
+	c.look()
 	c.free(bufferA, bufferB, bufferC, bufferBack)
 	c.chants.free()
 	c.device.Poll(true)
@@ -386,6 +390,7 @@ func (c *Card) Multiply(ctx context.Context, a, b, result []byte, rows, k, cols 
 			c.failures, ok = 3, false
 		}
 	}()
+	c.flush()
 	err := c.try(func() error { return c.multiply(ctx, a, b, result, rows, k, cols, wideK, wideCols, sizeA, sizeC) })
 	if err != nil && ctx.Err() == nil {
 		c.failures++
@@ -448,11 +453,11 @@ func (c *Card) multiply(ctx context.Context, a, b, result []byte, rows, k, cols,
 	}
 
 	back := bufs[bufferBack]
-	if err := back.MapAsync(c.device, wgpu.MapModeRead, 0, sizeC); err != nil {
+	if err := c.mapBack(back, sizeC); err != nil {
 		return err
 	}
 	defer back.Unmap()
-	from := back.GetMappedRange(0, sizeC)
+	from := mapped(back, sizeC)
 	if from == nil {
 		return errors.New("the result cannot be read")
 	}

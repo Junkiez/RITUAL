@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
 	"math"
 	"math/rand/v2"
 	"reflect"
@@ -119,7 +120,7 @@ func (l *lifter) lift(bits uint64, t string) (v any, err error) {
 			panic(e)
 		}
 	}()
-	if err := l.p.look(t); err != nil {
+	if err := l.p.lookAt(uint32(bits), t); err != nil {
 		return nil, err
 	}
 	l.depth = 0
@@ -174,7 +175,7 @@ func (l *lifter) value(bits uint64, t string) any {
 		}
 		return out
 	}
-	if names, ok := l.p.types.Runes[t]; ok {
+	if names, ok := l.p.types.Glyphs[t]; ok {
 		return names[ptr]
 	}
 	archetype, ok := l.seen[ptr]
@@ -404,7 +405,7 @@ func (l *lowerer) value(v reflect.Value, t string) (uint64, error) {
 		v = v.Elem()
 	}
 	fields, isArchetype := l.p.types.Archetypes[t]
-	names, isRunes := l.p.types.Runes[t]
+	names, isGlyph := l.p.types.Glyphs[t]
 	switch {
 	case !v.IsValid():
 	case isNumber(t):
@@ -429,16 +430,19 @@ func (l *lowerer) value(v reflect.Value, t string) (uint64, error) {
 		return 0, nil
 	case t == "string" && v.Kind() == reflect.String:
 		return l.str(v.String())
-	case isRunes && v.Kind() == reflect.String:
+	case isGlyph && v.Kind() == reflect.String:
 		if i := slices.Index(names, v.String()); i >= 0 {
 			return uint64(i), nil
 		}
-		return 0, fmt.Errorf("%q is not one of the %s runes (%s)", v.String(), t, strings.Join(names, ", "))
+		return 0, fmt.Errorf("%q is not one of the %s values (%s)", v.String(), t, strings.Join(names, ", "))
 	case isVec(t) && (v.Kind() == reflect.Slice || v.Kind() == reflect.Array):
 		return l.vec(v, t)
 	case isArray(t) && (v.Kind() == reflect.Slice || v.Kind() == reflect.Array):
 		return l.array(v, elem(t))
 	case isArchetype:
+		if picture, ok := v.Interface().(image.Image); ok && t == "vision" {
+			return l.picture(picture, fields)
+		}
 		return l.archetype(v, t, fields)
 	}
 	if !v.IsValid() {

@@ -1,6 +1,6 @@
 // Programs for the tests of chants with @gpu, here and in compiler/gpu_test.go: first what all
 // of them start with. The titles say what the graphics card should make of the rest.
-runes Kind { Water, Oil, Sand }
+glyph Kind { Water, Oil, Sand }
 archetype Particle { place: float3, speed: float3, mass: float, id: int, kind: Kind, wet: thuth, uv: float2, turn: float4, half_: half, small: byte, big }
 immortal all = range(200).map(i => evoke Particle {
   place: [Math.sin(i), Math.cos(i * 3), i / 100], speed: float3(0, i / 7, -1), mass: 1 + i % 5, id: i, kind: i % 3 === 0 ? Kind.Water : Kind.Sand,

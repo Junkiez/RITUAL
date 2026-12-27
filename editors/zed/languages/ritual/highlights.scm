@@ -13,12 +13,12 @@
 (type) @type.builtin
 (type_identifier) @type
 ((type_identifier) @type.builtin
-  (#any-of? @type.builtin "artifact" "vision" "int" "float" "half" "byte" "tiny" "vector" "matrix" "cube" "float2" "float3" "float4" "float4x4" "tome"))
+  (#any-of? @type.builtin "artifact" "vision" "packed" "neighbours" "scene" "int" "float" "half" "byte" "tiny" "vector" "matrix" "cube" "float2" "float3" "float4" "float4x4" "tome"))
 
 ; Themes without these finer names use their "keyword" color.
 ["ask" "bury" "chant" "clash" "continue" "coven" "divine" "do" "else" "is" "evoke" "as" "from" "of" "salvage"] @keyword.control
 ["banish" "falter" "give"] @keyword.return
-["archetype" "ritual" "runes" "sigil" "spirit"] @keyword.declaration
+["archetype" "ritual" "glyph" "runes" "sigil" "spirit"] @keyword.declaration
 ["distant" "falters" "reveal" "summon"] @keyword.modifier
 "immortal" @keyword.immortal
 "mortal" @keyword.mortal
@@ -44,10 +44,10 @@
   "${" @punctuation.special
   "}" @punctuation.special) @embedded
 
-; Runes. Phase.Dawn is recognized by its capital letter.
-(runes_declaration
+; Glyph. Phase.Dawn is recognized by its capital letter.
+(glyph_declaration
   name: (identifier) @type)
-(rune (identifier) @constant)
+(glyph_value (identifier) @constant)
 (member_expression
   object: (identifier) @type
   property: (property_identifier) @constant
@@ -60,7 +60,7 @@
   name: (identifier) @type)
 ((archetype
   name: (identifier) @type.builtin)
-  (#any-of? @type.builtin "artifact" "vision"))
+  (#any-of? @type.builtin "artifact" "vision" "packed"))
 (spirit_declaration
   name: (identifier) @type)
 (field
@@ -90,6 +90,9 @@
   name: (identifier) @function)
 (host_declaration
   name: (identifier) @function)
+(runes_declaration
+  name: (identifier) @function)
+(instruction) @function.builtin
 (enchantment_declaration
   name: (identifier) @function)
 (ward_declaration
@@ -106,8 +109,9 @@
     "sin" "cos" "erf" "floor" "round" "clamp" "gelu" "silu" "softplus" "elu" "leakyRelu" "dropout" "crossEntropy"
     "equal" "where" "join" "take" "permute" "uniform" "normal" "gradient" "zeros" "descend" "adam"
     "transmute" "condense" "clip" "toUtf8" "fromUtf8" "attention" "past" "rotate" "layerNorm" "rmsNorm"
+    "convolve" "pool" "poolMean" "einsum" "cumsum" "topK" "smoothstep" "recall" "pack" "unpack"
     "float2" "float3" "float4" "float4x4" "dot" "length" "distance" "normalize" "cross" "mix" "reflect"
-    "translation" "scaling" "rotation" "lookAt" "perspective" "inverse"
+    "translation" "scaling" "rotation" "lookAt" "perspective" "inverse" "share" "neighbours" "scene"
     "floats" "halves" "ints" "bytes" "tinies" "numbers" "matrix" "toHex" "fromHex"))
 (call_expression
   function: (member_expression

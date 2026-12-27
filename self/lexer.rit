@@ -2,7 +2,7 @@
 
 summon { isLetter, isDigit } from "./unicode.rit";
 
-reveal runes Kind { End, Name, Keyword, Number, Words, Template, Mark }
+reveal glyph Kind { End, Name, Keyword, Number, Words, Template, Mark }
 
 reveal archetype Pos { line, col, file }
 reveal archetype Problem { pos: Pos, text: words }
@@ -17,7 +17,7 @@ reveal archetype Part { hole: thuth, text: words, tokens: Token[] }
 reveal immortal renamed: tome<words, words> = {
   "function": "ritual", "const": "immortal", "return": "give", "true": "yes", "false": "no",
   "string": "words", "boolean": "thuth", "let": "mortal", "var": "mortal", "declare": "summon",
-  "export": "reveal", "break": "banish", "while": "chant", "for": "chant", "enum": "runes",
+  "export": "reveal", "break": "banish", "while": "chant", "for": "chant", "enum": "glyph",
   "if": "ask", "new": "evoke", "class": "archetype", "essence": "archetype", "call": "evoke", "relic": "archetype", "throw": "doom", "catch": "salvage", "finally": "bury",
 };
 
@@ -27,7 +27,7 @@ keywords.drop("string"); // type names are ordinary names elsewhere
 keywords.drop("boolean");
 chant (immortal line of [
   "mortal immortal ritual give ask else chant do of banish continue",
-  "yes no reveal summon evoke runes archetype spirit divine sigil sign",
+  "yes no reveal summon evoke glyph runes archetype spirit divine sigil sign",
   "enchantment ward curse unleash doom",
   "falter falters salvage bury distant coven clash",
   "this null undefined switch case default try catch throw finally typeof",
@@ -135,7 +135,7 @@ ritual next(lx: Lexer): Token falters Problem {
     t.text = lx.src.substring(start, lx.at);
     t.kind = keywords.has(t.text) ? Kind.Keyword : Kind.Name;
     // The parser rejects "call" and "relic", because there is @relic, and fields may have these names.
-    ask (t.kind === Kind.Keyword && renamed.has(t.text) && t.text !== "call" && t.text !== "relic") {
+    ask (t.kind === Kind.Keyword && renamed.has(t.text) && t.text !== "call" && t.text !== "relic" && !(t.text === "const" && start > 0 && lx.src[start - 1] === ".")) { // i32.const
       stop(t.pos, `'${t.text}' is spelled '${renamed[t.text]}' in ritual`);
     }
   } else ask (isNumeral(c) || c === DOT && isNumeral(peek(lx, 1))) {

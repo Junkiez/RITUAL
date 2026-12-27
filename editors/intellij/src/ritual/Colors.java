@@ -29,7 +29,7 @@ final class Colors {
   static {
     put(Kind.CONTROL, "ask bury chant clash continue coven divine do else is evoke as from of salvage");
     put(Kind.RETURN, "banish falter give");
-    put(Kind.DECLARATION, "archetype ritual runes sigil spirit");
+    put(Kind.DECLARATION, "archetype glyph ritual runes sigil spirit");
     put(Kind.MODIFIER, "distant falters reveal summon");
     put(Kind.IMMORTAL, "immortal");
     put(Kind.MORTAL, "mortal");
@@ -37,7 +37,7 @@ final class Colors {
     put(Kind.CURSE, "curse doom");
     put(Kind.BOOLEAN, "yes no");
     put(Kind.BUILTIN, "void NaN Infinity");
-    put(Kind.TYPE_BUILTIN, "number thuth words int float half byte tiny vector matrix cube float2 float3 float4 float4x4 tome artifact vision");
+    put(Kind.TYPE_BUILTIN, "number thuth words int float half byte tiny vector matrix cube float2 float3 float4 float4x4 tome artifact vision packed");
     put(Kind.SPECIAL, "Math console");
   }
 
@@ -47,8 +47,8 @@ final class Colors {
 
   private static final Set<String> FORMATS = Set.of("json", "toml", "csv", "safetensors");
   // What the next bracket holds after one of these.
-  private static final Map<String, String> OPENS = Map.of("archetype", "fields", "evoke", "values", "runes", "runes",
-    "ritual", "params", "sigil", "params", "enchantment", "params", "ward", "params");
+  private static final Map<String, String> OPENS = Map.of("archetype", "fields", "evoke", "values", "glyph", "glyph",
+    "ritual", "params", "runes", "params", "sigil", "params", "enchantment", "params", "ward", "params");
 
   private static final Pattern TOKEN = Pattern.compile(String.join("|",
     "(?<comment>//[^\\n]*|/\\*(?s:.*?)(?:\\*/|\\z))",
@@ -143,7 +143,7 @@ final class Colors {
     boolean first = !before.isEmpty() && "({[,".contains(before);
     if (first && inside.equals("params") && !after.isEmpty() && ":,)".contains(after)) return Kind.PARAMETER;
     if (first && (inside.equals("fields") && !after.isEmpty() && ":,}".contains(after) || inside.equals("values") && after.equals(":"))) return Kind.PROPERTY;
-    if (first && inside.equals("runes")) return Kind.CONSTANT;
+    if (first && inside.equals("glyph")) return Kind.CONSTANT;
     if (before.equals("(") && (earlier.equals("imprint") || earlier.equals("reveal")) && FORMATS.contains(name)) return Kind.BUILTIN;
     Kind kind = KINDS.get(name);
     if (before.equals("ritual") || after.equals("(") && (name.equals("reveal") || name.equals("String") || name.equals("Number") || kind == Kind.TYPE_BUILTIN)) return Kind.FUNCTION;

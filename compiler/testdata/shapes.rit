@@ -1,0 +1,138 @@
+// Shapes for which the order matters, drawn by rounds of chants on the card.
+ritual light(v: vision): float4 {
+  mortal sum = float4(0);
+  chant (immortal i, c of v.pixels) sum += c * (1 + i % 7);
+  give sum / v.pixels.length;
+}
+ritual hue(i): float4 { give float4(i * 37 % 11 / 10, i * 17 % 7 / 6, i * 5 % 13 / 12, 0.3 + i % 5 / 7); }
+immortal sky = vision(150, 90);
+immortal other = vision(33, 41);
+
+// Every kind of shape and blending, more than 32 of them, and some outside.
+@gpu chant (immortal i := range(60)) {
+  sky.circle(float2(i * 7 % 170 - 5, i * 13 % 100 - 5), 3 + i % 9, hue(i));
+  sky.line(float2(i * 3, 80), float2(150 - i * 2, i % 30), 1 + i % 4, hue(i + 1), "multiply");
+  sky.rectangle(float2(i * 11 % 140, i * 7 % 80), float2(9, 5 + i % 6), hue(i + 2), "lighten");
+  sky.dot(float2(i * 5 % 150, i * 3 % 90), 12, hue(i + 3));
+  sky.circle(float2(75, 45), i, hue(i + 4), 1.5, "add");
+}
+tell("all", light(sky), sky[45, 75], sky[0, 0], sky[89, 149]);
+
+// Some rounds draw less, in rituals and in chants with a fixed number of rounds, on two visions.
+ritual star(v: vision, at: float2, size, color: float4) {
+  chant (immortal k := range(5)) {
+    immortal turn = float2(Math.cos(k * 1.2566), Math.sin(k * 1.2566)) * size;
+    ask (k % 2 === 0) v.line(at, at + turn, 2, color);
+    else v.dot(at + turn, 4, color, "cover");
+  }
+}
+@gpu chant (immortal i := range(3, 90, 4)) {
+  ask (i % 3 === 0) continue;
+  star(sky, float2(i * 1.5, i), 9, hue(i));
+  ask (i % 2 === 1) star(other, float2(16, 20), i % 20, hue(i));
+  else other.rectangle(float2(i % 30, i % 40), float2(5, 5), hue(i), 1);
+}
+tell("stars", light(sky), light(other), other[20, 16]);
+
+// Lists of archetypes, and chants in chants, where each round of the inner one is a round too.
+archetype Ball { at: float2, size: float, color: float4 }
+immortal balls = range(700).map(i => evoke Ball { at: float2(i * 31 % 150, i * 17 % 90), size: 1 + i % 5, color: hue(i) });
+sky.clear(float4(0, 0, 0, 1));
+@gpu chant (immortal b of balls) { b.at += float2(1, 0.5); sky.circle(b.at, b.size, b.color); }
+tell("balls", light(sky), balls[699].at);
+immortal marks = float[6, 9];
+@gpu chant (immortal y := range(6)) chant (immortal x := range(9)) {
+  sky.rectangle(float2(x * 15, y * 14), float2(20, 20), hue(x + y * 9));
+  marks[y, x] = x;
+}
+tell("tiles", light(sky), sum(marks));
+
+// Nothing at all, and a total along with it.
+mortal many = 0;
+@gpu chant (immortal i := range(8)) { ask (i > 90) sky.circle(float2(9, 9), 9, hue(i)); many += i; }
+tell("none", light(sky), many);
+ritual later(n) { @gpu chant (immortal i := range(n)) other.line(float2(i, 0), float2(33 - i, 41), 1, hue(i)); }
+later(0);
+later(30);
+tell("later", light(other));
+
+immortal logo = vision(20, 12);
+chant (immortal i := range(20)) logo.circle(float2(i, i % 12), 3, hue(i));
+
+// Chants without a fixed number of rounds.
+@gpu chant (immortal i := range(40)) { chant (immortal k := range(i % 7)) sky.circle(float2(i * 4, k * 12), 6, hue(i + k)); }
+tell("open", light(sky), sky[13, 41]);
+immortal grown = range(30).map(i => i * 1.5).map(x => x);
+immortal steps = float[30]; 
+@gpu chant (immortal i := range(30)) {
+  steps[i] = 1 + i / 9;
+  mortal x = 0;
+  chant (x < 50) { x += steps[i] * 7; steps[i] += 0.5; sky.line(float2(x, i), float2(x + 9, i * 3), 2, hue(i), "multiply"); ask (i % 3 === 0) other.dot(float2(x, i), 5, hue(i), "cover"); }
+}
+tell("while", light(sky), light(other), sum(steps));
+
+// Text: written words, numbers, words from outside, in lists and in archetypes.
+archetype City { name: words, at: float2, people: number, near: float }
+immortal cities = [evoke City { name: "Ur", at: float2(10, 10), people: 12, near: 1 }, evoke City { name: "", at: float2(1, 1), people: 0, near: 1 },
+  evoke City { name: "Uruk 7g~", at: float2(60, 40), people: 40, near: 2 }, evoke City { name: "Kish\nold", at: float2(20, 50), people: 25, near: 3 }];
+immortal title = "The city of " + cities[0].name;
+immortal days = ["Mon", "Tue", "Wednesday"];
+@gpu chant (immortal i := range(6)) sky.text(float2(i * 20, i * 14), 8 + i, "Hi there", hue(i), "add");
+tell("written", light(sky), sky[20, 24]);
+@gpu chant (immortal i, c of cities) {
+  c.at += float2(3, 1);
+  sky.circle(c.at, 4, hue(i));
+  sky.text(c.at, 12, c.name, float4(1), "cover");
+  sky.text(c.at + float2(0, 14), 9, `no. ${i - 2} of ${cities.length}`, hue(i));
+}
+tell("cities", light(sky), cities[2].at);
+@gpu chant (immortal i := range(9)) {
+  immortal day = i % 2 === 0 ? days[i % 3] : i === 3 ? title : `day ${-i * 1000}`;
+  sky.text(float2(i * 9, 80 - i * 9), 11, day + "!", hue(i), "lighten");
+  chant (immortal k := range(i)) ask (k % 2 === 0) sky.text(float2(k * 20, i * 9), 7, title, hue(k));
+}
+tell("days", light(sky));
+
+// Stamps.
+@gpu chant (immortal i := range(25)) {
+  sky.stamp(logo, float2(i * 6, i * 3), float2(20 + i, 12), "multiply");
+  sky.stamp(other, float2(150 - i * 6, i * 3), float2(9, 14), "add");
+}
+tell("stamps", light(sky), sky[30, 60]);
+
+// Pixels that get a color.
+@gpu chant (immortal y := range(90)) chant (immortal x := range(150)) {
+  sky[y, x] = float4(x / 150, y / 90, 0.5, 1);
+  ask (x % 30 === 7 && y % 20 === 9) sky.circle(float2(x, y), 9, hue(x), "add");
+  ask (x % 10 === 0) sky[y, x] *= 0.5;
+  ask (y % 10 === 0) sky[y, x].y += 0.25;
+}
+tell("pixels", light(sky), sky[9, 7], sky[10, 10]);
+@gpu chant (immortal i := range(3)) { sky.clear(float4(i / 4, 0, 0, 1)); sky.dot(float2(20 * i, 20), 9, hue(i)); sky.pixels[i * 7] += float4(1, 0, 0, 0); }
+tell("clear", light(sky), sky[0, 14]);
+
+// Rounds that count their shapes change nothing meanwhile.
+archetype P { name: words, n: float, at: float2 }
+immortal ps = range(5).map(i => evoke P { name: `p${i}`, n: i, at: float2(i * 8, i * 7) });
+ritual label(v: vision, at: float2, n) { v.circle(at, 5, float4(1, 0, 0, 1)); v.text(at, 10, `n${n * 2}`, float4(1)); mortal k = n; chant (k > 0) { v.dot(at + float2(k, k), 3, float4(0, 1, 0, 1), "cover"); k -= 1; } }
+@gpu chant (immortal p of ps) label(sky, p.at, ps.length);
+tell("label", light(sky));
+@gpu chant (immortal i := range(5)) label(sky, ps[i].at, i);
+tell("label", light(sky));
+immortal kinds: int[] = range(200).map(i => i % 5);
+mortal hits = 0;
+@gpu chant (immortal i := range(200)) {
+  kinds[i] += 1;
+  hits += kinds[i];
+  mortal n = kinds[i];
+  chant (n > 3) { n = Math.floor(n / 2); sky.rectangle(float2(i % 40, n * 3), float2(3, 2), float4(n / 5, i / 200, 0.4, 0.5)); }
+}
+tell("counted", light(sky), hits, sum(kinds.map(k => k)));
+@gpu chant (immortal i := range(0)) chant (immortal k of kinds) sky.circle(float2(1, 1), 1, float4(1));
+@gpu chant (immortal i := range(9)) chant (immortal k of kinds) ask (k < 0) sky.circle(float2(1, 1), 1, float4(1));
+tell("none", light(sky));
+@gpu chant (immortal i := range(9)) sky.text(float2(i, i * 4), 6, "", float4(1));
+@gpu chant (immortal i := range(9)) sky.text(float2(i, i * 4), 5, i > 4 ? "a\nb" : "", float4(1, i / 9, 0, 0.7));
+tell("empty", light(sky));
+ritual frames(n): float4 { mortal all = float4(0); chant (immortal f := range(n)) { sky.clear(float4(0, 0, 0, 1)); @gpu chant (immortal p of ps) { p.at.x += 1; sky.text(p.at, 12, p.name, float4(1)); chant (immortal k := range(p.n)) sky.dot(p.at - float2(k * 3), 4, float4(1, 0.5, 0, 1), "cover"); } all += light(sky); } give all; }
+tell("frames", frames(12));

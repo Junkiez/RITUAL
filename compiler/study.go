@@ -339,7 +339,7 @@ func (p *parser) attempt(inBlock bool, f func()) bool {
 
 // opens reports whether a token at the start of a line begins a declaration.
 func (t token) opens() bool {
-	return t.kind == tKeyword && t.nl && t.pos.Col == 1 && slices.Contains([]string{"ritual", "reveal", "archetype", "runes", "spirit", "sigil", "curse", "enchantment", "ward", "summon"}, t.text)
+	return t.kind == tKeyword && t.nl && t.pos.Col == 1 && slices.Contains([]string{"ritual", "reveal", "archetype", "glyph", "runes", "spirit", "sigil", "curse", "enchantment", "ward", "summon"}, t.text)
 }
 
 func (p *parser) resume(at int, inBlock bool) bool {
@@ -513,7 +513,7 @@ func (s *Study) field(pos Pos, f Param) {
 	s.at(pos, f.Name, func() Name { return s.found(f.Pos, f.Name+": "+shown(f.Type)) })
 }
 
-func (s *Study) rune(e *Member, r *Runes) {
+func (s *Study) rune(e *Member, r *Glyph) {
 	name := e.Name
 	if id, ok := e.X.(*Ident); ok {
 		s.top(id.Pos, id.Name)
@@ -662,7 +662,9 @@ func methodsOf(t Type) []string {
 	case t == Mat4:
 		return []string{"float4x4"}
 	case t == vision:
-		return []string{"vision"}
+		return []string{vision}
+	case t == nearby, t == scene:
+		return []string{string(t)}
 	}
 	return nil
 }
@@ -677,8 +679,8 @@ func (s *Study) meaning(name string, pos Pos) (Name, bool) {
 			b := builtins[artifact]
 			return Name{Code: b.code, Doc: b.doc}, true
 		}
-		if t == vision {
-			b := builtins[vision]
+		if readyTypes[string(t)] != nil {
+			b := builtins[string(t)]
 			return Name{Code: b.code, Doc: b.doc}, true
 		}
 		return s.found(at, s.typeCode(t)), true
@@ -719,9 +721,9 @@ func (s *Study) typeCode(t Type) string {
 			return block("archetype", lines)
 		}
 	}
-	for _, r := range s.prog.Runes {
+	for _, r := range s.prog.Glyphs {
 		if r.Name == string(t) {
-			return block("runes", r.Names)
+			return block("glyph", r.Names)
 		}
 	}
 	for _, r := range s.prog.Spirits {
@@ -809,6 +811,8 @@ func (f *Func) header(names []string) string {
 	word := "ritual "
 	if f.op != "" {
 		word = "sigil "
+	} else if f.kind == "runes" {
+		word = "runes "
 	}
 	out.WriteString(word + f.Name)
 	if len(names) > 0 {
@@ -889,7 +893,7 @@ func (p *parser) outline(start int) {
 	}
 	kind, name := toks[i].text, toks[i+1]
 	switch kind {
-	case "ritual", "archetype", "runes", "spirit", "enchantment", "ward", "sigil", "mortal", "immortal":
+	case "ritual", "archetype", "glyph", "runes", "spirit", "enchantment", "ward", "sigil", "mortal", "immortal":
 	case "curse":
 		name = toks[i]
 	default:
@@ -902,15 +906,15 @@ func (p *parser) outline(start int) {
 	if kind == "sigil" {
 		sym.Name = "sigil " + name.text
 	}
-	if kind == "archetype" || kind == "runes" {
+	if kind == "archetype" || kind == "glyph" {
 		for j := i + 2; j+1 < len(toks); j++ {
 			if (toks[j].text == "{" || toks[j].text == ",") && toks[j+1].text != "" && toks[j+1].kind != tPunct {
 				t := toks[j+1]
 				to := t.pos
 				to.Col += utf8.RuneCountInString(t.text)
 				inside := "field"
-				if kind == "runes" {
-					inside = "rune"
+				if kind == "glyph" {
+					inside = "value"
 				}
 				sym.Inside = append(sym.Inside, Symbol{Name: t.text, Kind: inside, Pos: t.pos, Start: t.pos, End: to})
 			}
@@ -974,7 +978,7 @@ func (s *Study) offerNames(c *checker, pos Pos) {
 		}
 	}
 	for _, k := range strings.Fields(`mortal immortal give ask else chant do of banish continue yes no void evoke divine is
-		doom falter salvage bury coven clash ritual reveal summon distant runes archetype spirit sigil enchantment ward curse unleash falters`) {
+		doom falter salvage bury coven clash ritual reveal summon distant glyph runes archetype spirit sigil enchantment ward curse unleash falters`) {
 		s.offer(k, "keyword", "", "")
 	}
 }
@@ -1039,18 +1043,19 @@ func (s *Study) offerTypes(p *parser, pos Pos, plain bool) {
 	// Declarations may still follow, so look at the names of the types themselves.
 	f := p.prog.files[pos.File]
 	for _, name := range sortedKeys(f.types) {
-		if plain || !p.prog.runeNames[f.types[name]] {
+		if plain || !p.prog.glyphNames[f.types[name]] {
 			s.offer(name, "archetype", "", "")
 		}
 	}
 	for _, name := range sortedKeys(f.links) {
-		if t := Type(p.prog.typeName(name, pos)); t != "" && (plain || !p.prog.runeNames[t]) {
+		if t := Type(p.prog.typeName(name, pos)); t != "" && (plain || !p.prog.glyphNames[t]) {
 			s.offer(name, "archetype", "", "")
 		}
 	}
 	if !plain {
 		s.offer(artifact, "type", builtins[artifact].code, builtins[artifact].doc)
 		s.offer(vision, "type", builtins[vision].code, builtins[vision].doc)
+		s.offer(packed, "type", builtins[packed].code, builtins[packed].doc)
 	}
 }
 
@@ -1098,9 +1103,9 @@ func (s *Study) offerMembers(c *checker, x Expr) {
 			return
 		}
 	}
-	if r := c.runesNamed(x); r != nil {
+	if r := c.glyphNamed(x); r != nil {
 		for _, name := range r.Names {
-			s.offer(name, "rune", shown(Type(r.Name))+"."+name, "")
+			s.offer(name, "value", shown(Type(r.Name))+"."+name, "")
 		}
 		return
 	}

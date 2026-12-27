@@ -7,6 +7,12 @@ immortal heads = 4;
 archetype Block { query: matrix, key: matrix, value: matrix, out: matrix, gate: matrix, up: matrix, down: matrix }
 reveal archetype Net { table: matrix, blocks: Block[] }
 
+// What a block remembers of the last tokens, so that writing goes on where it was.
+reveal archetype Memory { most: int, keys: matrix, values: matrix }
+reveal ritual remember(net: Net, most): Memory[] {
+  give net.blocks.map(_ => evoke Memory { most, keys: matrix[0, size], values: matrix[0, size] });
+}
+
 ritual weights(seed, from, to): matrix { give normal(seed, from, to) / Math.sqrt(from); }
 ritual block(seed): Block {
   give evoke Block {
@@ -28,6 +34,20 @@ ritual look(x: cube, b: Block): cube {
   give permute(seen, 0, 2, 1, 3).reshape(x.shape[0], x.shape[1], size) @ b.out;
 }
 
+// The same for one new token. The keys and values of those before are in the memory of the block.
+ritual lookBack(x: cube, b: Block, m: Memory): cube {
+  m.keys = join(m.keys, (x @ b.key).reshape(1, size), 0);
+  m.values = join(m.values, (x @ b.value).reshape(1, size), 0);
+  ask (m.keys.rows > m.most) {
+    m.keys = m.keys.slice(1, m.most + 1);
+    m.values = m.values.slice(1, m.most + 1);
+  }
+  immortal n = m.keys.rows;
+  immortal q = x @ b.query |> split |> rotate(n - 1);
+  immortal seen = attention(q, rotate(split(m.keys.reshape(1, n, size)), 0), split(m.values.reshape(1, n, size)));
+  give permute(seen, 0, 2, 1, 3).reshape(1, 1, size) @ b.out;
+}
+
 // Then each one thinks for itself. For another activation, write a ritual and put its name here.
 ritual think(x: cube, b: Block): cube { give (silu(x @ b.gate) * (x @ b.up)) @ b.down; }
 
@@ -41,4 +61,14 @@ ritual through(x: cube, b: Block): cube {
 reveal ritual scores(net: Net, tokens: number[], texts): matrix {
   immortal x = take(net.table, tokens).reshape(texts, tokens.length / texts, size);
   give rmsNorm(net.blocks.reduce((x, b) => through(x, b), x)).reshape(tokens.length, size) @ transpose(net.table);
+}
+
+// The scores for what comes after one more token. The memory has those before.
+reveal ritual next(net: Net, token, memory: Memory[]): vector {
+  mortal x = take(net.table, [token]).reshape(1, 1, size);
+  chant (immortal i, b of net.blocks) {
+    x += x |> rmsNorm |> lookBack(b, memory[i]);
+    x += x |> rmsNorm |> think(b);
+  }
+  give rmsNorm(x.reshape(1, size)).row(0) @ transpose(net.table);
 }

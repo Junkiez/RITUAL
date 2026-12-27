@@ -1,0 +1,186 @@
+// Candles in a ruin at night. Walk around with W A S D, look around by dragging, and click a candle to
+// light it. The card finds the triangles and follows a ray to every light, for the shadows.
+//   ritual build examples/candles/candles.rit
+//   ritual serve examples/candles
+
+summon ritual pressed(key: words): thuth from "./page.js";
+summon ritual mouse(): float2 from "./page.js";
+summon ritual dragged(): float2 from "./page.js";
+summon ritual clicked(): thuth from "./page.js";
+summon ritual size(): float2 from "./page.js";
+
+// ---- What there is ----
+
+immortal places: float3[] = [];  // three corners for each triangle
+immortal colors: float3[] = [];  // one for each triangle
+immortal owner: int[] = [];      // the candle that a triangle belongs to, or -1
+
+ritual triangle(a: float3, b: float3, c: float3, color: float3, candle: int) {
+  places.push(a);
+  places.push(b);
+  places.push(c);
+  colors.push(color);
+  owner.push(candle);
+}
+// Something round with a top, which gets thinner or wider on its way up.
+ritual column(at: float3, high, low, top, sides, color: float3, candle: int) {
+  immortal up = float3(0, high, 0);
+  chant (immortal i := range(sides)) {
+    immortal a = i / sides * 2 * Math.PI;
+    immortal b = (i + 1) / sides * 2 * Math.PI;
+    immortal p = float3(Math.cos(a), 0, Math.sin(a));
+    immortal q = float3(Math.cos(b), 0, Math.sin(b));
+    triangle(at + p * low, at + up + p * top, at + q * low, color, candle);
+    triangle(at + q * low, at + up + p * top, at + up + q * top, color, candle);
+    triangle(at + up, at + up + q * top, at + up + p * top, color, candle);
+  }
+}
+
+immortal stone = float3(0.55, 0.52, 0.6);
+immortal wax = float3(0.95, 0.88, 0.75);
+immortal count = 7;
+immortal candles = range(count).map(i => float3(Math.sin(i / count * 6.2832) * 4, 0, Math.cos(i / count * 6.2832) * 4));
+immortal columns = range(10).map(i => float3(Math.sin(i / 10 * 6.2832 + 0.2) * 7, 0, Math.cos(i / 10 * 6.2832 + 0.2) * 7));
+
+triangle(float3(-30, 0, -30), float3(-30, 0, 30), float3(30, 0, 30), stone, -1);
+triangle(float3(-30, 0, -30), float3(30, 0, 30), float3(30, 0, -30), stone, -1);
+chant (immortal i, p of columns) {
+  column(p, 0.3, 0.75, 0.7, 4, stone, -1);
+  column(p, i % 3 === 1 ? 1.3 : 4, 0.45, 0.38, 14, stone, -1); // some have broken
+  ask (i % 3 !== 1) column(p + float3(0, 4, 0), 0.35, 0.4, 0.75, 4, stone, -1);
+}
+chant (immortal i, p of candles) {
+  column(p, 0.9, 0.3, 0.2, 8, stone, i);
+  column(p + float3(0, 0.9, 0), 0.35, 0.07, 0.06, 10, wax, i);
+}
+immortal world = scene(places);
+
+// ---- Walking ----
+
+mortal eye = float3(0, 1.6, 0.5);
+mortal turn = 0.4;
+mortal tilt = -0.1;
+mortal time = 0;
+immortal lit = int[count];
+immortal flames: float4[] = range(count).map(_ => float4(0)); // where, and how bright
+
+ritual ahead(): float3 { give float3(Math.sin(turn) * Math.cos(tilt), Math.sin(tilt), -Math.cos(turn) * Math.cos(tilt)); }
+
+ritual walk(seconds) {
+  immortal drag = dragged();
+  turn -= drag.x * 0.004;
+  tilt = Math.min(Math.max(tilt + drag.y * 0.004, -1.2), 1.2);
+  mortal along = 0;
+  mortal aside = 0;
+  ask (pressed("w") || pressed("up")) along++;
+  ask (pressed("s") || pressed("down")) along--;
+  ask (pressed("d") || pressed("right")) aside++;
+  ask (pressed("a") || pressed("left")) aside--;
+  immortal way = float3(Math.sin(turn) * along + Math.cos(turn) * aside, 0, Math.sin(turn) * aside - Math.cos(turn) * along);
+  ask (length(way) > 0) eye += normalize(way) * seconds * (pressed("shift") ? 5 : 2.5);
+  chant (immortal p of columns) keepAway(p, 0.95);
+  chant (immortal p of candles) keepAway(p, 0.55);
+  immortal far = Math.sqrt(eye.x * eye.x + eye.z * eye.z);
+  ask (far > 12) eye = float3(eye.x * 12 / far, eye.y, eye.z * 12 / far);
+}
+ritual keepAway(p: float3, least) {
+  immortal way = float3(eye.x - p.x, 0, eye.z - p.z);
+  immortal far = length(way);
+  ask (far < least && far > 0) eye += way * ((least - far) / far);
+}
+
+// ---- The picture ----
+
+mortal sky = vision(1, 1);
+mortal seen = vision(1, 1);
+immortal corners: float4[] = places.map(_ => float4(0));
+immortal moon = normalize(float3(0.5, 0.75, -0.6));
+
+reveal ritual draw(seconds: float) {
+  time += seconds;
+  walk(seconds);
+  immortal wanted = size();
+  ask (sky.wide !== wanted.x || sky.high !== wanted.y) {
+    sky = vision(wanted.x, wanted.y);
+    seen = vision(wanted.x, wanted.y);
+  }
+  immortal wide = sky.wide;
+  immortal high = sky.high;
+  immortal camera = perspective(1.1, wide / high, 0.05, 80) @ lookAt(eye, eye + ahead(), float3(0, 1, 0));
+  immortal back = inverse(camera);
+
+  // What is under the mouse?
+  immortal at = mouse();
+  immortal there = back @ float4(at.x / wide * 2 - 1, 1 - at.y / high * 2, 1, 1);
+  immortal found = world.trace(eye, normalize(there.xyz / there.w - eye));
+  immortal pointed: int = found.x >= 0 && found.w < 5 ? owner[found.x] : -1;
+  ask (clicked() && pointed >= 0) lit[pointed] = 1 - lit[pointed];
+  chant (immortal i, p of candles) {
+    immortal flicker = 1 + 0.12 * Math.sin(time * 11 + i * 2) * Math.sin(time * 7.3 + i);
+    flames[i] = float4(p.x, 1.33 + 0.01 * flicker, p.z, lit[i] * flicker);
+  }
+
+  @gpu chant (immortal i, p of places) corners[i] = camera @ float4(p, 1);
+  seen.witness(corners);
+  immortal from = eye;
+  @gpu chant (immortal y := range(high)) chant (immortal x := range(wide)) {
+    immortal s = seen[y, x];
+    immortal far = back @ float4((x + 0.5) / wide * 2 - 1, 1 - (y + 0.5) / high * 2, 1, 1);
+    immortal way = normalize(far.xyz / far.w - from);
+    ask (s.x < 0) sky[y, x] = float4(night(way), 1);
+    else {
+      immortal i = s.x * 3;
+      immortal here = share(places, s);
+      mortal up = normalize(cross(places[i + 1] - places[i], places[i + 2] - places[i]));
+      ask (up @ way > 0) up = up * -1;
+      immortal start = here + up * 0.002;
+      mortal light = float3(0.035, 0.035, 0.06);
+      immortal high_ = up @ moon;
+      ask (high_ > 0 && !world.blocked(start, moon, 50)) light += float3(0.16, 0.2, 0.32) * high_;
+      chant (immortal flame of flames) ask (flame.w > 0) {
+        immortal to = flame.xyz - start;
+        immortal away = length(to);
+        immortal facing = up @ to / away;
+        ask (facing > 0 && !world.blocked(start, to / away, away)) light += float3(1.5, 0.85, 0.4) * (facing * flame.w / (0.35 + away * away));
+      }
+      mortal color = colors[s.x];
+      // Tiles on the floor, with something dark in between.
+      ask (here.y < 0.001) {
+        immortal a = Math.abs(here.x - Math.round(here.x));
+        immortal b = Math.abs(here.z - Math.round(here.z));
+        color = color * (Math.max(a, b) > 0.47 ? 0.45 : 0.8 + 0.2 * Math.sin(Math.round(here.x) * 12.9 + Math.round(here.z) * 78.2));
+      }
+      immortal mist = 1 - Math.exp(distance(here, from) * -0.045);
+      sky[y, x] = float4(sqrt(mix(color * light, float3(0.012, 0.012, 0.025), mist)), 1);
+    }
+  }
+
+  // The flames, if nothing is in front of them, and a ring around the one under the mouse.
+  @gpu chant (immortal i, flame of flames) {
+    immortal p = camera @ float4(flame.xyz, 1);
+    immortal way = flame.xyz - from;
+    ask (p.w > 0.1 && (flame.w > 0 || i === pointed) && !world.blocked(from, normalize(way), length(way) - 0.05)) {
+      immortal spot = float2((p.x / p.w + 1) * wide / 2, (1 - p.y / p.w) * high / 2);
+      ask (flame.w > 0) {
+        sky.dot(spot, high / p.w * 0.5, float4(1, 0.55, 0.2, 0.5));
+        sky.dot(spot, high / p.w * 0.1, float4(1, 0.9, 0.7, 1));
+      }
+      ask (i === pointed) sky.circle(spot, high / p.w * 0.09, float4(1, 0.8, 0.5, 0.6), 2, "add");
+    }
+  }
+  immortal words_ = sum(lit) === count ? "All candles burn." : `${sum(lit)} of ${count} candles burn`;
+  sky.text(float2(high / 30, high / 30), high / 30, words_, float4(0.93, 0.85, 0.7, 0.9));
+  behold(sky);
+}
+
+// The sky, with stars and a moon.
+ritual night(way: float3): float3 {
+  mortal color = mix(float3(0.13, 0.12, 0.2), float3(0.03, 0.03, 0.08), Math.min(Math.max(way.y * 2, 0), 1));
+  immortal at = floor(way * 90);
+  immortal n = Math.sin(at.x * 12.9898 + at.y * 78.233 + at.z * 37.719) * 43758.5453;
+  immortal chance = n - Math.floor(n);
+  immortal off = length(way * 90 - at - float3(0.5));
+  ask (chance > 0.985 && way.y > 0) color += float3(0.8, 0.8, 0.9) * Math.max(0.6 - off, 0);
+  immortal round = way @ moon;
+  give color + float3(0.95, 0.93, 0.85) * smoothstep(0.9985, 0.9988, round) + float3(0.1, 0.1, 0.14) * Math.max(round, 0) ** 60;
+}

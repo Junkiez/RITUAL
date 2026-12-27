@@ -1,0 +1,52 @@
+// Matrices in few bits do the same as those that they stand for.
+ritual near(a: matrix, b: matrix, by): words {
+  ask (a.rows !== b.rows || a.columns !== b.columns) give `SIZES ${a.shape} ${b.shape}`;
+  give max(abs(a - b)) <= by ? "same" : `DIFFERENT ${max(abs(a - b))}`;
+}
+archetype Small { name: words, w: packed, bias: vector }
+
+immortal sizes = [[1, 1], [5, 3], [32, 8], [33, 17], [70, 40]];
+chant (immortal bits of [4, 8]) {
+  chant (immortal i, s of sizes) {
+    immortal m = normal(i, s[0], s[1]);
+    immortal p = pack(m, bits);
+    immortal u = unpack(p);
+    immortal x = normal(i + 9, 6, s[0]);
+    immortal rows = range(s[0]).filter(r => r % 3 === 0);
+    // The largest number of 32 stays, and the others are off by half a step at most.
+    tell(bits, s, p.places.length, near(m, u, max(abs(m)) / 2 ** (bits - 1) * 1.01), near(x @ p, x @ u, 0.00002), near(take(p, rows), take(u, rows), 0.0000001),
+      near(matrix[1, 1] + sum(x.row(0) @ p), matrix[1, 1] + sum((x @ u).row(0)), 0.0001));
+  }
+}
+immortal cubes = normal(3, 2, 3, 4, 33);
+immortal w = normal(4, 33, 12);
+immortal p = pack(w, 4);
+immortal y = cubes @ p;
+tell(y.shape, near(y.reshape(24, 12), cubes.reshape(24, 33) @ unpack(p), 0.00002));
+
+// What is before a packed matrix can learn, also in a net that has one.
+archetype Net { first: matrix, fixed: packed }
+ritual loss(net: Net, x: matrix): number { give sum((x @ net.first @ net.fixed) ** 2); }
+ritual open_(first: matrix, fixed: matrix, x: matrix): number { give sum((x @ first @ fixed) ** 2); }
+immortal net = evoke Net { first: normal(5, 7, 33), fixed: p };
+immortal x = normal(6, 3, 7);
+immortal g = gradient(loss(net, x));
+tell("gradient", near(g.first, gradient(open_(net.first, unpack(p), x)), 0.002));
+descend(net, g, 0.01);
+tell("stays", near(unpack(net.fixed), unpack(p), 0));
+
+// One ritual can take both kinds.
+archetype Plain { up: matrix, down: matrix }
+archetype Light { up: packed, down: packed }
+ritual think<B>(x: matrix, b: B): matrix { give relu(x @ b.up) @ b.down; }
+immortal plain = evoke Plain { up: normal(7, 16, 40), down: normal(8, 40, 16) / 40 };
+immortal light = evoke Light { up: pack(plain.up, 8), down: pack(plain.down, 8) };
+immortal seen = normal(9, 5, 16);
+tell("both", near(think(seen, light), think(seen, plain), 0.05));
+
+// It can be saved and read.
+immortal saved = imprint(safetensors, evoke Small { name: "small", w: p, bias: w.row(0) });
+immortal back: Small = reveal(safetensors, saved) salvage evoke Small { name: "", w: pack(matrix[1, 1], 4), bias: float[1] };
+tell(back.name, near(unpack(back.w), unpack(p), 0), saved.length < 33 * 12 * 4);
+immortal doubled: packed = p;
+tell(doubled.rows, doubled.columns, doubled.bits);

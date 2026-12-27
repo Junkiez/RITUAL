@@ -9,6 +9,8 @@ summon { logSize, regionHead, regionLog, slack } from "./regions.rit";
 summon { functions, tensorKernel } from "./tensors.rit";
 summon { gradientKernel, recording } from "./records.rit";
 summon { laneKernel } from "./lanes.rit";
+summon { floatKernel } from "./floats.rit";
+summon { cardKernel, currentKernel, unneededKernel, withCard, withoutCard } from "./works.rit";
 
 immortal loads: tome<words, words> = {
   "3": "f64.load", "2": "f32.load f64.promote_f32", "1": "i32.load16_u $half_num", "0": "i32.load8_u f64.convert_i32_u", "i": "i32.load f64.convert_i32_s", "t": "i32.load8_s f64.convert_i32_s"
@@ -70,6 +72,13 @@ reveal ritual coresModule(together: thuth): byte[] {
 
 // The code of a kernel by its name, such as "slot:0".
 ritual kernelCode(g: Generator, name: words): Kernel {
+  ask (name[0] === "c" && name[2] === ":") {
+    immortal own = name.substring(3);
+    give cardKernel(g, own, whole(name[1]), kernelCode(g, withoutCard(own)));
+  }
+  ask (name === "current") give currentKernel(g);
+  ask (name === "unneeded") give unneededKernel(g);
+  ask (immortal own := floatKernel(name)) give own;
   ask (immortal own := laneKernel(g, name)) give own;
   immortal part = name.split(":");
   immortal rank = part.length > 1 ? whole(part[part.length - 1]) : 0;
@@ -279,7 +288,7 @@ ritual kernelCode(g: Generator, name: words): Kernel {
     }
     else => { }
   }
-  ask (immortal k := gradientKernel(g, name, part, rank)) give k;
+  ask (immortal k := gradientKernel(g, name, part, rank)) give kernel(k.params, k.result, k.locals, withCard(g, k.body));
   ask (immortal k := tensorKernel(g, part, rank)) give k;
   ask (immortal k := alone(kind)) give k;
   ask (immortal k := regionKernel(g, kind)) give k;
@@ -426,6 +435,8 @@ ritual regionKernel(g: Generator, name: words): Kernel? {
   ask ((name === "sweep" || name === "rescue" || name === "rescue_rest") && g.sweepAt === 0) g.sweepAt = reserve(g, 8);
   immortal entries = `#${g.logAt}`;
   immortal sweep = `#${g.sweepAt}`;
+  mortal moved = "";
+  ask (immortal cs := g.cards) moved = ` #0 i32.load ${cs.at + 4} if p .data d base - floor + $moved end`;
   divine (name) {
     "region" => give kernel("", "i", "r:i", `#16 $alloc =r r ${head} i32.load i32.store r top i32.store 4 r top ${slack} + i32.store 8 ${head} r i32.store r`);
     "escape_from" => give kernel("at:i", "", "", "at at i32.load $escape");
@@ -450,7 +461,7 @@ ritual regionKernel(g: Generator, name: words): Kernel? {
       ${sweep} i32.load =base
       l #4 >> $alloc =q q p l #4 >> #16 == if:i32 #12 else l #4 >> end memory.copy
       p .cap l #15 & << =size size $alloc =d d p .data size memory.copy
-      q d base - floor + i32.store 8 q base - floor + =q
+      q d base - floor + i32.store 8${moved} q base - floor + =q
       p #-1 i32.store 4 p q i32.store 8 at q i32.store`);
     "rescue_rest" => {
       immortal spill = reserve(g, 8);

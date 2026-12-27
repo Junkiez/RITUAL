@@ -50,6 +50,8 @@ func learns(t Type, fields map[Type][]Param) bool {
 	var visit func(t Type) bool
 	visit = func(t Type) bool {
 		switch {
+		case t == packed:
+			return false
 		case t == Float || t.isFloats() || t.isFixed():
 			return true
 		case t.isNumbers():
@@ -167,6 +169,7 @@ var flatMath = map[string]bool{"floor": true, "ceil": true, "trunc": true, "roun
 
 // checkGradients makes sure that all rituals behind a gradient can be followed.
 func (c *checker) checkGradients() {
+	c.learned = learned{map[Stmt]bool{}, map[source]bool{}}
 	for _, gr := range c.gradients {
 		seen := map[*Func]bool{}
 		var enter func(f *Func)
@@ -183,6 +186,8 @@ func (c *checker) checkGradients() {
 				reject("it waits")
 			case f.Falters != "":
 				reject("it may falter")
+			case f.kind == "runes":
+				reject("it is made of runes")
 			case len(f.Params) > maxNodes:
 				reject("it has too many parameters")
 			}
@@ -194,6 +199,7 @@ func (c *checker) checkGradients() {
 			}
 			for _, s := range f.Body {
 				walk(s, func(n any) {
+					c.learned.note(c.prog, n)
 					switch n := n.(type) {
 					case *Salvage, *Falter:
 						reject("it uses salvage or falter")
@@ -571,7 +577,10 @@ func (g *generator) extreme(e *Call, name string) {
 }
 
 // tapeCall calls the recording version of f. The cells of numbers go through memory.
-func (g *generator) tapeCall(f *Func, count int, arg func(i int)) {
+//
+// With again, that is only for the way back: until then it keeps what goes into f, and
+// forgets what f did.
+func (g *generator) tapeCall(f *Func, count int, again bool, arg func(i int)) {
 	cells := make([]int, count)
 	for i := range count {
 		arg(i)
@@ -600,9 +609,22 @@ func (g *generator) tapeCall(f *Func, count int, arg func(i int)) {
 			g.release(Boolean, cell)
 		}
 	}
-	g.callKernel("%s", g.tape(f))
+	name := g.tape(f)
+	if again {
+		g.index["user:"+name[5:]] = g.user[f]
+		name = "again:" + name[5:]
+	}
+	g.callKernel("%s", name)
 	g.ranFn(f)
 	g.checkFault(f)
+}
+
+// sweeping tells the host about a sweep, like movedOnCard.
+func (g *generator) sweeping(what string) string {
+	if g.cards == nil {
+		return ""
+	}
+	return fmt.Sprintf("#0 i32.load %d if %s $moved end", g.cards.at+4, what)
 }
 
 // nodes is where the cell of parameter i is passed.
@@ -689,6 +711,11 @@ func (g *generator) gradient(e *Call) {
 	g.callKernel("ad_run")
 	g.op("local.get", state)
 	g.callKernel("ad_close")
+	if g.cards != nil && g.cards.runs[f] {
+		g.ran()
+	} else if g.cards != nil {
+		g.made()
+	}
 	if keep != nil {
 		v := keep.Target.(*Ident).Var
 		g.op("local.get", val)
@@ -726,6 +753,9 @@ func (g *generator) learningCall(e *Call) {
 	g.callKernel("%s:%s", e.Builtin, t)
 	if e.Builtin == "zeros" {
 		return
+	}
+	if g.cards != nil && !t.isFloats() {
+		g.made()
 	}
 	seen := map[source]bool{} // tell the curses
 	var visit func(t Type)
@@ -798,7 +828,7 @@ func ruleOf(name string) (rule, bool) {
 	both := "a b #0 f64.const 0 f64.const 0 #0" // two arrays
 	withX := "a #0 #0 x f64.const 0 #0"         // an array and a setting
 	const touch = "a $ad_touch "                // it changes a
-	const sum = " g .data g .len $r_sum "       // of the gradient
+	const sum = " @g g .data g .len $r_sum "    // of the gradient
 	const minus = " f64.const -1 f64.mul "      // for numbers
 	neg := func(s, r string) string { return s + " #1 $un:neg:" + r }
 	switch part[0] {
@@ -822,7 +852,7 @@ func ruleOf(name string) (rule, bool) {
 			}[part[1]]
 			return rule{record: both, back: back}, true
 		}
-		dot := func(x string) string { return " g .data " + x + " .data g .len $r_dot " }
+		dot := func(x string) string { return " @g @" + x + " g .data " + x + " .data g .len $r_dot " }
 		back := map[string]string{
 			"add": give("a", R, R, "g", false) + giveCell(sum),
 			"mul": give("a", R, R, bin("mul", "g", R, "x", 0, "#0"), true) + giveCell(dot("a")),
@@ -832,7 +862,7 @@ func ruleOf(name string) (rule, bool) {
 				back = give("a", R, R, "g #0 $un:neg:"+Rs, true) + giveCell(sum)
 			} else if part[1] == "div" {
 				back = give("a", R, R, neg(bin("div", bin("mul", "g", R, "o", R, "#0"), R, "a", R, "#1"), Rs), true) +
-					" c if " + bin("div", "g", R, "a", R, "#0") + " =a c c f64.load a .data a .len $r_sum f64.add f64.store end "
+					" c if " + bin("div", "g", R, "a", R, "#0") + " =a c c f64.load @a a .data a .len $r_sum f64.add f64.store end "
 			}
 		} else if part[1] == "sub" {
 			back = give("a", R, R, "g", false) + giveCell(sum+minus)
@@ -848,6 +878,14 @@ func ruleOf(name string) (rule, bool) {
 			return rule{}, false
 		}
 		return rule{record: one, back: give("a", rank, rank, "g a o x $der:"+part[1]+":"+r, true)}, true
+	case "cumsum":
+		return rule{record: withX, back: give("a", rank, rank, "g x f64.const 1 $cumsum:"+r, true)}, true
+	case "patches":
+		return rule{before: "#32 $alloc =k k kh f64.store k kw f64.store 8 k s f64.store 16 k z f64.store 24", record: "a #0 #0 f64.const 0 f64.const 0 k",
+			back: give("a", 4, 4, "g a k f64.load k f64.load 8 k f64.load 16 k f64.load 24 $unpatch", true)}, true
+	case "packed":
+		return rule{before: "#24 $alloc =k k height f64.store k wide f64.store 8 k bits f64.store 16", record: "a b d f64.const 0 f64.const 0 k",
+			back: give("a", 2, 2, "g b c k f64.load k f64.load 8 k f64.load 16 $unpacked $transpose:2 $matmul:2:2", true)}, true
 	case "leaky":
 		return rule{record: withX, back: give("a", rank, rank, "g a o x $der:leaky:"+r, true)}, true
 	case "clamp":
@@ -855,7 +893,7 @@ func ruleOf(name string) (rule, bool) {
 	case "pow":
 		return rule{record: "a #0 " + cell + " y f64.const 0 #0",
 			back: give("a", rank, rank, fmt.Sprintf("a x f64.const 1 f64.sub #0 $pow:%s x #1 $bin:mul:%s:0 g #1 $bin:mul:%s:%s", r, r, r, r), true) +
-				" c if a #0 $un:log:" + r + " o #1 $bin:mul:" + r + ":" + r + " =a c c f64.load g .data a .data g .len $r_dot f64.add f64.store end "}, true
+				" c if a #0 $un:log:" + r + " o #1 $bin:mul:" + r + ":" + r + " =a c c f64.load @g @a g .data a .data g .len $r_dot f64.add f64.store end "}, true
 	case "softmax", "log_softmax":
 		return rule{record: one, back: give("a", rank, rank, "g o $back_"+part[0]+":"+r, true)}, true
 	case "sum":
@@ -864,7 +902,7 @@ func ruleOf(name string) (rule, bool) {
 		return rule{number: true, record: one, back: give("a", rank, rank, "a g a .len f64.convert_i32_u f64.div $filled:"+r, true)}, true
 	case "max", "min": // several winners share it
 		return rule{number: true, record: "a #0 #0 out f64.const 0 #0",
-			back: " a x #0 $bin:eq:" + r + ":0 =b " + give("a", rank, rank, "b g b .data b .len $r_sum f64.div #1 $bin:mul:"+r+":0", true)}, true
+			back: " a x #0 $bin:eq:" + r + ":0 =b " + give("a", rank, rank, "b g @b b .data b .len $r_sum f64.div #1 $bin:mul:"+r+":0", true)}, true
 	case "reduce":
 		less := rank - 1
 		back := give("a", rank, rank, "g a x $unreduce:"+r, true)
@@ -929,11 +967,11 @@ func ruleOf(name string) (rule, bool) {
 		return rule{record: both, back: give("a", 2, 2, "g b $transpose:2 $mul4", true) + give("b", 2, 2, "a $transpose:2 g $mul4", true)}, true
 	case "matmul":
 		ra, rb := n(1), n(2)
-		back := give("a", ra, ra, fmt.Sprintf("g b $transpose:%d $matmul:%d:%d", rb, ra, rb), true)
+		back := give("a", ra, ra, fmt.Sprintf("g b $transpose:%d $2~matmul:%d:%d", rb, ra, rb), true)
 		if ra == rb {
-			back += give("b", rb, rb, fmt.Sprintf("a $transpose:%d g $matmul:%d:%d", ra, ra, ra), true)
+			back += give("b", rb, rb, fmt.Sprintf("a $transpose:%d g $1~matmul:%d:%d", ra, ra, ra), true)
 		} else {
-			back += give("b", 2, 2, fmt.Sprintf("a $flat:%d $transpose:2 g $flat:%d $matmul:2:2", ra, ra), true)
+			back += give("b", 2, 2, fmt.Sprintf("a $flat:%d $transpose:2 g $flat:%d $1~matmul:2:2", ra, ra), true)
 		}
 		return rule{record: both, back: back}, true
 	case "cross_entropy":
@@ -988,6 +1026,9 @@ func (g *generator) gradientKernels(part []string, rank int) (kernel, bool) {
 		return "#" + strconv.Itoa(g.tapeAt+4*i)
 	}
 	node := "#" + strconv.Itoa(adCell)
+	if k, ok := g.backKernels(part); ok {
+		return k, true
+	}
 	if k, ok := g.laneGradients(part); ok {
 		return k, true
 	}
@@ -995,18 +1036,83 @@ func (g *generator) gradientKernels(part []string, rank int) (kernel, bool) {
 	case "t": // the kernel after it, and a record
 		return g.recording(strings.Join(part[1:], ":")), true
 	case "back": // the kernel after it: goes through one record
+		if part[1] == "again" {
+			return g.gradientKernels([]string{"back_again", part[2]}, rank)
+		}
 		rl, _ := ruleOf(strings.Join(part[1:], ":"))
+		if g.cards != nil {
+			rl.back = cardBack(part[1:], rank, rl.back)
+		}
 		locals := "o:i a:i b:i c:i x:f y:f k:i i:i "
 		load := "r i32.load 8 =o r i32.load 12 =a r i32.load 16 =b r i32.load 20 =c r f64.load 24 =x r f64.load 32 =y r i32.load 40 =k "
 		if rl.number {
 			return kernel{"r:i", "", locals + "g:f", load + "o f64.load =g g f64.const 0 f64.eq if return end " + rl.back}, true
 		}
 		return kernel{"r:i", "", locals + "g:i", load + "o $ad_val =g g #3 < if return end " + rl.back}, true
+	case "again": // calls a ritual, and leaves a record to do that again; see tapeCall
+		f := g.tapes[rank]
+		g.kernel("tape:" + r) // now, because ad_run has to know all kinds of records
+		params, args, keep, marks := "", "", "", ""
+		for i, p := range f.Params {
+			name, op := "p"+strconv.Itoa(i), "i32.store "
+			switch t := p.Type; {
+			case t.isVec():
+				params, op = params+name+":v ", "v128.store "
+			case t.num() == Number:
+				params, op = params+name+":f ", "f64.store "
+			default:
+				params += name + ":i "
+			}
+			args += name + " "
+			keep += fmt.Sprintf(" k %s %s%d", name, op, 24*i)
+			if p.Type.celled() {
+				keep += fmt.Sprintf(" k #%d i32.load i32.store %d", g.nodes(i), 24*i+16)
+			}
+			if p.Type.isFloats() { // it has to stay as it is
+				marks += " " + name + " $ad_keep"
+			}
+		}
+		return kernel{params, "i", "k:i s:i o:i", fmt.Sprintf("#%d $alloc =k%s $region =s %s$user:%d =o s o #%d $ad_tidy =o%s o $ad_val if o return end #%s o #0 #0 #0 f64.const 0 f64.const 0 k $ad_push o #1 $ad_put o",
+			24*len(f.Params), keep, args, rank, f.Result.moveLayout(), marks, g.adKind("back:again:"+r))}, true
+	case "ad_tidy": // (record of a region, a value, its layout) -> it, without what else is in the region
+		spill := "#" + strconv.Itoa(g.reserve(8))
+		return kernel{"s:i p:i l:i", "i", "", g.sweeping("s i32.load 4 #0") + " s $sweep " + spill + " p i32.store " + spill + " l $rescue $rescue_rest " + g.sweeping("#0 #1") +
+			fmt.Sprintf(" #%d s i32.load i32.store %s i32.load", regionHead, spill)}, true
+	case "back_again": // (record): records it now, in a table of its own
+		f := g.tapes[rank]
+		cells, args := "", ""
+		for i, p := range f.Params {
+			op := "i32.load "
+			if p.Type.isVec() {
+				op = "v128.load "
+			} else if p.Type.num() == Number {
+				op = "f64.load "
+			}
+			args += fmt.Sprintf("k %s%d ", op, 24*i)
+			if p.Type.celled() {
+				cells += fmt.Sprintf(" #%d k i32.load %d i32.store", g.nodes(i), 24*i+16)
+			}
+		}
+		R := strconv.Itoa(f.Result.rank())
+		entries := func(body string) string {
+			return count("i", "mask #1 +", "old i #3 << + =e e i32.load if "+body+" end")
+		}
+		return kernel{"r:i", "", "g:i k:i old:i mask:i n:i s:i o:i i:i e:i v:i", `r i32.load 8 $ad_val =g g #3 < if return end r i32.load 40 =k
+			` + at(1) + " i32.load =old " + at(2) + " i32.load =mask " + at(3) + " i32.load =n $region =s " +
+			at(1) + " mask #1 + #3 << $alloc i32.store " + at(1) + " i32.load old mask #1 + #3 << memory.copy " + at(0) + " #0 i32.store" + cells + `
+			` + args + "$tape:" + r + " =o #0 i32.load " + strconv.Itoa(faultFlag) + " if return end o $ad_on if o g #1 $ad_give:" + R + ":" + R + " end " + node + " #8 $alloc i32.store $ad_run" +
+			entries("e i32.load 4 #1 == if e i32.load $ad_val =v v #2 i32.gt_u if e v i32.store 4 end end") + `
+			` + at(1) + " old i32.store " + at(2) + " mask i32.store " + at(3) + " n i32.store " +
+			g.sweeping("s i32.load 4 #0") + " s $sweep" + entries("e i32.load 4 s i32.load 4 >= if e #4 + #"+strconv.Itoa(48<<4|2)+" $rescue end") + " $rescue_rest " +
+			g.sweeping("#0 #1") + fmt.Sprintf(" #%d s i32.load i32.store", regionHead)}, true
 	case "back_lin":
 		return kernel{"r:i", "", "g:f a:i", `r i32.load 8 f64.load =g
 			r i32.load 12 =a a if a a f64.load g r f64.load 24 f64.mul f64.add f64.store end
 			r i32.load 16 =a a if a a f64.load g r f64.load 32 f64.mul f64.add f64.store end`}, true
 	case "back_elem": // back_elem:rank
+		if g.cards != nil {
+			return kernel{"r:i", "", "p:i", `r i32.load 12 $ad_into:` + r + ` =p p #3 $current p .data r i32.load 40 + =p p p f32.load f64.promote_f32 r i32.load 8 f64.load f64.add f32.demote_f64 f32.store`}, true
+		}
 		return kernel{"r:i", "", "p:i", `r i32.load 12 $ad_into:` + r + ` .data r i32.load 40 + =p p p f32.load f64.promote_f32 r i32.load 8 f64.load f64.add f32.demote_f64 f32.store`}, true
 
 	// ---- The table ----
@@ -1039,9 +1145,43 @@ func (g *generator) gradientKernels(part []string, rank int) (kernel, bool) {
 		return kernel{"kind:i o:i a:i b:i c:i x:f y:f k:i", "", "r:i", `#` + strconv.Itoa(recordSize) + ` $alloc =r r ` + at(0) + ` i32.load i32.store r kind i32.store 4
 			r o i32.store 8 r a i32.store 12 r b i32.store 16 r c i32.store 20 r x f64.store 24 r y f64.store 32 r k i32.store 40 ` + at(0) + ` r i32.store`}, true
 	case "ad_rec": // the same, if an input matters -> whether it does
-		mark := func(p string) string { return p + " if " + p + " $ad_val ! if " + p + " #2 $ad_put end end " }
+		mark := func(p string) string { return p + " $ad_keep " }
 		return kernel{"kind:i o:i a:i b:i c:i x:f y:f k:i", "i", "", `a $ad_on b $ad_on | c | ! if #0 return end
 			` + mark("a") + mark("b") + mark("k") + `kind o a b c x y k $ad_push #1`}, true
+	case "ad_keep": // (array, or 0): a record refers to it, so it has to stay as it is
+		return kernel{"p:i", "", "", `p ! if return end p $ad_val ! if p #2 $ad_put return end p #1 + $ad_val if p #1 + #0 $ad_put end`}, true
+
+	// ---- Into arrays ----
+	//
+	// A new float can replace one in an array or grid, as long as no record refers to all of it.
+	// For such an array, the table also has the address after its own. A record of this takes
+	// the gradient of the element away, because what was there before does not matter anymore.
+	// The elements of an array of small vectors have cells of their own.
+
+	case "ad_enter": // (array of floats, address of an element that is new)
+		return kernel{"a:i p:i", "", "c:i v:i", node + ` i32.load =c a $ad_val =v
+			v c | ! if return end
+			v if a $ad_change_in else a #1 $ad_put a #1 + #2 $ad_put end
+			#` + g.adKind("back_enter") + ` #0 a #0 c f64.const 0 f64.const 0 p a .data - $ad_push`}, true
+	case "back_enter":
+		look := ""
+		if g.cards != nil {
+			look = " v #3 $current"
+		}
+		return kernel{"r:i", "", "v:i p:i x:f c:i", `r i32.load 12 $ad_val =v v #3 < if return end` + look + `
+			v .data r i32.load 40 + =p p f32.load f64.promote_f32 =x p f32.const 0 f32.store r i32.load 20 =c c if c c f64.load x f64.add f64.store end`}, true
+	case "ad_change_in": // (array of floats): one of its elements is about to change
+		return kernel{"a:i", "", "", `a $ad_val if a #1 + $ad_val ! if $ad_changed end end`}, true
+	case "ad_enter_vec": // ad_enter_vec:lanes, or 0 for a number in one (array of small vectors, address)
+		kind := " p $ad_vstore:" + r
+		if rank == 0 {
+			kind = " p $ad_store"
+		}
+		return kernel{"a:i p:i", "", "", "a #1 + $ad_val if $ad_changed end " + node + " i32.load if a $ad_val ! if a #2 $ad_put end end" + kind}, true
+	case "ad_stays": // (array of small vectors, index of an element that is about to change)
+		return kernel{"a:i i:f", "", "", `a $ad_val #0 != i a .len f64.convert_i32_u f64.eq & if $ad_changed end`}, true
+	case "ad_changed":
+		return kernel{"", "", "", g.words("a gradient cannot follow a change of a vector or matrix that was used before; make a new one instead") + ` $doom unreachable`}, true
 	case "ad_one": // ad_one:function (cell of x, x, y, result)
 		d := mathDerivatives[part[1]]
 		return kernel{"cx:i x:f y:f r:f", "", "o:i", `cx ! if ` + node + ` #0 i32.store return end
@@ -1060,9 +1200,9 @@ func (g *generator) gradientKernels(part []string, rank int) (kernel, bool) {
 	// ---- What cannot be followed ----
 
 	case "ad_still":
-		return kernel{"", "", "", node + ` i32.load if ` + g.words("a gradient cannot follow a number into an array, a top-level variable, a setting or a summoned ritual") + ` $doom unreachable end`}, true
+		return kernel{"", "", "", node + ` i32.load if ` + g.words("a gradient can only follow a number into an element of an array of floats, not into another array, a top-level variable, a setting or a summoned ritual") + ` $doom unreachable end`}, true
 	case "ad_touch": // (array): it is about to change
-		return kernel{"a:i", "", "", `$ad_still a $ad_val if ` + g.words("a gradient cannot follow a change of a vector or matrix that was used before; make a new one instead") + ` $doom unreachable end`}, true
+		return kernel{"a:i", "", "", `$ad_still a $ad_val if $ad_changed end`}, true
 	case "ad_change": // (left, right or 0): += and the like
 		return kernel{"a:i b:i", "", "", node + ` i32.load b $ad_on | a $ad_val | if ` + g.words("a gradient cannot follow += and the like, which change a vector or matrix in place; write x = x + y") + ` $doom unreachable end`}, true
 	case "ad_lost":
@@ -1086,6 +1226,13 @@ func (g *generator) gradientKernels(part []string, rank int) (kernel, bool) {
 	case "ad_give": // ad_give:rank:rank (receiver, gradient, whether it can be kept)
 		R := part[2]
 		r := part[1]
+		if g.cards != nil {
+			return kernel{"a:i g:i own:i", "", "v:i h:i", `a $ad_val =v g a $sum_to:` + R + `:` + r + ` =h
+				v #1 == if
+					h g == own ! & if h $copyf:2:` + r + ` =h end
+					a h $ad_put
+				else v h $add_to_it:` + r + ` h g != own | if h $unneeded end end`}, true
+		}
 		return kernel{"a:i g:i own:i", "", "v:i h:i", `a $ad_val =v g a $sum_to:` + R + `:` + r + ` =h
 			v #1 == if
 				h g == own ! & if h $copy:2:` + r + ` =h end
@@ -1095,6 +1242,13 @@ func (g *generator) gradientKernels(part []string, rank int) (kernel, bool) {
 		return kernel{"a:i", "i", "v:i", `a $ad_val =v v #1 == if a $like:2:` + r + ` =v a v $ad_put end v`}, true
 	case "add_to": // (data, more data, count)
 		return kernel{"p:i q:i n:i", "", "", each("n", "p q", "p", func(load string) string { return "p " + load + " q " + load + " f+" })}, true
+	case "add_to_it": // add_to_it:rank (array, more of the same size)
+		return kernel{"v:i h:i", "", "", "v .data h .data h .len $add_to"}, true
+	case "add_at": // (array, less, from which number on)
+		return kernel{"v:i g:i at:i", "", "", "v .data at #2 << + g .data g .len $add_to"}, true
+	case "add_rows": // add_rows:rank (matrix, rows, their places)
+		return kernel{"v:i g:i k:i", "", "i:i n:i p:i", product("v", 1, rank, rank) + " =n g .data =p" +
+			count("i", "k .len", "v .data k .data i #3 << + f64.load i32.trunc_sat_f64_u n * #2 << + p n $add_to p n #2 << + =p")}, true
 	case "filled": // filled:rank (array, x) -> as large, with x everywhere
 		return kernel{"a:i x:f", "i", "", "a $like:2:" + r + " =a a x $fill:2 a"}, true
 	case "like_shape": // like_shape:rank (g, a) -> g in the shape of a
@@ -1172,7 +1326,10 @@ func (g *generator) recording(name string) kernel {
 		}
 		return kernel{k.params, k.result, "", rl.before + " " + call + "$" + name}
 	}
-	record := " #" + g.adKind("back:"+name)
+	if g.cards != nil && carded(cardName(name)) {
+		name = "c0:" + cardName(name)
+	}
+	record := " #" + g.adKind("back:"+strings.Join(part, ":"))
 	if rl.number {
 		return kernel{k.params, "f", "out:f o:i", rl.before + " " + call + "$" + name + " =out #8 $alloc =o" + record + " o " + rl.record + " $ad_rec ! if #0 =o end #56 o i32.store out"}
 	}
@@ -1265,6 +1422,9 @@ func (g *generator) learningKernel(name string, t Type) kernel {
 		like := "w $like:2:" + strconv.Itoa(t.rank())
 		switch name {
 		case "watch": // the same matrix may be in several places, but learns only once
+			if g.cards != nil { // the card can make them there
+				like = "w f64.const 0 $filled:" + strconv.Itoa(t.rank())
+			}
 			return kernel{params, "i", "c:i", like + " =c w $ad_val if c return end w c $ad_put c"}
 		case "zeros":
 			return kernel{params, "i", "", like}
@@ -1345,4 +1505,76 @@ func (g *generator) learningKernel(name string, t Type) kernel {
 		return kernel{params, "i", "c:i", made + body + " c"}
 	}
 	return kernel{params, "", "", body}
+}
+
+// ---- On the graphics card ----
+
+// withCard finishes the code of a kernel for gradients. "@g" says that the program is about to
+// read the numbers of g itself, and "$2~name" that nobody needs the second operand afterwards.
+// Operations that the card can do, may go there; see works.go.
+func (g *generator) withCard(code string) string {
+	if !strings.ContainsAny(code, "@~") && g.cards == nil {
+		return code
+	}
+	var out []string
+	for _, w := range strings.Fields(code) {
+		loose := "0"
+		if len(w) > 2 && w[0] == '$' && w[2] == '~' {
+			loose, w = w[1:2], "$"+w[3:]
+		}
+		if w[0] == '@' {
+			if g.cards == nil {
+				continue
+			}
+			w = w[1:] + " #1 $current"
+		} else if w[0] == '$' && g.cards != nil && carded(cardName(w[1:])) {
+			w = "$c" + loose + ":" + cardName(w[1:])
+		}
+		out = append(out, w)
+	}
+	return strings.Join(out, " ")
+}
+
+// cardName is the name of a kernel for floats in cardKernel.
+func cardName(name string) string {
+	own, rest, _ := strings.Cut(name, ":")
+	switch own {
+	case "copy", "reshape", "row", "slice":
+		if strings.HasPrefix(rest, "2:") {
+			return own + "f:" + rest
+		}
+	}
+	return name
+}
+
+func withoutCard(name string) string {
+	own, rest, more := strings.Cut(name, ":")
+	switch own {
+	case "copyf", "reshapef", "rowf", "slicef":
+		own = strings.TrimSuffix(own, "f")
+	}
+	if more {
+		own += ":" + rest
+	}
+	return own
+}
+
+// cardBack is the way back in a program that uses the card.
+func cardBack(part []string, rank int, back string) string {
+	r := strconv.Itoa(rank)
+	switch part[0] {
+	case "take":
+		back = " a $ad_on if a $ad_into:" + r + " g k $add_rows:" + r + " end"
+	case "row":
+		back = " a $ad_on if a $ad_into:" + r + " g x i32.trunc_sat_f64_u g .len * $add_at:1 end"
+	case "slice":
+		back = " a $ad_on if a $ad_into:" + r + " g x f64.const 0 f64.max " + dim("a", 0, rank) +
+			" f64.convert_i32_u f64.min i32.trunc_sat_f64_u " + product("a", 1, rank, rank) + " * $add_at:1 end"
+	case "matvec", "vecmat", "mul4": // these are for the processor
+		back = " @g @a @b " + back
+	}
+	if part[0] == "sum" || part[0] == "mean" || part[0] == "max" || part[0] == "min" || part[0] == "dot" || part[0] == "cross_entropy" { // g is a number
+		return back
+	}
+	return back + " g $unneeded"
 }

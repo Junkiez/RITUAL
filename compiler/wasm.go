@@ -96,18 +96,21 @@ var opcodes = map[string]opcode{
 	"i64x2.high_twice":    {[]byte{0xfd, 0x0d}, immRaw, []byte{8, 9, 10, 11, 12, 13, 14, 15, 8, 9, 10, 11, 12, 13, 14, 15}}, // a shuffle
 	"i32.trunc_sat_f64_s": {[]byte{0xfc, 2}, immNone, nil}, "i32.trunc_sat_f64_u": {[]byte{0xfc, 3}, immNone, nil},
 	"i64.trunc_sat_f64_s": {[]byte{0xfc, 6}, immNone, nil},
-	"i32.load8_s":         {[]byte{0x2c}, immMem, []byte{0}},
-	"v128.load16x4_u":     {[]byte{0xfd, 4}, immMem, []byte{1}},
-	"v128.store64_lane":   {[]byte{0xfd, 0x5b}, immMemLane, []byte{3}},
-	"i32x4.extract_lane":  {[]byte{0xfd, 0x1b}, immLane, nil},
-	"f32x4.replace_lane":  {[]byte{0xfd, 0x20}, immLane, nil},
-	"v128.load64_zero":    {[]byte{0xfd, 0x5d}, immMem, []byte{2}},
-	"i8x16.shuffle":       {[]byte{0xfd, 0x0d}, immNone, nil}, // the 16 places follow; see lanes.go
-	"v128.zero":           {[]byte{0xfd, 0x0c}, immRaw, make([]byte, 16)},
-	"f32x4.zip_low":       {[]byte{0xfd, 0x0d}, immRaw, []byte{0, 1, 2, 3, 16, 17, 18, 19, 4, 5, 6, 7, 20, 21, 22, 23}},
-	"f32x4.zip_high":      {[]byte{0xfd, 0x0d}, immRaw, []byte{8, 9, 10, 11, 24, 25, 26, 27, 12, 13, 14, 15, 28, 29, 30, 31}},
-	"i64x2.lows":          {[]byte{0xfd, 0x0d}, immRaw, []byte{0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23}},
-	"i64x2.highs":         {[]byte{0xfd, 0x0d}, immRaw, []byte{8, 9, 10, 11, 12, 13, 14, 15, 24, 25, 26, 27, 28, 29, 30, 31}},
+	"i32.trunc_sat_f32_s": {[]byte{0xfc, 0}, immNone, nil}, "i32.trunc_sat_f32_u": {[]byte{0xfc, 1}, immNone, nil},
+	"i64.trunc_sat_f32_s": {[]byte{0xfc, 4}, immNone, nil}, "i64.trunc_sat_f32_u": {[]byte{0xfc, 5}, immNone, nil}, "i64.trunc_sat_f64_u": {[]byte{0xfc, 7}, immNone, nil},
+	"i32x4.replace_lane": {[]byte{0xfd, 0x1c}, immLane, nil},
+	"i32.load8_s":        {[]byte{0x2c}, immMem, []byte{0}},
+	"v128.load16x4_u":    {[]byte{0xfd, 4}, immMem, []byte{1}},
+	"v128.store64_lane":  {[]byte{0xfd, 0x5b}, immMemLane, []byte{3}},
+	"i32x4.extract_lane": {[]byte{0xfd, 0x1b}, immLane, nil},
+	"f32x4.replace_lane": {[]byte{0xfd, 0x20}, immLane, nil},
+	"v128.load64_zero":   {[]byte{0xfd, 0x5d}, immMem, []byte{2}},
+	"i8x16.shuffle":      {[]byte{0xfd, 0x0d}, immNone, nil}, // the 16 places follow; see lanes.go
+	"v128.zero":          {[]byte{0xfd, 0x0c}, immRaw, make([]byte, 16)},
+	"f32x4.zip_low":      {[]byte{0xfd, 0x0d}, immRaw, []byte{0, 1, 2, 3, 16, 17, 18, 19, 4, 5, 6, 7, 20, 21, 22, 23}},
+	"f32x4.zip_high":     {[]byte{0xfd, 0x0d}, immRaw, []byte{8, 9, 10, 11, 24, 25, 26, 27, 12, 13, 14, 15, 28, 29, 30, 31}},
+	"i64x2.lows":         {[]byte{0xfd, 0x0d}, immRaw, []byte{0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23}},
+	"i64x2.highs":        {[]byte{0xfd, 0x0d}, immRaw, []byte{8, 9, 10, 11, 12, 13, 14, 15, 24, 25, 26, 27, 28, 29, 30, 31}},
 }
 
 func init() {
@@ -115,6 +118,12 @@ func init() {
 		"unreachable": 0x00, "else": 0x05, "end": 0x0b, "return": 0x0f, "drop": 0x1a, "select": 0x1b,
 		"i32.eqz": 0x45, "i32.eq": 0x46, "i32.ne": 0x47, "i32.lt_s": 0x48, "i32.lt_u": 0x49, "i32.gt_s": 0x4a,
 		"i32.gt_u": 0x4b, "i32.le_s": 0x4c, "i32.ge_s": 0x4e, "i32.ge_u": 0x4f, "i64.eqz": 0x50, "i32.div_u": 0x6e, "i64.eq": 0x51, "i32.extend8_s": 0xc0,
+		"i32.clz": 0x67, "i32.ctz": 0x68, "i32.popcnt": 0x69, "i32.le_u": 0x4d, "i32.rotl": 0x77, "i32.rotr": 0x78, "i32.extend16_s": 0xc1,
+		"i64.ne": 0x52, "i64.lt_s": 0x53, "i64.lt_u": 0x54, "i64.gt_s": 0x55, "i64.gt_u": 0x56, "i64.le_s": 0x57, "i64.le_u": 0x58, "i64.ge_s": 0x59, "i64.ge_u": 0x5a,
+		"i64.clz": 0x79, "i64.ctz": 0x7a, "i64.popcnt": 0x7b, "i64.sub": 0x7d, "i64.and": 0x83, "i64.or": 0x84, "i64.shl": 0x86, "i64.shr_s": 0x87,
+		"i64.rotl": 0x89, "i64.rotr": 0x8a, "i64.extend_i32_s": 0xac, "f32.nearest": 0x90, "f32.copysign": 0x98, "f64.nearest": 0x9e,
+		"f32.convert_i32_s": 0xb2, "f32.convert_i32_u": 0xb3, "f32.convert_i64_s": 0xb4, "f32.convert_i64_u": 0xb5, "f64.convert_i64_u": 0xba,
+		"i32.reinterpret_f32": 0xbc, "f32.reinterpret_i32": 0xbe, "f64.reinterpret_i64": 0xbf,
 		"i64.add": 0x7c, "i64.mul": 0x7e, "i64.xor": 0x85, "i64.shr_u": 0x88, "i64.extend_i32_u": 0xad, "i64.reinterpret_f64": 0xbd,
 		"f64.eq": 0x61, "f64.ne": 0x62, "f64.lt": 0x63, "f64.gt": 0x64, "f64.le": 0x65, "f64.ge": 0x66,
 		"i32.add": 0x6a, "i32.sub": 0x6b, "i32.mul": 0x6c, "i32.and": 0x71, "i32.or": 0x72, "i32.xor": 0x73,
@@ -131,6 +140,10 @@ func init() {
 		opcodes[name] = opcode{code: []byte{code}}
 	}
 	for name, code := range map[string]uint64{
+		"v128.not": 0x4d, "v128.andnot": 0x4f, "v128.any_true": 0x53, "i32x4.all_true": 0xa3, "i32x4.abs": 0xa0, "i32x4.neg": 0xa1,
+		"i32x4.ne": 0x38, "i32x4.lt_s": 0x39, "i32x4.gt_s": 0x3b, "i32x4.le_s": 0x3d, "i32x4.ge_s": 0x3f, "i32x4.mul": 0xb5,
+		"i32x4.min_s": 0xb6, "i32x4.min_u": 0xb7, "i32x4.max_s": 0xb8, "i32x4.max_u": 0xb9, "f32x4.ceil": 0x67, "f32x4.trunc": 0x69, "f32x4.nearest": 0x6a,
+		"f32x4.pmin": 0xea, "f32x4.pmax": 0xeb, "i32x4.trunc_sat_f32x4_u": 0xf9, "f32x4.convert_i32x4_u": 0xfb,
 		"i32x4.splat": 0x11, "f32x4.splat": 0x13, "f32x4.eq": 0x41, "f32x4.ne": 0x42, "f32x4.lt": 0x43, "f32x4.gt": 0x44, "f32x4.le": 0x45, "f32x4.ge": 0x46, "i32x4.eq": 0x37, "i32x4.gt_u": 0x3c, "v128.xor": 0x51,
 		"i16x8.narrow_i32x4_u": 0x86, "i16x8.extend_low_i8x16_s": 0x87, "i16x8.extend_low_i8x16_u": 0x89,
 		"i32x4.extend_low_i16x8_s": 0xa7, "i32x4.extend_low_i16x8_u": 0xa9,

@@ -1,0 +1,31 @@
+// What is near, on the card and by looking at everything.
+immortal places = range(3000).map(i => float3(Math.sin(i * 1.7) * 3, Math.cos(i * 2.3) * 3, Math.sin(i * 0.77 + 1) * 3));
+immortal near = neighbours(places, 0.5);
+ritual slow(p: float3, reach): number { give range(places.length).filter(j => distance(places[j], p) <= reach).reduce((n, _) => n + 1, 0); }
+immortal counts = int[places.length];
+@gpu chant (immortal i, p of places) {
+  mortal n = 0;
+  chant (immortal j of near.around(p)) ask (j !== i) n++;
+  counts[i] = n;
+}
+tell(counts.slice(0, 10), sum(counts));
+tell(range(10).map(i => slow(places[i], 0.5) - 1));
+tell(near.around(float3(1, 1, 1)).map(j => j).length, slow(float3(1, 1, 1), 0.5));
+mortal wrong = 0;
+chant (immortal i := range(0, 3000, 7)) ask (slow(places[i], 0.5) !== counts[i] + 1) wrong++;
+tell("wrong", wrong);
+immortal flat = range(500).map(i => float2(Math.sin(i * 1.7) * 9, Math.cos(i * 2.3) * 9));
+immortal close = neighbours(flat, 1);
+tell(range(500).filter(i => distance(flat[i], float2(1, 2)) <= 1).length, close.around(float2(1, 2)).map(j => 1).reduce((a, b) => a + b, 0));
+// They move, and there may be more of them.
+chant (immortal turn := range(3)) {
+  chant (mortal i = 0; i < places.length; i++) places[i] = places[i] * 1.1 + float3(-20, 0, 7);
+  near.renew(places);
+  tell(near.around(places[5]).map(j => j).length, slow(places[5], 0.5), near.around(places[5]).some(j => j === 5));
+}
+places.push(places[5]);
+near.renew(places);
+tell(near.around(places[5]).map(j => j).length, slow(places[5], 0.5));
+chant (immortal j of near.around(places[5])) { ask (j === 5) { tell("found"); banish; } }
+near.renew([]);
+tell(near.around(places[5]).map(j => j).length);

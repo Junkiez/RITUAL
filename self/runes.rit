@@ -1,0 +1,33 @@
+// Rituals in WebAssembly, like compiler/runes.go, which says more. The parser has the rest.
+
+summon { runeLines } from "./texts.rit";
+
+ritual signatures(): tome<words, words> {
+  immortal out: tome<words, words> = {};
+  chant (immortal line of runeLines) {
+    immortal part = line.split(" ");
+    chant (immortal i := range(1, part.length)) out[part[i]] = part[0];
+  }
+  give out;
+}
+// What the instructions take and give: i = i32, l = i64, s = f32, f = f64 and v = v128.
+reveal immortal runeSigs = signatures();
+reveal immortal runeLetters: tome<words, words> = { "i32": "i", "i64": "l", "f32": "s", "f64": "f", "v128": "v" };
+
+// The type inside of runes for one outside, or "".
+reveal ritual runeType(t: words): words {
+  divine (t) {
+    "number" => give "f";
+    "float" => give "s";
+    "int", "thuth" => give "i";
+    "float4" => give "v";
+    else => give "";
+  }
+}
+
+reveal ritual stackWords(s: words): words {
+  ask (s === "") give "nothing";
+  mortal out: words[] = [];
+  chant (immortal i := range(s.length)) chant (immortal k, letter := runeLetters) ask (letter === s[i]) out.push(k);
+  give out.join(", ");
+}

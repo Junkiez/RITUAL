@@ -1,0 +1,107 @@
+// Totals that a program does not wait for, from gpu/owed_test.go, in one program.
+immortal N = 300;
+immortal field: float[] = range(N).map(i => i * 0.5);
+immortal counts: int[] = range(N);
+immortal places: float3[] = range(N).map(i => float3(i, 1, 2));
+immortal out = float[N];
+mortal all: number = 0;
+mortal many: int = 0;
+ritual change(by: float) { @gpu chant (immortal i := range(N)) out[i] = out[i] * 0.5 + field[i] * by; }
+ritual busy(): number { mortal s = 0; chant (mortal i = 0; i < 100; i++) s += i; give s; }
+ritual bad(n: int): int falters words { ask (n % 5 === 4) falter "five"; give n; }
+
+// others in between
+ritual step0(k: int, big: int): words {
+  mortal s = 1; mortal n: int = 5; mortal v = float3(1, 2, 3); mortal f: float = 0.25;
+  @gpu chant (immortal i := range(N)) { s += field[i] + k; n -= counts[i] * big; v += places[i]; f += out[i]; }
+  change(1); change(k); change(2); give `${s} ${n} ${v} ${f}`;
+}
+
+// the same totals
+ritual step1(k: int, big: int): words {
+  mortal s = 1; mortal n: int = 5; mortal v = float3(1, 2, 3); mortal f: float = 0.25;
+  @gpu chant (immortal i := range(N)) { s += field[i] + k; n -= counts[i] * big; v += places[i]; f += out[i]; }
+  change(2); @gpu chant (immortal i := range(N)) { s += out[i]; n += 1; } change(3); s *= 2; change(1); change(2); give `${s} ${n} ${v} ${f}`;
+}
+
+// at once
+ritual step2(k: int, big: int): words {
+  mortal s = 1; mortal n: int = 5; mortal v = float3(1, 2, 3); mortal f: float = 0.25;
+  @gpu chant (immortal i := range(N)) { s += field[i] + k; n -= counts[i] * big; v += places[i]; f += out[i]; }
+  give `${s} ${n} ${v} ${f}`;
+}
+
+// never
+ritual step3(k: int, big: int): words {
+  mortal s = 1; mortal n: int = 5; mortal v = float3(1, 2, 3); mortal f: float = 0.25;
+  @gpu chant (immortal i := range(N)) { s += field[i] + k; n -= counts[i] * big; v += places[i]; f += out[i]; }
+  change(1); change(k); give `${out[5]}`;
+}
+
+// in a loop
+ritual step4(k: int, big: int): words {
+  mortal s = 1; mortal n: int = 5; mortal v = float3(1, 2, 3); mortal f: float = 0.25;
+  chant (immortal j := range(3)) { @gpu chant (immortal i := range(N)) { s += field[i] + k; n -= counts[i] * big; v += places[i]; f += out[i]; }
+   change(j); busy(); ask (j === 1) continue; busy(); } give `${s} ${n} ${v} ${f}`;
+}
+
+// left early
+ritual step5(k: int, big: int): words {
+  mortal s = 1; mortal n: int = 5; mortal v = float3(1, 2, 3); mortal f: float = 0.25;
+  chant (yes) { @gpu chant (immortal i := range(N)) { s += field[i] + k; n -= counts[i] * big; v += places[i]; f += out[i]; }
+   change(1); busy(); ask (busy() > 3) banish; busy(); } give `${s} ${n} ${v} ${f}`;
+}
+
+// cleanup
+ritual step6(k: int, big: int): words {
+  mortal s = 1; mortal n: int = 5; mortal v = float3(1, 2, 3); mortal f: float = 0.25;
+  mortal said = ""; { bury { said = `${s}`; } @gpu chant (immortal i := range(N)) { s += field[i] + k; n -= counts[i] * big; v += places[i]; f += out[i]; }
+  change(1); busy(); } give `${said} ${s} ${n}`;
+}
+
+// one that falters
+ritual step7(k: int, big: int): words {
+  mortal s = 1; mortal n: int = 5; mortal v = float3(1, 2, 3); mortal f: float = 0.25;
+  @gpu chant (immortal i := range(N)) { s += field[i] + k; n -= counts[i] * big; v += places[i]; f += out[i]; }
+  change(1); busy(); immortal x = bad(k) salvage 3; change(2); busy(); immortal y = bad(k + 1) salvage (w) { give `${w} ${s}`; }; give `${x} ${y} ${s} ${n}`;
+}
+
+// global
+ritual step8(k: int, big: int): words {
+  @gpu chant (immortal i := range(N)) { all += field[i]; many += counts[i] * big; }
+  @gpu chant (immortal i := range(N)) out[i] = i * k;
+  @gpu chant (immortal i := range(N)) all += out[i];
+  @gpu chant (immortal i := range(N)) out[i] += 1;
+  busy(); give `${all} ${many}`;
+}
+ritual deep(n: int): number { mortal s = 0; @gpu chant (immortal i := range(N)) s += field[i] * n; ask (n > 0) change(deep(n - 1) / 1000); give s; }
+
+// one inside of another
+ritual step9(k: int, big: int): words {
+  give `${deep(5)} ${out[7]}`;
+}
+
+// waiting
+ritual step10(k: int, big: int): words {
+  mortal s = 1; mortal n: int = 5; mortal v = float3(1, 2, 3); mortal f: float = 0.25;
+  @gpu chant (immortal i := range(N)) { s += field[i] + k; n -= counts[i] * big; v += places[i]; f += out[i]; }
+  change(1); busy(); slumber(1); @gpu chant (immortal i := range(N)) s += out[i]; change(3); busy(); give `${s} ${n} ${v} ${f}`;
+}
+
+reveal ritual result(): words {
+  mortal said = "";
+  chant (immortal k := range(12)) {
+    said += step0(k, k === 9 ? 100000000 : 1) + "\n";
+    said += step1(k, k === 9 ? 100000000 : 1) + "\n";
+    said += step2(k, k === 9 ? 100000000 : 1) + "\n";
+    said += step3(k, k === 9 ? 100000000 : 1) + "\n";
+    said += step4(k, k === 9 ? 100000000 : 1) + "\n";
+    said += step5(k, k === 9 ? 100000000 : 1) + "\n";
+    said += step6(k, k === 9 ? 100000000 : 1) + "\n";
+    said += step7(k, k === 9 ? 100000000 : 1) + "\n";
+    said += step8(k, k === 9 ? 100000000 : 1) + "\n";
+    said += step9(k, k === 9 ? 100000000 : 1) + "\n";
+    said += step10(k, k === 9 ? 100000000 : 1) + "\n";
+  }
+  give said;
+}

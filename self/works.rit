@@ -1,0 +1,654 @@
+// Operations on whole matrices on the graphics card, like compiler/works.go, which explains it.
+
+summon { patchSizes } from "./tensors.rit";
+summon { Kernel, count, dim, kernel, makeOf, pieces, product, quoted, sizesAt, whole } from "./notation.rit";
+summon { Generator, reserve } from "./emit.rit";
+summon { isFloats } from "./scope.rit";
+
+immortal workWords = 32;
+immortal workLists = 3; // where the addresses of the lists are
+immortal workFlags = 7;
+immortal workOwn = 8;
+immortal workLeast = 262144;
+
+// An operation that the card can do.
+archetype Work {
+  lists: words[],  // the operands, by the names of the parameters
+  changes: words[], // more of them, which it changes; then it makes no new one
+  early: words,    // code before everything, also for the processor
+  locals: words,
+  first: words,    // code before everything
+  fits: words,     // code for whether the card can do it, if that is not certain
+  made: words,     // code that makes the result
+  given: words[],  // code for the words from 8 on
+  flags: words,    // code for word 7
+  rounds: words,   // code for the number of rounds
+  cost: words,     // code for how many steps each has
+  end: words,      // code after it, if the result is not c
+  code: words,     // of the shader
+  quick: words,    // the same if "even" is not 0
+  even: words,
+  big: thuth
+}
+ritual work(lists: words, made: words, given: words[], rounds: words, cost: words, code: words): Work {
+  give evoke Work { lists: pieces(lists), changes: [], early: "", locals: "", first: "", fits: "", made, given, flags: "", rounds, cost, end: "", code, quick: "", even: "", big: no };
+}
+
+immortal always = ["der", "back_softmax", "back_log_softmax", "back_entropy", "unreduce", "filled", "like_shape", "cut", "patches", "unpatch", "packed", "cumsum", "add_to_it", "add_at", "add_rows", "copyf", "reshapef", "rowf", "slicef", "bin", "matmul", "un", "softmax", "log_softmax", "clamp", "leaky", "pow", "reduce", "join", "take", "transpose", "sum", "mean", "max", "min", "cross_entropy", "argmax"];
+
+// Whether there is a kernel for the card.
+reveal ritual carded(name: words): thuth {
+  immortal part = name.split(":");
+  ask (part[0] === "descend" || part[0] === "adam") give isFloats(part[1]);
+  ask (part[0] === "permute" || part[0] === "sum_to") give whole(part[1]) <= 6;
+  ask (part[0] === "where") give Math.max(whole(part[1]), whole(part[2]), whole(part[3])) <= 6;
+  give always.includes(part[0]);
+}
+
+immortal shaderFunctions: tome<words, words> = {
+  "neg": "-x", "abs": "abs(x)", "sqrt": "sqrt(x)", "exp": "exp(x)", "log": "log(x)", "tanh": "high_tanh(x)", "floor": "floor(x)", "round": "even(x)",
+  "sin": "sin(x)", "cos": "cos(x)", "erf": "erf(x)", "sign": "sign(x)", "relu": "max(x, 0f)", "sigmoid": "sigmoid(x)", "silu": "x * sigmoid(x)",
+  "softplus": "max(x, 0f) + log(1f + exp(-abs(x)))", "elu": "select(exp(x) - 1f, x, x > 0f)", "gelu": "x * 0.5f * (1f + erf(x * 0.70710678118654752f))"
+};
+
+immortal shaderOperators: tome<words, words> = {
+  "add": "x + y", "sub": "x - y", "mul": "x * y", "div": "x / y", "lt": "select(0f, 1f, x < y)", "gt": "select(0f, 1f, x > y)",
+  "le": "select(0f, 1f, x <= y)", "ge": "select(0f, 1f, x >= y)", "eq": "select(0f, 1f, x == y)"
+};
+
+// 64 rounds do 8 rows of 8 columns, because jumping through memory is slow.
+immortal transposeBody = `let rows = w(8u);
+  let cols = w(9u);
+  let across = (rows + 7u) / 8u;
+  let tile = i / 64u;
+  let size = across * ((cols + 7u) / 8u);
+  let start = tile / size * rows * cols;
+  let col = tile % size / across * 8u + i % 64u / 8u;
+  let row = tile % size % across * 8u + i % 8u;
+  if (row < rows && col < cols) { to[start + col * rows + row] = a[start + row * cols + col]; }`;
+
+// A round makes 4 rows of 4 columns.
+immortal matmulStart = `  let i = id.x + w(0u);
+  if (i >= w(1u)) { return; }
+  let rows = w(8u);
+  let across = (w(10u) + 3u) / 4u;
+  let size = (rows + 3u) / 4u * across;
+  let batch = i / size;
+  let row = (i - batch * size) / across * 4u;
+  let col = (i - batch * size) % across;
+  var sum0 = vec4f();
+  var sum1 = vec4f();
+  var sum2 = vec4f();
+  var sum3 = vec4f();
+`;
+immortal matmulShader = `@group(0) @binding(2) var<storage, read> a: array<f32>;
+@group(0) @binding(3) var<storage, read> b: array<f32>;
+@group(0) @binding(4) var<storage, read_write> to: array<f32>;
+fn put(at: u32, n: u32, x: vec4f) { for (var j = 0u; j < n; j++) { to[at + j] = x[j]; } }
+@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3u) {
+${matmulStart}  let k = w(9u);
+  let cols = w(10u);
+  let start = (batch * rows + row) * k;
+  var at = batch * k * cols + col * 4u;
+  for (var n = 0u; n < k; n++) {
+    let y = vec4f(b[at], b[at + 1u], b[at + 2u], b[at + 3u]);
+    sum0 += a[start + n] * y;
+    sum1 += a[start + k + n] * y;
+    sum2 += a[start + 2u * k + n] * y;
+    sum3 += a[start + 3u * k + n] * y;
+    at += cols;
+  }
+  let wide = min(cols - col * 4u, 4u);
+  let out = (batch * rows + row) * cols + col * 4u;
+  put(out, wide, sum0);
+  if (row + 1u < rows) { put(out + cols, wide, sum1); }
+  if (row + 2u < rows) { put(out + 2u * cols, wide, sum2); }
+  if (row + 3u < rows) { put(out + 3u * cols, wide, sum3); }
+}
+`;
+// This is for multiples of 4.
+immortal matmulQuick = `@group(0) @binding(2) var<storage, read> a: array<vec4f>;
+@group(0) @binding(3) var<storage, read> b: array<vec4f>;
+@group(0) @binding(4) var<storage, read_write> to: array<vec4f>;
+@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3u) {
+${matmulStart}  let k = w(9u) / 4u;
+  let start = (batch * rows + row) * k;
+  var at = batch * k * 4u * across + col;
+  for (var n = 0u; n < k; n++) {
+    let x0 = a[start + n];
+    let x1 = a[start + k + n];
+    let x2 = a[start + 2u * k + n];
+    let x3 = a[start + 3u * k + n];
+    let y0 = b[at];
+    let y1 = b[at + across];
+    let y2 = b[at + 2u * across];
+    let y3 = b[at + 3u * across];
+    sum0 += x0.x * y0 + x0.y * y1 + x0.z * y2 + x0.w * y3;
+    sum1 += x1.x * y0 + x1.y * y1 + x1.z * y2 + x1.w * y3;
+    sum2 += x2.x * y0 + x2.y * y1 + x2.z * y2 + x2.w * y3;
+    sum3 += x3.x * y0 + x3.y * y1 + x3.z * y2 + x3.w * y3;
+    at += 4u * across;
+  }
+  let out = (batch * rows + row) * across + col;
+  to[out] = sum0;
+  if (row + 1u < rows) { to[out + across] = sum1; }
+  if (row + 2u < rows) { to[out + 2u * across] = sum2; }
+  if (row + 3u < rows) { to[out + 3u * across] = sum3; }
+}
+`;
+
+// A shader in which each round makes number i of the result, or whatever body does.
+ritual shaderOf(lists, body: words): words { give shaderWith(lists, body, ["to"]); }
+// The same with names for what it changes.
+ritual shaderWith(lists, body: words, changes: words[]): words {
+  mortal out = "";
+  chant (immortal i := range(lists)) out += `@group(0) @binding(${2 + i}) var<storage, read> ${"abc"[i]}: array<f32>;\n`;
+  chant (immortal i, name of changes) out += `@group(0) @binding(${2 + lists + i}) var<storage, read_write> ${name}: array<f32>;\n`;
+  give out + `@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3u) {
+  let i = id.x + w(0u);
+  if (i >= w(1u)) { return; }
+  ${body}
+}
+`;
+}
+
+// How "changes" in rules.rit goes on the card: x is the argument, o the result and g what comes
+// back for it.
+immortal shaderSlopes: tome<words, words> = {
+  "abs": "g * sign(x)", "sqrt": "g * 0.5f / o", "exp": "g * o", "log": "g / x", "tanh": "g * (1f - o * o)", "sigmoid": "g * o * (1f - o)",
+  "relu": "select(0f, g, x > 0f)", "sin": "g * cos(x)", "cos": "-g * sin(x)", "erf": "g * 1.1283791670955126f * exp(-x * x)",
+  "gelu": "g * (0.5f * (1f + erf(x * 0.70710678118654752f)) + x * 0.3989422804014327f * exp(-0.5f * x * x))",
+  "silu": "g * (sigmoid(x) + o * (1f - sigmoid(x)))", "softplus": "g * sigmoid(x)", "elu": "select(g * (o + 1f), g, x > 0f)",
+  "leaky": "select(g * f(8u), g, x > 0f)", "clamp": "select(0f, g, x == o)"
+};
+
+// How far apart neighbours in each of the most directions are in x.
+ritual stepsOf(x: words, r, most): words[] {
+  give range(most).map(d => d < most - r ? "#0" : `${dim(x, d - most + r, r)} #1 == if:i32 #0 else ${product(x, d - most + r + 1, r, r)} end`);
+}
+ritual sizesOf(x: words, r): words[] { give range(r).map(i => dim(x, i, r)); }
+ritual joined(a: words[], b: words[]): words[] {
+  immortal out = a.slice(0, a.length);
+  chant (immortal x of b) out.push(x);
+  give out;
+}
+
+immortal bitsOf = " f32.demote_f64 i32.reinterpret_f32";
+
+// From one number to another.
+ritual simple(rank, value: words, given: words[]): Work {
+  give work("a", `a $like:2:${rank}`, given, "a .len", "#1", shaderOf(1, `let x = a[i];\n  to[i] = ${value};`));
+}
+// An operand that may be smaller than the result.
+ritual wide(x: words, most, bit, steps): words { give `${x}[select(place(i, ${most}u, ${steps}u), i, (w(7u) & ${bit}u) != 0u)]`; }
+
+ritual binWork(part: words[]): Work {
+  immortal ra = whole(part[2]);
+  immortal rb = whole(part[3]);
+  immortal value = shaderOperators[part[1]];
+  ask (rb === 0) give work("a", "a $like:2:" + part[2], ["x" + bitsOf], "a .len", "#1", shaderOf(1, `let x = a[i];\n  let y = f(8u);\n  to[i] = ${value};`));
+  ask (ra === 0) give work("a", "a $like:2:" + part[3], ["x" + bitsOf], "a .len", "#1", shaderOf(1, `let x = f(8u);\n  let y = a[i];\n  to[i] = ${value};`));
+  immortal most = Math.max(ra, rb);
+  immortal out = work("a b", `a b $wide:${part[1]}:${part[2]}:${part[3]}`, joined(joined(sizesOf("c", most), stepsOf("a", ra, most)), stepsOf("b", rb, most)), "c .len", "#1",
+    shaderOf(2, `let x = ${wide("a", most, 1, 8 + most)};\n  let y = ${wide("b", most, 2, 8 + 2 * most)};\n  to[i] = ${value};`));
+  out.flags = "a .len c .len == b .len c .len == #1 << |";
+  give out;
+}
+
+ritual sliceWork(rank): Work {
+  immortal clamp = ` f64.const 0 f64.max ${dim("a", 0, rank)} f64.convert_i32_u f64.min i32.trunc_sat_f64_u`;
+  mortal made = makeOf("2", rank);
+  chant (mortal i = rank - 1; i > 0; i--) made = dim("a", i, rank) + " " + made;
+  immortal out = work("a", "n at - " + made, [product("a", 1, rank, rank) + " at *"], "c .len", "#1", shaderOf(1, "to[i] = a[i + w(8u)];"));
+  out.locals = "at:i n:i";
+  out.first = `from${clamp} =at to${clamp} =n`;
+  out.fits = "n at i32.gt_u";
+  give out;
+}
+
+ritual permuteWork(rank): Work {
+  mortal sizes = "";
+  mortal first = "";
+  mortal locals = "seen:i";
+  chant (immortal i := range(rank)) {
+    first += `x${i} #${rank} $axis =k${i} seen #1 k${i} << | =seen `;
+    sizes += `a #12 + k${i} #2 << + i32.load `;
+    locals += ` k${i}:i`;
+  }
+  immortal steps = range(rank).map(i => `a #16 + k${i} #2 << + #${rank - 1} k${i} - $prod`);
+  immortal out = work("a", sizes + makeOf("2", rank), joined(sizesOf("c", rank), steps), "a .len", "#1", shaderOf(1, `to[i] = a[place(i, ${rank}u, ${8 + rank}u)];`));
+  out.locals = locals;
+  out.first = "#0 =seen " + first;
+  out.fits = `seen #${(1 << rank) - 1} ==`;
+  give out;
+}
+
+ritual whereWork(rm, ra, rb): Work {
+  immortal r = Math.max(rm, ra);
+  immortal most = Math.max(r, rb);
+  ask (most > 5) give work("", "", [], "", "", ""); // there is no room for more
+  immortal out = work("m a b", `m a $wide:where:${rm}:${ra} b $wide:where:${r}:${rb}`,
+    joined(joined(sizesOf("c", most), stepsOf("m", rm, most)), joined(stepsOf("a", ra, most), stepsOf("b", rb, most))), "c .len", "#1",
+    shaderOf(3, `let x = ${wide("b", most, 2, 8 + 2 * most)};\n  let y = ${wide("c", most, 4, 8 + 3 * most)};\n  to[i] = select(y, x, ${wide("a", most, 1, 8 + most)} != 0f);`));
+  out.flags = "m .len c .len == a .len c .len == #1 << | b .len c .len == #2 << |";
+  give out;
+}
+
+ritual joinWork(rank): Work {
+  mortal check = "#1";
+  mortal sizes = "";
+  chant (immortal i := range(rank)) {
+    immortal x = dim("a", i, rank);
+    immortal y = dim("b", i, rank);
+    check += ` ${x} ${y} == axis #${i} == | &`;
+    sizes += ` ${x} axis #${i} == if:i32 ${y} else #0 end +`;
+  }
+  immortal lines = ["a", "b"].map(x => `${sizesAt(x, rank)} axis #2 << + #${rank} axis - $prod`);
+  immortal out = work("a b", sizes + " " + makeOf("2", rank), lines, "c .len", "#1",
+    shaderOf(2, "let one = w(8u);\n  let two = w(9u);\n  let row = i / (one + two);\n  let at = i - row * (one + two);\n  if (at < one) { to[i] = a[row * one + at]; } else { to[i] = b[row * two + at - one]; }"));
+  out.locals = "axis:i";
+  out.first = `x #${rank} $axis =axis`;
+  out.fits = check;
+  give out;
+}
+
+ritual takeWork(rank): Work { // the places go along as whole numbers
+  mortal sizes = "k .len";
+  chant (immortal i := range(1, rank)) sizes += " " + dim("a", i, rank);
+  immortal out = work("a b", sizes + " " + makeOf("2", rank), [product("a", 1, rank, rank)], "c .len", "#1",
+    shaderOf(2, "let wide = w(8u);\n  let row = i / wide;\n  to[i] = a[bitcast<u32>(b[row]) * wide + i - row * wide];"));
+  out.locals = "b:i i:i";
+  out.first = "k .len $vector:2 =b " + count("i", "k .len", `b .data i #2 << + k .data i #3 << + f64.load ${dim("a", 0, rank)} $bounds i32.store`);
+  give out;
+}
+
+ritual reduceWork(name: words, rank): Work {
+  immortal sizes = range(rank - 1).map(i => ` a #12 + #${i} #${i} axis >= + #2 << + i32.load`).join("");
+  immortal step = name === "max" || name === "min" ? `sum = ${name}(sum, x);` : "sum += x;";
+  immortal end = name === "mean" ? " / f32(m)" : "";
+  immortal size = "a #12 + axis #2 << + i32.load";
+  immortal out = work("a", sizes + " " + makeOf("2", rank - 1), [size, `a #16 + axis #2 << + #${rank - 1} axis - $prod`], "c .len", size,
+    shaderOf(1, `let m = w(8u);\n  let inner = w(9u);\n  let outer = i / inner;\n  let at = outer * inner * m + i - outer * inner;\n  var sum = a[at];\n  for (var j = 1u; j < m; j++) {\n    let x = a[at + j * inner];\n    ${step}\n  }\n  to[i] = sum${end};`));
+  out.locals = "axis:i";
+  out.first = `x #${rank} $axis =axis`;
+  give out;
+}
+
+ritual wholeWork(name: words): Work { // the card does 1024 at a time, and the processor the rest
+  immortal most = name === "max" || name === "min";
+  immortal out = work("a", "a .len #1023 + #10 >> $vector:2", ["a .len"], "c .len", "#1024",
+    shaderOf(1, `let n = min(w(8u) - i * 1024u, 1024u);\n  var sum = a[i * 1024u];\n  for (var j = 1u; j < n; j++) {\n    let x = a[i * 1024u + j];\n    ${most ? `sum = ${name}(sum, x);` : "sum += x;"}\n  }\n  to[i] = sum;`));
+  out.end = `c #1 $current c $${most ? name : "sum"}:1` + (name === "mean" ? " a .len f64.convert_i32_u f64.div" : "");
+  give out;
+}
+
+ritual argmaxWork(rank): Work {
+  immortal width = dim("a", rank - 1, rank);
+  immortal out = work("a", "rows $vector:2", [width], "rows", width,
+    shaderOf(1, "let n = w(8u);\n  var best = 0u;\n  for (var j = 1u; j < n; j++) {\n    if (a[i * n + j] > a[i * n + best]) { best = j; }\n  }\n  to[i] = f32(best);"));
+  out.locals = "n:i i:i rows:i";
+  out.first = product("a", 0, rank - 1, rank) + " =rows";
+  out.end = rank === 1 ? "c #1 $current c .data f32.load f64.promote_f32"
+    : "c #1 $current rows $new_array =n " + count("i", "rows", "n .data i #3 << + c .data i #2 << + f32.load f64.promote_f32 f64.store") + " n";
+  give out;
+}
+
+ritual crossEntropyWork(): Work { // (rows of scores, number[] with the right place in each)
+  immortal out = work("a k", "a .d0 $vector:2", ["a .d1"], "c .len", "a .d1 #1 <<",
+    shaderOf(2, "let n = w(8u);\n  let at = i * n;\n  var most = a[at];\n  for (var j = 1u; j < n; j++) { most = max(most, a[at + j]); }\n  var sum = 0f;\n  for (var j = 0u; j < n; j++) { sum += exp(a[at + j] - most); }\n  to[i] = most + log(sum) - a[at + bitcast<u32>(b[i])];"));
+  out.locals = "k:i i:i";
+  out.fits = "a .d0 b .len ==";
+  out.first = "b .len $vector:2 =k a .d0 b .len == if " + count("i", "b .len", "k .data i #2 << + b .data i #3 << + f64.load a .d1 $bounds i32.store") + " end";
+  out.end = "c #1 $current c $sum:1 a .d0 f64.convert_i32_u f64.div";
+  give out;
+}
+
+ritual matmulWork(ra, rb): Work {
+  immortal k = dim("a", ra - 1, ra);
+  immortal cols = dim("b", rb - 1, rb);
+  mortal check = `${k} ${dim("b", rb - 2, rb)} ==`;
+  mortal sizes = "";
+  chant (immortal i := range(ra - 2)) {
+    sizes += dim("a", i, ra) + " ";
+    ask (rb > 2) check += ` ${dim("a", i, ra)} ${dim("b", i, rb)} == &`;
+  }
+  // With one matrix on the right, all rows at once.
+  immortal rows = rb === 2 ? product("a", 0, ra - 1, ra) : dim("a", ra - 2, ra);
+  immortal batches = rb === 2 ? "#1" : product("a", 0, ra - 2, ra);
+  immortal out = work("a b", `${sizes}${dim("a", ra - 2, ra)} ${cols} ${makeOf("2", ra)}`, [rows, k, cols], `${rows} #3 + #2 >> ${cols} #3 + #2 >> * ${batches} *`, k + " #4 <<", matmulShader);
+  out.big = yes;
+  out.fits = check;
+  out.even = `${k} ${cols} | #3 & !`;
+  out.quick = matmulQuick;
+  give out;
+}
+
+// An operation that changes some lists.
+ritual inPlace(lists: words, changes: words, given: words[], rounds: words, cost: words, code: words): Work {
+  immortal out = work(lists, "", given, rounds, cost, code);
+  out.changes = pieces(changes);
+  give out;
+}
+
+ritual backRowsWork(kind: words, rank): Work {
+  immortal log = kind === "back_log_softmax";
+  immortal first = log ? "a[at + j]" : "a[at + j] * b[at + j]";
+  immortal value = log ? "a[at + j] - exp(b[at + j]) * sum" : "b[at + j] * (a[at + j] - sum)";
+  immortal width = dim("g", rank - 1, rank);
+  give work("g o", `g $like:2:${rank}`, [width], product("g", 0, rank - 1, rank), width + " #1 <<",
+    shaderOf(2, `let n = w(8u);\n  let at = i * n;\n  var sum = 0f;\n  for (var j = 0u; j < n; j++) { sum += ${first}; }\n  for (var j = 0u; j < n; j++) { to[at + j] = ${value}; }`));
+}
+ritual backEntropyWork(): Work { // like crossEntropyWork
+  immortal out = work("a k", "a $like:2:2", ["a .d1", "g a .d0 f64.convert_i32_u f64.div" + bitsOf], "a .d0", "a .d1 #2 <<",
+    shaderOf(2, "let n = w(8u);\n  let at = i * n;\n  var most = a[at];\n  for (var j = 1u; j < n; j++) { most = max(most, a[at + j]); }\n  var sum = 0f;\n  for (var j = 0u; j < n; j++) { sum += exp(a[at + j] - most); }\n  let right = bitcast<u32>(b[i]);\n  for (var j = 0u; j < n; j++) { to[at + j] = (exp(a[at + j] - most) / sum - select(0f, 1f, j == right)) * f(9u); }"));
+  out.locals = "k:i i:i";
+  out.first = "b .len $vector:2 =k " + count("i", "b .len", "k .data i #2 << + b .data i #3 << + f64.load i32.trunc_sat_f64_u i32.store");
+  give out;
+}
+ritual unreduceWork(rank): Work {
+  immortal out = work("g", `a $like:2:${rank}`, ["a #12 + axis #2 << + i32.load", `a #16 + axis #2 << + #${rank - 1} axis - $prod`], "c .len", "#1",
+    shaderOf(1, "let inner = w(9u);\n  let row = i / inner;\n  to[i] = a[row / w(8u) * inner + i - row * inner];"));
+  out.locals = "axis:i";
+  out.first = `x #${rank} $axis =axis`;
+  give out;
+}
+ritual cutWork(rank): Work {
+  immortal rest = ` axis #2 << + #${rank} axis - $prod`;
+  immortal a = sizesAt("a", rank) + rest;
+  immortal g = sizesAt("g", rank) + rest;
+  immortal out = work("g", `a $like:2:${rank}`, [a, g, `last if:i32 ${g} ${a} - else #0 end`], "c .len", "#1",
+    shaderOf(1, "let row = i / w(8u);\n  to[i] = a[row * w(9u) + w(10u) + i - row * w(8u)];"));
+  out.locals = "axis:i";
+  out.first = `x #${rank} $axis =axis`;
+  give out;
+}
+ritual sumToWork(most, r): Work {
+  immortal stay: words[] = []; // the sizes of the directions that stay, and of those that go
+  immortal gone: words[] = [];
+  chant (immortal i := range(most)) {
+    immortal d = dim("g", i, most);
+    ask (i < most - r) { stay.push("#1"); gone.push(d); continue; }
+    immortal x = dim("a", i - most + r, r);
+    stay.push(x);
+    gone.push(`${x} ${d} == if:i32 #1 else ${d} end`);
+  }
+  immortal steps = range(most).map(i => product("g", i + 1, most, most));
+  immortal out = work("g", `a $like:2:${r}`, joined(joined(stay, gone), steps), "c .len", "c .len if:i32 g .len c .len i32.div_u else #0 end",
+    shaderOf(1, `var sum = 0f;\n  let start = place(i, ${most}u, ${8 + 2 * most}u);\n  let rounds = w(2u);\n  for (var j = 0u; j < rounds; j++) { sum += a[start + spot(j, ${most}u, ${8 + most}u, ${8 + 2 * most}u)]; }\n  to[i] = sum;`));
+  ask (r === most) out.early = "#1" + range(r).map(i => ` ${dim("g", i, most)} ${dim("a", i, r)} == &`).join("") + " if g return end";
+  give out;
+}
+ritual addRowsWork(rank): Work { // each row looks through all places, because two may be the same
+  immortal out = inPlace("g b", "v", [product("v", 1, rank, rank), "k .len"], "v .len", "k .len",
+    shaderOf(2, "let wide = w(8u);\n  let row = i / wide;\n  var sum = 0f;\n  for (var j = 0u; j < w(9u); j++) {\n    if (bitcast<u32>(b[j]) == row) { sum += a[j * wide + i - row * wide]; }\n  }\n  to[i] += sum;"));
+  out.locals = "b:i i:i";
+  out.fits = "v .len f64.convert_i32_u k .len f64.convert_i32_u f64.mul f64.const 1e9 f64.lt";
+  out.first = "k .len $vector:2 =b " + count("i", "k .len", "b .data i #2 << + k .data i #3 << + f64.load i32.trunc_sat_f64_u i32.store");
+  give out;
+}
+ritual learnWork(name: words): Work {
+  ask (name === "descend") {
+    immortal out = inPlace("g", "w", ["rate" + bitsOf], "w .len", "#1", shaderOf(1, "to[i] -= a[i] * f(8u);"));
+    out.fits = "w .len g .len ==";
+    give out;
+  }
+  immortal given = ["s f64.load", "s f64.load 8", "f64.const 1 s f64.load 8 f64.sub", "s f64.load 16", "f64.const 1 s f64.load 16 f64.sub", "s f64.load 24", "s f64.load 32", "s f64.load 40", "s f64.load 48"];
+  immortal out = inPlace("g", "w m v", given.map(x => x + bitsOf), "w .len", "#4",
+    shaderWith(1, "let g = a[i];\n  let first = m[i] * f(9u) + g * f(10u);\n  let second = v[i] * f(11u) + g * g * f(12u);\n  m[i] = first;\n  v[i] = second;\n  to[i] -= (to[i] * f(14u) + first / f(15u) / (sqrt(second / f(16u)) + f(13u))) * f(8u);", ["to", "m", "v"]));
+  out.fits = "w .len g .len == w .len m .len == & w .len v .len == &";
+  give out;
+}
+
+ritual cumsumWork(rank): Work {
+  immortal at = sizesAt("a", rank);
+  immortal long = at + " axis #2 << + i32.load";
+  immortal out = work("a", `a $like:2:${rank}`, [long, `${at} #4 + axis #2 << + #${rank - 1} axis - $prod`, "back f64.const 0 f64.ne"], `a .len if:i32 a .len ${long} i32.div_u else #0 end`, long + " #1 <<",
+    shaderOf(1, "let m = w(8u);\n  let inner = w(9u);\n  let start = i / inner * inner * m + i % inner;\n  var sum = 0f;\n  for (var j = 0u; j < m; j++) {\n    let at = start + select(j, m - 1u - j, w(10u) > 0u) * inner;\n    sum += a[at];\n    to[at] = sum;\n  }"));
+  out.locals = "axis:i";
+  out.first = `x #${rank} $axis =axis`;
+  give out;
+}
+
+immortal packedShader = `let k = w(8u);
+  let cols = w(9u);
+  let panels = (cols + 7u) / 8u;
+  let row = i / panels;
+  let panel = i - row * panels;
+  let groups = (k + 31u) / 32u;
+  var x = vec4f();
+  var y = vec4f();
+  for (var g = 0u; g < groups; g++) {
+    var m = vec4f();
+    var n = vec4f();
+    let end = min(k, g * 32u + 32u);
+    for (var j = g * 32u; j < end; j++) {
+      let v = a[row * k + j];
+      if (w(10u) == 4u) {
+        let q = vec4u(b[panel * k + j]);
+        m += v * vec4f(vec4i(q << vec4u(28u, 24u, 20u, 16u)) >> vec4u(28u));
+        n += v * vec4f(vec4i(q << vec4u(12u, 8u, 4u, 0u)) >> vec4u(28u));
+      } else {
+        let at = (panel * k + j) * 2u;
+        m += v * vec4f(vec4i(vec4u(b[at]) << vec4u(24u, 16u, 8u, 0u)) >> vec4u(24u));
+        n += v * vec4f(vec4i(vec4u(b[at + 1u]) << vec4u(24u, 16u, 8u, 0u)) >> vec4u(24u));
+      }
+    }
+    let s = (panel * groups + g) * 8u;
+    x += m * vec4f(c[s], c[s + 1u], c[s + 2u], c[s + 3u]);
+    y += n * vec4f(c[s + 4u], c[s + 5u], c[s + 6u], c[s + 7u]);
+  }
+  let start = row * cols + panel * 8u;
+  let many = min(8u, cols - panel * 8u);
+  for (var j = 0u; j < many; j++) {
+    if (j < 4u) { to[start + j] = x[j]; } else { to[start + j] = y[j - 4u]; }
+  }`;
+
+immortal patchStart = `let channels = w(8u);
+  let high = w(9u);
+  let wide = w(10u);
+  let tall = w(11u);
+  let across = w(12u);
+  let stride = w(13u);
+  let padding = w(14u);
+  let rows = w(15u);
+  let cols = w(16u);
+  let size = channels * tall * across;
+  `;
+// Places before the start of a picture are far behind its end, because they wrap around.
+immortal patchesShader = patchStart + `let row = i / size;
+  let cell = i % size;
+  let y = row / cols % rows * stride + cell / across % tall - padding;
+  let x = row % cols * stride + cell % across - padding;
+  if (y < high && x < wide) {
+    to[i] = a[((row / (rows * cols) * channels + cell / (tall * across)) * high + y) * wide + x];
+  } else {
+    to[i] = 0f;
+  }`;
+immortal unpatchShader = patchStart + `let picture = i / (channels * high * wide);
+  let channel = i / (high * wide) % channels;
+  var sum = 0f;
+  for (var l = 0u; l < tall; l++) {
+    let y = i / wide % high + padding - l;
+    if (y % stride != 0u || y / stride >= rows) { continue; }
+    for (var m = 0u; m < across; m++) {
+      let x = i % wide + padding - m;
+      if (x % stride != 0u || x / stride >= cols) { continue; }
+      sum += a[((picture * rows + y / stride) * cols + x / stride) * size + (channel * tall + l) * across + m];
+    }
+  }
+  to[i] = sum;`;
+ritual patchWork(back: thuth): Work {
+  immortal given = ["C", "h", "w", "A", "B", "T", "Z", "H", "W"];
+  immortal out = back ? work("g", "a $like:2:4", given, "c .len", "A B *", shaderOf(1, unpatchShader)) :
+    work("a", "a .d0 H * W * C A * B * $grid:2:2", given, "c .len", "#1", shaderOf(1, patchesShader));
+  out.locals = "A:i B:i T:i Z:i C:i h:i w:i H:i W:i";
+  out.first = patchSizes;
+  give out;
+}
+
+ritual workFor(name: words): Work {
+  immortal part = name.split(":");
+  immortal rank = part.length > 1 ? whole(part[part.length - 1]) : 0;
+  divine (part[0]) {
+    "der" => give work("g a o", `a $like:2:${rank}`, ["x" + bitsOf], "a .len", "#1", shaderOf(3, `let g = a[i];\n  let x = b[i];\n  let o = c[i];\n  to[i] = ${shaderSlopes[part[1]]};`));
+    "back_softmax", "back_log_softmax" => give backRowsWork(part[0], rank);
+    "back_entropy" => give backEntropyWork();
+    "unreduce" => give unreduceWork(rank);
+    "filled" => give work("a", `a $like:2:${rank}`, ["x" + bitsOf], "a .len", "#1", shaderOf(1, "to[i] = select(a[i], f(8u), w(1u) > 0u);"));
+    "like_shape" => give work("g", `a $like:2:${rank}`, [], "g .len", "#1", shaderOf(1, "to[i] = a[i + w(8u)];"));
+    "cut" => give cutWork(rank);
+    "cumsum" => give cumsumWork(rank);
+    "patches", "unpatch" => give patchWork(part[0] === "unpatch");
+    "packed" => give work("a b d", "a .d0 wide i32.trunc_sat_f64_u $grid:2:2", ["height i32.trunc_sat_f64_u", "wide i32.trunc_sat_f64_u", "bits i32.trunc_sat_f64_u"],
+      "a .d0 wide i32.trunc_sat_f64_u #7 + #3 >> *", "height i32.trunc_sat_f64_u #4 <<", shaderOf(3, packedShader).split("b: array<f32>").join("b: array<u32>"));
+    "sum_to" => give sumToWork(whole(part[1]), rank);
+    "add_to_it" => give inPlace("h", "v", [], "h .len", "#1", shaderOf(1, "to[i] += a[i];"));
+    "add_at" => give inPlace("g", "v", ["at"], "g .len", "#1", shaderOf(1, "to[i + w(8u)] += a[i];"));
+    "add_rows" => give addRowsWork(rank);
+    "descend", "adam" => give learnWork(part[0]);
+    "bin" => give binWork(part);
+    "un" => give simple(rank, shaderFunctions[part[1]], []);
+    "clamp" => give simple(rank, "min(max(x, f(8u)), f(9u))", ["l" + bitsOf, "h" + bitsOf]);
+    "leaky" => give simple(rank, "select(x * f(8u), x, x > 0f)", ["x" + bitsOf]);
+    "pow" => give simple(rank, "power(x, f(8u))", ["y" + bitsOf]);
+    "copyf" => give work("a", `a $like:2:${rank}`, [], "a .len", "#1", shaderOf(1, "to[i] = a[i + w(8u)];"));
+    "reshapef" => {
+      immortal out = work("a", range(rank).map(i => `d${i} `).join("") + makeOf("2", rank), [], "a .len", "#1", shaderOf(1, "to[i] = a[i + w(8u)];"));
+      out.fits = "#1" + range(rank).map(i => ` d${i} *`).join("") + " a .len ==";
+      give out;
+    }
+    "rowf" => {
+      immortal sizes = range(1, rank).map(i => dim("a", i, rank) + " ").join("");
+      immortal out = work("a", sizes + makeOf("2", rank - 1), [product("a", 1, rank, rank) + " at *"], "c .len", "#1", shaderOf(1, "to[i] = a[i + w(8u)];"));
+      out.locals = "at:i";
+      out.first = "x a .d0 $bounds =at";
+      give out;
+    }
+    "slicef" => give sliceWork(rank);
+    "transpose" => {
+      immortal rows = dim("a", rank - 2, rank);
+      immortal cols = dim("a", rank - 1, rank);
+      immortal sizes = range(rank - 2).map(i => dim("a", i, rank) + " ").join("");
+      give work("a", `${sizes}${cols} ${rows} ${makeOf("2", rank)}`, [rows, cols], `${product("a", 0, rank - 2, rank)} ${rows} #7 + #3 >> * ${cols} #7 + #3 >> * #6 <<`, "#1", shaderOf(1, transposeBody));
+    }
+    "permute" => give permuteWork(rank);
+    "where" => give whereWork(whole(part[1]), whole(part[2]), whole(part[3]));
+    "join" => give joinWork(rank);
+    "take" => give takeWork(rank);
+    "reduce" => give reduceWork(part[1], rank);
+    "softmax", "log_softmax" => {
+      immortal value = part[0] === "log_softmax" ? "a[at + j] - most - log(sum)" : "exp(a[at + j] - most) / sum";
+      immortal width = dim("a", rank - 1, rank);
+      give work("a", `a $like:2:${rank}`, [width], product("a", 0, rank - 1, rank), width + " #1 <<",
+        shaderOf(1, `let n = w(8u);\n  let at = i * n;\n  var most = a[at];\n  for (var j = 1u; j < n; j++) { most = max(most, a[at + j]); }\n  var sum = 0f;\n  for (var j = 0u; j < n; j++) { sum += exp(a[at + j] - most); }\n  for (var j = 0u; j < n; j++) { to[at + j] = ${value}; }`));
+    }
+    "sum", "mean", "max", "min" => give wholeWork(part[0]);
+    "argmax" => give argmaxWork(rank);
+    "cross_entropy" => give crossEntropyWork();
+    else => give matmulWork(whole(part[1]), whole(part[2]));
+  }
+}
+
+ritual put(at, word, code: words): words { give ` #0 ${code} i32.store ${at + 4 * word}`; }
+ritual describe(quote: words, at, t: Work, bit): words {
+  give `{"code":${quote},"at":${at},"lists":${t.lists.length}${t.big ? ',"big":true' : ""}${t.changes.length > 0 ? `,"changes":${t.changes.length}` : ""},"uses":${bit}}`;
+}
+
+// The name of the kernel that the processor uses instead of name.
+reveal ritual withoutCard(name: words): words {
+  immortal own = name.split(":")[0];
+  ask (!["copyf", "reshapef", "rowf", "slicef"].includes(own)) give name;
+  give own.substring(0, own.length - 1) + name.substring(own.length); // those with an "f" are for floats
+}
+
+// Makes "c0:name" from k, the kernel for the processor. quote writes words for JSON.
+reveal ritual cardKernel(g: Generator, name: words, loose, k: Kernel): Kernel {
+  immortal cs = g.cards;
+  ask (cs === void) give k;
+  immortal t = workFor(name);
+  immortal big = name.startsWith("matmul");
+  immortal params = pieces(k.params).map(p => p.split(":")[0]);
+  immortal reuse = params.includes("f");
+  immortal second = reuse && params[0] === "x"; // a number comes first
+  immortal bit = cs.bits["[]float"];
+  mortal body = "";
+  immortal lists = joined(t.lists, t.changes);
+  immortal makes = t.changes.length === 0;
+  immortal id = g.works.length;
+  ask (t.code !== "") {
+    immortal at = reserve(g, 4 * workWords);
+    g.works.push(describe(quoted(t.code), at, t, bit));
+    ask (t.quick !== "") g.works.push(describe(quoted(t.quick), at, t, bit));
+    // Without anything newer on the card, only the big ones go there.
+    mortal cond = t.big ? "#1" : `#0 i32.load ${cs.at + 4} #${bit} & ${lists[0]} .len #${workLeast} i32.ge_u |`;
+    ask (reuse) cond += " f #4 & ! &";
+    body = cond + " if ";
+    chant (immortal i, l of lists) body += put(at, workLists + i, params.includes(l) ? l : "#0");
+    mortal number = `#${id}`;
+    ask (t.even !== "") {
+      number += ` ${t.even} +`;
+      body += put(at, 1, t.rounds) + put(at, 2, t.cost);
+    }
+    immortal question = number + " #0 $work";
+    body += ` ${big ? `${t.fits} if:i32 ${question} else #0 end` : question} if ${t.first} ${big || t.fits === "" ? "#1" : t.fits} if ${makes ? t.made + " =c" : ""}`;
+    chant (immortal i, l of lists) body += put(at, workLists + i, l);
+    ask (makes) body += put(at, workLists + lists.length, "c");
+    ask (t.flags !== "") body += put(at, workFlags, t.flags);
+    chant (immortal i, code of t.given) body += put(at, workOwn + i, code);
+    body += put(at, 1, t.rounds) + put(at, 2, t.cost);
+    immortal how = second ? "f #1 << #4 & #1 |" : reuse ? "f #2 << #1 |" : `#${1 | loose << 2}`; // what nobody else has can go
+    body += ` ${number} ${how} $work if ${t.end === "" && makes ? "c" : t.end} return end end end end `;
+  }
+  immortal masks = [5, 2, 0];
+  chant (immortal i, l of lists) {
+    ask (!params.includes(l)) continue;
+    body += ` ${l} ${i >= t.lists.length ? "#3" : reuse ? `f #${masks[i + (second ? 1 : 0)]} & if:i32 #3 else #1 end` : "#1"} $current`;
+  }
+  body += ` ${params.join(" ")} $${withoutCard(name)}`;
+  ask (t.big) body += ` #${id} #2 $work drop`;
+  ask (t.early !== "") body = t.early + " " + body;
+  give kernel(k.params, k.result, "c:i " + t.locals, body);
+}
+
+// Tells the host about a sweep, like movedOnCard in regions.rit.
+reveal ritual sweeping(g: Generator, what: words): words {
+  immortal cs = g.cards;
+  ask (cs === void) give "";
+  give `#0 i32.load ${cs.at + 4} if ${what} $moved end`;
+}
+
+// Lets the card forget a list that nobody needs anymore.
+reveal ritual unneededKernel(g: Generator): Kernel {
+  immortal cs = g.cards;
+  give kernel("a:i", "", "", `#0 i32.load ${(cs === void ? 0 : cs.at) + 4} if a #4 $look end`);
+}
+
+// The name of a kernel for floats in cardKernel.
+reveal ritual cardName(name: words): words {
+  immortal part = name.split(":");
+  ask (part.length > 2 && part[1] === "2" && ["copy", "reshape", "row", "slice"].includes(part[0])) give part[0] + "f" + name.substring(part[0].length);
+  give name;
+}
+
+// Finishes the code of a kernel for gradients. "@g" says that the program is about to read the
+// numbers of g itself, and "$2~name" that nobody needs the second operand afterwards.
+// Operations that the card can do, may go there.
+reveal ritual withCard(g: Generator, code: words): words {
+  ask (g.cards === void && !code.includes("@") && !code.includes("~")) give code;
+  immortal out: words[] = [];
+  chant (immortal given of pieces(code)) {
+    immortal marked = given.length > 2 && given[0] === "$" && given[2] === "~";
+    immortal w = marked ? "$" + given.substring(3) : given;
+    immortal name = cardName(w.substring(1));
+    ask (w[0] === "@") { ask (g.cards !== void) out.push(w.substring(1) + " #1 $current"); }
+    else out.push(w[0] === "$" && g.cards !== void && carded(name) ? `$c${marked ? given[1] : "0"}:${name}` : w);
+  }
+  give out.join(" ");
+}
+
+// Makes sure that the program can read a list, or change it with 3.
+reveal ritual currentKernel(g: Generator): Kernel {
+  immortal cs = g.cards;
+  immortal at = cs === void ? 0 : cs.at;
+  give kernel("a:i how:i", "", "", `#0 i32.load ${at} #0 i32.load ${at + 4} how #2 & #1 >> * | if a how $look end`);
+}

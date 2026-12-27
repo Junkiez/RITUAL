@@ -1,0 +1,50 @@
+// Gradients against small steps, and recall() against no recall().
+immortal n = 6;
+immortal w0 = normal(1, 2, 3, 2, 2) / 2;
+archetype Net { w: float[,,,], m: float[,], v: float[], scale: float, cube: float[,,] }
+immortal net = evoke Net { w: w0, m: normal(2, 8, 5) / 2, v: normal(3, 5) / 2, scale: 1.5, cube: normal(12, 2, 4, 4) / 2 };
+immortal x = normal(4, 2, 3, 5, 5) / 2;
+immortal y = normal(5, 2, 5, 3) / 2;
+ritual layer(net: Net, h: float[,], k: float): float[,] { give tanh(h @ transpose(net.m) @ net.m * k + net.v) + h; }
+ritual conv(net: Net, x: float[,,,], stride): float[,,,] { give gelu(convolve(x, net.w, stride, 1)) * net.scale; }
+ritual twice(net: Net, h: float[,]): float[,] { give recall(layer(net, recall(layer(net, h, net.scale)), 0.5)) * net.scale; }
+ritual same(h: float[,]): float[,] { give h; }
+ritual loss(net: Net, how: number, again: thuth): number {
+  divine (how) {
+    0 => give sum(convolve(x, net.w, 1, 1) ** 2);
+    1 => give sum(convolve(x * net.scale, net.w, 2, 0) * 0.5);
+    2 => give sum(pool(convolve(x, net.w, 1, 1), 2) ** 2) + sum(poolMean(convolve(x, net.w, 1, 2), 3) ** 2);
+    3 => give sum(cumsum(net.m, 0) ** 2) + sum(cumsum(net.m) ** 2) + sum(cumsum(net.v) ** 2);
+    4 => give sum(einsum("bij,bjk->ki", net.cube, net.cube) ** 2) + sum(einsum("ij,j->i", net.m, net.v) ** 2) + sum(einsum("ij,k->ikj", net.m, net.v) ** 2);
+    5 => give 0;
+    6 => give sum(smoothstep(-1, 1, net.m)) + smoothstep(-1, net.scale, 0.3) + clamp(net.scale, 0, 5) * 2 + clamp(net.scale, 0, 1);
+    7 => { immortal h = again ? recall(layer(net, net.m, net.scale)) : layer(net, net.m, net.scale); give sum(h ** 2); }
+    8 => {
+      mortal h = net.m * 1;
+      chant (immortal i := range(4)) h = again ? recall(layer(net, h, net.scale * i)) : layer(net, h, net.scale * i);
+      give sum(h ** 2);
+    }
+    9 => give again ? sum(recall(conv(net, recall(conv(net, x, 1)).reshape(4, 3, 3, 4), 1)) ** 2) : sum(conv(net, conv(net, x, 1).reshape(4, 3, 3, 4), 1) ** 2);
+    10 => { immortal h = again ? recall(twice(net, net.m)) : layer(net, layer(net, net.m, net.scale), 0.5) * net.scale; give sum(h * h) + sum(net.m * h); }
+    11 => give again ? sum(recall(same(net.m)) ** 2) : sum(net.m ** 2);
+    else => give 0;
+  }
+}
+ritual far<T>(a: T, b: T): number { give max(abs(a - b)); }
+ritual check(how: number): void {
+  mortal value = 0;
+  mortal other = 0;
+  immortal g = gradient(value = loss(net, how, no));
+  immortal r = gradient(other = loss(net, how, yes));
+  // Along a random direction.
+  immortal step = 0.0003;
+  immortal d = evoke Net { w: normal(20, 2, 3, 2, 2), m: normal(21, 8, 5), v: normal(22, 5), scale: 0.7, cube: normal(23, 2, 4, 4) };
+  immortal up = evoke Net { w: net.w + d.w * step, m: net.m + d.m * step, v: net.v + d.v * step, scale: net.scale + 0.7 * step, cube: net.cube + d.cube * step };
+  immortal down = evoke Net { w: net.w - d.w * step, m: net.m - d.m * step, v: net.v - d.v * step, scale: net.scale - 0.7 * step, cube: net.cube - d.cube * step };
+  immortal seen = (loss(up, how, no) - loss(down, how, no)) / 2 / step;
+  immortal told = sum(g.w * d.w) + sum(g.m * d.m) + sum(g.v * d.v) + g.scale * 0.7 + sum(g.cube * d.cube);
+  tell(how, Math.abs(seen - told) < 0.01 * (1 + Math.abs(told)) ? "fine" : "WRONG", told);
+  immortal off = Math.max(far(g.w, r.w), far(g.m, r.m), far(g.v, r.v), Math.abs(g.scale - r.scale));
+  tell("  recall", value === other && off < 0.0001 * (1 + Math.abs(told)) ? "same" : "DIFFERENT", value, other);
+}
+chant (immortal how := range(12)) check(how);

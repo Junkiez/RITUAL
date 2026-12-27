@@ -158,12 +158,21 @@ func short(x float64, t string) float64 {
 		return x
 	}
 	for digits := 1; digits <= 9; digits++ {
-		y, err := strconv.ParseFloat(strconv.FormatFloat(x, 'e', digits-1, 64), 64)
+		y, err := strconv.ParseFloat(precise(x, digits), 64)
 		if err == nil && fit(y, t) == x {
 			return y
 		}
 	}
 	return x
+}
+
+// precise is toPrecision in JavaScript: a number halfway between two goes away from zero.
+func precise(x float64, digits int) string {
+	next := strconv.FormatFloat(x, 'e', digits, 64)
+	if v, _ := strconv.ParseFloat(next, 64); v == x && next[strings.IndexByte(next, 'e')-1] == '5' {
+		x = math.Nextafter(x, math.Copysign(math.Inf(1), x))
+	}
+	return strconv.FormatFloat(x, 'e', digits-1, 64)
 }
 
 func formatOfType(x float64, t string) string {

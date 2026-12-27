@@ -1,0 +1,50 @@
+// Everything twice: with the ready-made rituals, and by hand.
+ritual near(name: words, a: float[,], b: float[,]): void {
+  ask (a.rows !== b.rows || a.columns !== b.columns) { tell(name, "SIZES", a.shape, b.shape); give; }
+  tell(name, max(abs(a - b)) < 0.0001 ? "same" : "DIFFERENT", a.rows, a.columns);
+}
+ritual byHand(x: float[,,,], w: float[,,,], stride, padding): float[,,,] {
+  immortal high = Math.floor((x.shape[2] + 2 * padding - w.shape[2]) / stride) + 1;
+  immortal wide = Math.floor((x.shape[3] + 2 * padding - w.shape[3]) / stride) + 1;
+  immortal out = float[x.shape[0], w.shape[0], high, wide];
+  chant (immortal n := range(x.shape[0])) chant (immortal f := range(w.shape[0])) chant (immortal i := range(high)) chant (immortal j := range(wide)) {
+    mortal sum = 0;
+    chant (immortal c := range(x.shape[1])) chant (immortal k := range(w.shape[2])) chant (immortal l := range(w.shape[3])) {
+      immortal a = i * stride + k - padding;
+      immortal b = j * stride + l - padding;
+      ask (a >= 0 && b >= 0 && a < x.shape[2] && b < x.shape[3]) sum += x[n, c, a, b] * w[f, c, k, l];
+    }
+    out[n, f, i, j] = sum;
+  }
+  give out;
+}
+ritual flat(x: float[,,,]): float[,] { give x.reshape(x.shape[0] * x.shape[1], x.shape[2] * x.shape[3]); }
+immortal x = normal(1, 2, 3, 9, 8);
+immortal w = normal(2, 4, 3, 3, 2);
+chant (immortal s, p of [[1, 0], [1, 1], [2, 0], [2, 1], [3, 2]].map(v => v)) near(`convolve ${s}`, flat(convolve(x, w, p[0], p[1])), flat(byHand(x, w, p[0], p[1])));
+near("one picture", convolve(x.slice(1, 2).reshape(3, 9, 8), w, 2, 1).reshape(4, 25), convolve(x, w, 2, 1).slice(1, 2).reshape(4, 25));
+immortal small = floats([3, 1, 4, 1, 5, 9, 2, 6, 5, 3, 5, 8, 9, 7, 9, 3]).reshape(4, 4);
+tell(pool(small, 2), poolMean(small, 2), pool(x, 4).shape, pool(small.reshape(1, 4, 4), 3));
+tell(cumsum([1, 2, 3, 4]), cumsum(small), cumsum(small, 0));
+tell(topK([3, 1, 4, 1, 5, 9, 2, 6, 5], 4), topK([1, 2], 5), topK([2, 2, 2], 2), topK([1], 0));
+tell(clamp(5, 0, 3), clamp(-1, 0, 3), clamp(2, 0, 3), smoothstep(0, 2, 1), smoothstep(1, 3, 1.5), smoothstep(0, 1, 7), smoothstep(0, 1, [0.25, 0.5, 2]), smoothstep(0, 1, float2(0.25, 0.5)));
+immortal a = normal(3, 4, 5);
+immortal b = normal(4, 5, 6);
+immortal c = normal(5, 2, 4, 5);
+immortal d = normal(6, 2, 5, 6);
+immortal v = normal(7, 5);
+near("matmul", einsum("ij,jk->ik", a, b), a @ b);
+near("turned", einsum("ij,jk->ki", a, b), transpose(a @ b));
+near("both turned", einsum("ji, kj -> ik", transpose(a), transpose(b)), a @ b);
+near("transpose", einsum("ij->ji", a), transpose(a));
+tell(Math.abs(einsum("ij->", a) - sum(a)) < 0.0001, Math.abs(einsum("i,i->", v, v) - v @ v) < 0.0001, max(abs(einsum("ij->j", a) - sum(a, 0))) < 0.0001, max(abs(einsum("ij,j->i", a, v) - a @ v)) < 0.0001);
+near("batches", einsum("bij,bjk->bik", c, d).reshape(8, 6), (c @ d).reshape(8, 6));
+near("shared", einsum("bij,jk->bik", c, b).reshape(8, 6), (c @ b).reshape(8, 6));
+near("outer", einsum("i,j->ij", v, v), v.reshape(5, 1) * v);
+near("number by number", einsum("ij,ij->ij", a, a), a * a);
+near("trace of products", einsum("ij,ij->i", a, a).reshape(1, 4), sum(a * a, 1).reshape(1, 4));
+near("rows by numbers", einsum("ij,i->ji", b, v), transpose(b * v.reshape(5, 1)));
+near("sums first", einsum("bij,jk->k", c, b).reshape(1, 6), (sum(sum(c, 0), 0) @ b).reshape(1, 6));
+near("two gone", einsum("bij,bjk->ik", c, d), (c.slice(0, 1) @ d.slice(0, 1) + c.slice(1, 2) @ d.slice(1, 2)).reshape(4, 6));
+near("heads", einsum("bij,bkj->ikb", c, c).reshape(16, 2), permute(c @ permute(c, 0, 2, 1), 1, 2, 0).reshape(16, 2));
+near("by a number", einsum("ij,k->ji", a, v), transpose(a) * sum(v));

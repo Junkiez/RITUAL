@@ -30,7 +30,7 @@ ward notNegative(n) {
   ask (n < 0) doom `${n} is negative`;
 }
 
-runes Phase { Dawn, Day, Dusk, Night }
+glyph Phase { Dawn, Day, Dusk, Night }
 
 @realHour
 ritual phaseAt(hour): Phase {

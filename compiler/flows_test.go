@@ -50,7 +50,7 @@ func TestFlowDetails(t *testing.T) {
 		{`ritual range(n): number { give n + 1; } tell(range(3));`, "4"},
 		{`mortal xs = [1, 2, 3]; chant (immortal i, x := xs) { ask (i === 0) xs.push(9); tell(i, x); }`, "0 1\n1 2\n2 3\n3 9"},
 		{`tell(range(3).map((_, i) => range(i).reduce((a, _) => a + 1, 0)));`, "0,1,2"},
-		{`runes K { A, B } tell([K.A, K.B, K.A].filter(k => k === K.A).length, [1, 2].map(n => n === 1 ? K.A : K.B));`, "2 A,B"},
+		{`glyph K { A, B } tell([K.A, K.B, K.A].filter(k => k === K.A).length, [1, 2].map(n => n === 1 ? K.A : K.B));`, "2 A,B"},
 		{`@w ritual f(xs: number[]): number { give xs.length; } ward w(xs: number[]) { ask (xs.some(x => x < 0)) doom "negative"; } tell(f([1])); f([-1]);`, "1\nDoom: negative"},
 		{`tell(sum(matrix[2, 2].map((_, i, j) => i + j)), matrix[2, 2].map(_ => 1).length);`, "4 4"},
 		{`archetype N { m: matrix } immortal n = evoke N { m: matrix[1, 2].map((_, i, j) => j) }; tell(n.m.map((x, i, j) => x + j).row(0));`, "0,2"},

@@ -96,7 +96,7 @@ reveal ritual laneGradient(g: Generator, part: words[]): Kernel? {
       chant (immortal i, r of ["a", "b", "c", "d"]) body += ` ${r} if k #${16 * i} + ${r} #16 memory.copy end`;
       give kernel("m:i a:i b:i c:i d:i", "i", "k:i", `${body} #${adKind(g, "back_rows")} m #0 #0 #0 f64.const 0 f64.const 0 k $ad_push m #1 $ad_put m`);
     }
-    "back_rows" => give kernel("r:i", "", "g:i k:i i:i c:i", "r i32.load 8 $ad_val =g g #3 < if return end r i32.load 40 =k" +
+    "back_rows" => give kernel("r:i", "", "g:i k:i i:i c:i", "r i32.load 8 $ad_val =g g #3 < if return end @g r i32.load 40 =k" +
       count("i", "#16", "k i #2 << + i32.load =c c if c c f64.load g .data i #2 << + f32.load f64.promote_f32 f64.add f64.store end"));
     "ad_vfield" => give kernel("p:i", "", "b:i", // ad_vfield:lanes (address of a small vector)
       `${none} p $ad_seen:${n} ! if return end #16 $alloc =b` + perLane(n, "b p #<at> + $ad_val i32.store <at>") + ` ${node} b i32.store`);

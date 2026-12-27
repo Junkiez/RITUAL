@@ -1,0 +1,383 @@
+// Learning through chants on the graphics card: what the shader for the way back has besides the
+// usual. See compiler/backward.go for how it works.
+
+summon { Backward, Expr, FieldCell, Grad, Input, Listing, Seed, held } from "./tree.rit";
+summon { isFixed, isVec, mat4 } from "./types.rit";
+summon { nowhere } from "./scope.rit";
+summon { celled } from "./lanes_gradients.rit";
+summon { backLines } from "./texts.rit";
+summon {
+  Shading, Spot, Term, arith, as_, cannot, cellAs, cellKind, celledAs, codeOf, element, emit, fieldType, isFloaty, isVector, keep, kindOf, laneTerm, lanesOf, mathTerm, nameOf, newListing, number, sizeOf, sure, term
+} from "./shading.rit";
+
+immortal noteInput = "0x90000000u";     // which float of the inputs
+reveal immortal inputCopies = 256;      // places for each float of the inputs, so that rounds rarely wait for each other
+reveal immortal copiedSize = 2 ** 16;   // floats, for all copies of a list
+reveal immortal noWay = "there is no way back"; // nobody gets to see this: the processor does the chant then
+
+reveal ritual newBackward(): Backward { give evoke Backward { seeds: [], grads: [], inputs: void, floats: 0 }; }
+
+// Makes sure that the way back sees a list as it was on the way there. The program sees to that
+// for vectors, matrices and lists of small vectors that a chant only reads. For others, the host
+// keeps a copy, if anything changes them.
+reveal ritual lasting(s: Shading, l: Listing) {
+  immortal all = s.c.learned.changes;
+  immortal made = s.c.archetypes.has(l.elem_);
+  immortal changes = all.has(l.x.t);
+  immortal inside = all.has(mat4 + "[]");
+  mortal old = !made && l.plain && l.write || changes && !made && l.elem_ !== "float" && !isVec(l.elem_) && !l.write || l.elem_ === mat4 && inside;
+  l.moves = changes && (made || l.elem_ === mat4);
+  chant (immortal f of l.fields) {
+    immortal field = s.c.archetypes[l.elem_].fields[f.index];
+    immortal other = all.has(`${l.elem_}.${field.name}`);
+    old = old || f.reads && (f.write || other || field.t === mat4 && inside);
+    ask (immortal b := s.back) chant (immortal g of b.grads) ask (g.from === l) chant (immortal cell of g.fields) ask (cell.index === f.index) cell.kept = other;
+  }
+  ask (old && !isOld(s, l)) { s.broken["old " + l.key] = yes; s.again = yes; }
+  ask (isOld(s, l)) {
+    l.old = s.out.words_;
+    s.out.words_++;
+    give;
+  }
+  chant (immortal f of l.fields) f.write = no;
+  l.write = no; // that was on the way there
+}
+// Whether the host keeps a copy of a list for the way back.
+reveal ritual isOld(s: Shading, l: Listing): thuth { give s.broken.has("old " + l.key); }
+
+// ---- Cells ----
+
+// How many cells a value has. Those of a float4x4 come one after the other, so the first one is
+// enough.
+reveal ritual cellLanes(kind: words): number { give kind === "mat4x4f" ? 1 : sizeOf(kind); }
+
+// For an operator whose result is a float4x4.
+ritual alike(code: words): words { give `alike(${code})`; }
+ritual side(p: Term): words { give p.kind === "mat4x4f" ? cellAs(p, p.kind) + ", 1u" : cellAs(p, "f32") + ", 0u"; } // its cells, and how far it is to the next one
+ritual matrixCell(s: Shading, op: words, left: Term, right: Term, out: Term): words {
+  immortal name = nameOf(s, "c");
+  ask (op === "@") {
+    emit(s, `let ${name} = product(${left.code}, ${cellAs(left, left.kind)}, ${right.code}, ${cellAs(right, right.kind)});`);
+    give name;
+  }
+  immortal turned = op === "*" && right.kind === "mat4x4f";
+  immortal l = turned ? right : left;
+  immortal r = turned ? left : right;
+  immortal by = as_(r, r.kind === "mat4x4f" ? r.kind : "f32");
+  immortal x = op === "*" ? alike(by) : op === "/" ? alike("1f / " + by) : alike("1f");
+  immortal y = op === "*" ? l.code : op === "/" ? `${out.code} * (-1f / ${by})` : op === "-" ? alike("-1f") : alike("1f");
+  emit(s, `let ${name} = each16(${side(l)}, ${x}, ${side(r)}, ${y});`);
+  give name;
+}
+
+// Notes a step, and gives the cells of its result.
+ritual link(s: Shading, kind: words, a: Term, x: words, b: Term, y: words): words {
+  ask (a.cell === "") give linked(s, kind, b, y, a, x);
+  give linked(s, kind, a, x, b, y);
+}
+ritual linked(s: Shading, kind: words, a: Term, x: words, b: Term, y: words): words {
+  immortal n = isVector(kind) ? kind[3] : "";
+  immortal name = nameOf(s, "c");
+  ask (b.cell === "") emit(s, `let ${name} = one${n}(${cellAs(a, kind)}, ${spread(kind, x)});`);
+  else emit(s, `let ${name} = two${n}(${cellAs(a, kind)}, ${spread(kind, x)}, ${cellAs(b, kind)}, ${spread(kind, y)});`);
+  give name;
+}
+ritual spread(kind: words, d: words): words { give isVector(kind) && (d === "1f" || d === "-1f") ? `${kind}(${d})` : d; }
+
+// The opposite of a value.
+reveal ritual opposite(s: Shading, p: Term): Term {
+  immortal x = keep(s, p);
+  immortal out = term(`(-${x.code})`, x.kind);
+  out.cell = link(s, x.kind, x, "-1f", term("", ""), "");
+  give out;
+}
+
+// An operator on two values, and what it means for the way back.
+reveal ritual combined(s: Shading, op: words, left: Term, right: Term, wraps: thuth): Term {
+  ask (left.cell === "" && right.cell === "") give arith(op, left, right, wraps);
+  immortal l = keep(s, left);
+  immortal r = keep(s, right);
+  immortal made = arith(op, l, r, wraps);
+  ask (!isFloaty(made.kind)) give made;
+  immortal out = keep(s, made);
+  ask (out.kind === "mat4x4f") { out.cell = matrixCell(s, op, l, r, out); give out; }
+  ask (op === "@") {
+    out.cell = nameOf(s, "c");
+    ask (l.kind === "mat4x4f" && l.cell !== "") emit(s, `let ${out.cell} = turned(${l.code}, ${l.cell}, 1u, 4u, ${r.code}, ${cellAs(r, r.kind)});`);
+    else ask (r.kind === "mat4x4f" && r.cell !== "") emit(s, `let ${out.cell} = turned(transpose(${r.code}), ${r.cell}, 4u, 1u, ${l.code}, ${cellAs(l, l.kind)});`);
+    else ask (l.kind === "mat4x4f") emit(s, `let ${out.cell} = rows(${l.code}, ${r.cell});`);
+    else ask (r.kind === "mat4x4f") emit(s, `let ${out.cell} = rows(transpose(${r.code}), ${l.cell});`);
+    else emit(s, `let ${out.cell} = dots${l.kind[3]}(${cellAs(l, l.kind)}, ${l.code}, ${cellAs(r, r.kind)}, ${r.code});`);
+    give out;
+  }
+  immortal x = as_(l, out.kind);
+  immortal y = as_(r, out.kind);
+  divine (op) {
+    "+" => {
+      ask (l.cell === "") out.cell = cellAs(r, out.kind);
+      else out.cell = r.cell === "" ? cellAs(l, out.kind) : link(s, out.kind, l, "1f", r, "1f");
+    }
+    "-" => out.cell = r.cell === "" ? cellAs(l, out.kind) : link(s, out.kind, l, "1f", r, "-1f");
+    "*" => out.cell = link(s, out.kind, l, y, r, x);
+    "/" => out.cell = link(s, out.kind, l, `(1f / ${y})`, r, `(-${out.code} / ${y})`);
+    "%" => out.cell = link(s, out.kind, l, "1f", r, `(-trunc(${x} / ${y}))`);
+    "**" => out.cell = link(s, out.kind, l, `powers(${x}, ${y})`, r, `(${out.code} * log(${x}))`);
+    else => { }
+  }
+  give out;
+}
+
+// How a function changes with its argument x, if the result is r.
+ritual derivative(name: words, kind: words, x: words, r: words): words {
+  divine (name) {
+    "abs" => give `select(${kind}(-1f), ${kind}(1f), ${x} >= ${kind}(0f))`;
+    "sqrt" => give `(0.5f / ${r})`;
+    "cbrt" => give `(1f / (3f * ${r} * ${r}))`;
+    "exp" => give r;
+    "log" => give `(1f / ${x})`;
+    "log2" => give `(1.4426950408889634f / ${x})`;
+    "log10" => give `(0.4342944819032518f / ${x})`;
+    "sin" => give `cos(${x})`;
+    "cos" => give `(-sin(${x}))`;
+    "tan" => give `(1f + ${r} * ${r})`;
+    "atan" => give `(1f / (1f + ${x} * ${x}))`;
+    else => give "";
+  }
+}
+
+// A function of one or two values. The kind is for those that work lane by lane, or "".
+ritual applied(name: words, kind: words, args: Term[]): Term { give kind === "" ? mathTerm(name, args) : laneTerm(name, kind, args); }
+reveal ritual through(s: Shading, name: words, kind: words, given: Term[]): Term {
+  ask (given.every(p => p.cell === "")) give applied(name, kind, given);
+  immortal args: Term[] = [];
+  chant (immortal p of given) args.push(keep(s, p));
+  ask (name === "min" || name === "max") give winning(s, name, kind, args);
+  immortal made = applied(name, kind, args);
+  ask (!isFloaty(made.kind)) give made;
+  immortal x = as_(args[0], made.kind);
+  ask (name === "pow" || name === "hypot") {
+    immortal out = keep(s, made);
+    immortal y = as_(args[1], out.kind);
+    ask (name === "pow") out.cell = link(s, out.kind, args[0], `powers(${x}, ${y})`, args[1], `(${out.code} * log(${x}))`);
+    else out.cell = link(s, out.kind, args[0], `(${x} / ${out.code})`, args[1], `(${y} / ${out.code})`);
+    give out;
+  }
+  ask (derivative(name, made.kind, x, "r") === "") give made;
+  immortal out = keep(s, made);
+  out.cell = link(s, out.kind, args[0], derivative(name, out.kind, x, out.code), term("", ""), "");
+  give out;
+}
+
+// min and max: the result has the cell of the one that it is.
+ritual winning(s: Shading, name: words, kind: words, args: Term[]): Term {
+  immortal last = args.length - 1;
+  ask (last > 1) give through(s, name, kind, [through(s, name, kind, args.slice(0, last)), args[last]]);
+  immortal out = applied(name, kind, args);
+  ask (last === 1) {
+    out.cell = nameOf(s, "c");
+    emit(s, `let ${out.cell} = select(${cellAs(args[1], out.kind)}, ${cellAs(args[0], out.kind)}, ${as_(args[0], out.kind)}${name === "max" ? " >= " : " <= "}${as_(args[1], out.kind)});`);
+  } else ask (isVector(args[0].kind)) { // the lowest lane of one
+    immortal n = sizeOf(args[0].kind);
+    out.cell = nameOf(s, "c");
+    emit(s, `let ${out.cell} = ${name === "min" ? "lowest" : "highest"}(vec4f(${args[0].code}${filler(n, "0f")}), vec4u(${args[0].cell}${filler(n, "0u")}), ${n});`);
+  } else out.cell = args[0].cell;
+  give out;
+}
+ritual filler(n, zero: words): words { give range(4 - n).map(_ => ", " + zero).join(""); }
+
+// What a ritual leaves in rc for its result.
+reveal ritual cellsOf(s: Shading, p: Term, kind: words) {
+  ask (s.back !== void && isFloaty(kind)) emit(s, `rc = vec4u(${cellAs(p, kind)}${filler(cellLanes(kind), "0u")});`);
+}
+reveal ritual cellOfResult(s: Shading, kind: words): words {
+  ask (s.back === void || !isFloaty(kind)) give "";
+  immortal name = nameOf(s, "c");
+  emit(s, `let ${name} = rc.${lanesOf.substring(0, cellLanes(kind))};`);
+  give name;
+}
+
+// ---- From and to the outside ----
+
+// A value that the program computes before the chant.
+reveal ritual input(s: Shading, x: Expr, key: words, whole: thuth): Term {
+  immortal kind = whole ? "i32" : kindOf(s, x.t);
+  immortal n = sizeOf(kind);
+  mortal at = s.out.inputs.findIndex(old => old.key === key);
+  ask (at < 0) {
+    at = s.out.inputs.push(evoke Input { x, key, kind, word: s.out.words_, sure: x.t !== "number", on: 0, first: 0 }) - 1;
+    s.out.words_ += n === 3 ? 4 : n; // storing three stores four
+  }
+  immortal word = s.out.inputs[at].word;
+  immortal code = kind === "bool" ? `(u.a${word} != 0)` : n === 1 ? `u.a${word}` : `${kind}(${range(n).map(i => `u.a${word + i}`).join(", ")})`;
+  give celledAs(sure(code, kind), cellOfInput(s, s.out.inputs[at]));
+}
+
+// Gives an input a cell, if the program says that it has one.
+reveal ritual cellOfInput(s: Shading, one: Input): words {
+  immortal b = s.back;
+  ask (b === void) give "";
+
+  ask (!isFloaty(one.kind) || one.kind !== "mat4x4f" && !celled(one.x.t)) give "";
+  ask (one.on === 0) {
+    one.on = s.out.words_;
+    s.out.words_++;
+    one.first = b.floats;
+    b.floats += sizeOf(one.kind);
+  }
+  give `i${one.word}`;
+}
+
+// The number of the gradient of a list.
+ritual gradOf(s: Shading, b: Backward, l: Listing): number {
+  immortal i = b.grads.findIndex(o => o.from === l);
+  ask (i >= 0) give i;
+  s.out.words_++;
+  give b.grads.push(evoke Grad { from: l, to: void, on: s.out.words_ - 1, fields: [], lanes: 0 }) - 1;
+}
+
+// How many floats of the card an element has.
+ritual strideOf(s: Shading, l: Listing): words {
+  immortal code = codeOf(s, l.elem_);
+  give code === "2" ? " * 2" : code === "3" || code === "4" ? " * 4" : "";
+}
+
+// Reads an element of a list.
+reveal ritual read(s: Shading, l: Listing, index: words): Term {
+  immortal b = s.back;
+  ask (b === void || l.elem_ !== "float" && !isFixed(l.elem_)) give element(s, l, index);
+  immortal i = keep(s, term(index, "i32"));
+  immortal p = keep(s, element(s, l, i.code));
+  ask (l.elem_ === mat4) { p.cell = fieldCells(s, b, i.code, l, -1, p.kind); give p; }
+  immortal at = gradOf(s, b, l);
+  immortal which = `leaf(u.a${b.grads[at].on}, ${at}u, ${i.code}${strideOf(s, l)}`;
+  immortal n = sizeOf(p.kind);
+  immortal cells = range(n).map(lane => `${which}${lane > 0 ? ` + ${lane}` : ""})`).join(", ");
+  p.cell = nameOf(s, "c");
+  emit(s, `let ${p.cell} = ${n > 1 ? `${cellKind(p.kind)}(${cells})` : cells};`);
+  give p;
+}
+
+// For a field of an archetype in a list, or for a float4x4 in one.
+reveal ritual fieldCells(s: Shading, b: Backward, code: words, l: Listing, index, kind: words): words {
+  immortal number_ = gradOf(s, b, l);
+  immortal g = b.grads[number_];
+  ask (kind === "mat4x4f") {
+    immortal first = nameOf(s, "c");
+    emit(s, `let ${first} = leaves(u.a${g.on}, ${number_}u, ${placeIn(g, code, cellOf(g, index, 16), number_)});`);
+    give first;
+  }
+  immortal at = placeIn(g, code, cellOf(g, index, cellLanes(kind)), number_);
+  immortal cells = range(cellLanes(kind)).map(lane => `leaf(u.a${g.on}, ${number_}u, ${at} + ${lane})`).join(", ");
+  immortal name = nameOf(s, "c");
+  emit(s, `let ${name} = ${isVector(kind) ? `${cellKind(kind)}(${cells})` : cells};`);
+  give name;
+}
+// Where the gradient of a list of archetypes has a field.
+ritual cellOf(g: Grad, index, lanes): FieldCell {
+  chant (immortal f of g.fields) ask (f.index === index) give f;
+  immortal f = evoke FieldCell { index, at: g.lanes, lanes, enters: no, kept: no };
+  g.fields.push(f);
+  g.lanes += lanes;
+  give f;
+}
+ritual placeIn(g: Grad, element_: words, f: FieldCell, number_): words { give `${element_} * g${number_}s + ${f.at}`; }
+
+// Whether this is for an assignment to a place in a list, or to a field of an archetype in one, that
+// already has its new value, and the way back needs nothing else.
+reveal ritual enters(s: Shading, there: Spot, op: words, used: thuth): thuth {
+  immortal l = there.p.list;
+  give s.back !== void && l !== void && !isOld(s, l) && !used && (op === "" || op === "+" || op === "-");
+}
+// Notes that p goes there, or is added.
+reveal ritual enterList(s: Shading, there: Spot, op: words, p: Term) {
+  immortal b = s.back;
+  immortal l = there.p.list;
+  ask (l === void) give;
+  immortal field = there.field;
+  immortal t = field === void ? l.elem_ : fieldType(s, l.elem_, field.index);
+  ask (b === void || t !== "float" && !isVec(t)) give;
+  immortal number_ = gradOf(s, b, l);
+  immortal g = b.grads[number_];
+  l.enters = yes;
+  mortal kind = kindOf(s, t);
+  mortal at = there.p.key + strideOf(s, l);
+  ask (field !== void) {
+    immortal cell = cellOf(g, field.index, cellLanes(kind));
+    at = placeIn(g, there.p.code, cell, number_);
+    cell.enters = yes;
+  }
+  mortal first = 0;
+  ask (there.lane !== "") { first = lanesOf.indexOf(there.lane); kind = "f32"; }
+  mortal cell = cellAs(p, kind);
+  ask (isVector(kind)) {
+    cell = nameOf(s, "c");
+    emit(s, `let ${cell} = ${cellAs(p, kind)};`);
+  }
+  chant (immortal i := range(cellLanes(kind))) {
+    immortal args = `(u.a${g.on}, ${number_}u, ${at}${first + i > 0 ? ` + ${first + i}` : ""}, ${cell}${isVector(kind) ? "." + lanesOf[i] : ""}`;
+    emit(s, op === "" ? `enter${args});` : `more${args}, ${op === "+" ? "1f" : "-1f"});`);
+  }
+}
+
+// For a total.
+reveal ritual addBack(s: Shading, x: Expr, key: words, lane: words, op: words, p: Term) {
+  immortal b = s.back;
+  mortal kind = kindOf(s, x.t);
+  ask (b === void || !isFloaty(kind)) give;
+  ask (kind === "mat4x4f") { cannot(s, noWay); give; }
+  mortal n = sizeOf(kind);
+  mortal i = b.seeds.findIndex(o => o.key === key);
+  ask (i < 0) {
+    i = b.seeds.push(evoke Seed { key, word: s.out.words_, lanes: n }) - 1;
+    s.out.words_ += n;
+  }
+  ask (p.cell === "") give;
+  mortal first = 0;
+  ask (lane !== "") { first = lanesOf.indexOf(lane); n = 1; kind = "f32"; }
+  immortal cell = nameOf(s, "c");
+  emit(s, `let ${cell} = ${cellAs(p, kind)};`);
+  chant (immortal j := range(n)) emit(s, `total(${cell}${n > 1 ? "." + lanesOf[j] : ""}, ${op === "-" ? "-" : ""}bitcast<f32>(u.a${b.seeds[i].word + first + j}));`);
+}
+
+ritual gradList(s: Shading, name: words, elem_: words): Listing {
+  immortal l = newListing(held(nowhere, elem_ + "[]"), "$" + name, name, elem_, 1, s.out.words_);
+  l.write = yes;
+  s.out.words_++;
+  s.out.lists.push(l);
+  s.shared[l.key] = yes;
+  give l;
+}
+
+// Adds the lists for the gradients, and what goes through the notes.
+reveal ritual endBack(s: Shading, b: Backward) {
+  immortal o = s.out;
+  mortal add = "";
+  mortal take = "";
+  chant (immortal i, g of b.grads) {
+    immortal name = `g${i}`;
+    immortal list = gradList(s, name, g.lanes > 0 ? "float" : g.from.elem_);
+    g.to = list;
+    immortal copy = g.from.enters ? "" : ` + i32(slot % u32(u.a${g.on})) * (u.a${list.word} / u.a${g.on})${strideOf(s, list)}`;
+    add += `case ${i}u: { ${name}add(i${copy}, x); }\n`;
+    take += `case ${i}u: { if (all) { return bitcast<f32>(atomicExchange(&${name}[i], 0u)); } return bitcast<f32>(atomicLoad(&${name}[i])); }\n`;
+  }
+  ask (b.floats > 0) b.inputs = gradList(s, "gi", "float");
+  mortal text = "";
+  chant (immortal i, g of b.grads) ask (g.lanes > 0) text += `const g${i}s = ${g.lanes};\n`;
+  text += "fn inputs(i: u32, x: f32) { " + (b.floats > 0 ? `giadd(i32(i * ${inputCopies}u + slot % ${inputCopies}u), x); ` : "") +
+    `}\nfn addTo(l: u32, i: i32, x: f32) {\nswitch (l) {\n${add}default: { }\n}\n}\n` +
+    `fn takeFrom(l: u32, i: i32, all: bool) -> f32 {\nswitch (l) {\n${take}default: { }\n}\nreturn 0f;\n}\n` + backLines.join("\n");
+  immortal some = o.inputs.filter(one => one.on !== 0);
+  chant (immortal one of some) text += `var<private> i${one.word}: ${cellKind(one.kind)};\n`;
+  text += "fn begin() {\n";
+  chant (immortal one of some) {
+    ask (one.kind === "mat4x4f") {
+      text += `if (u.a${one.on} != 0) {\ni${one.word} = used + 1u;\nfor (var i = 0u; i < 16u; i++) { _ = note(vec4u(${noteInput}, ${one.first}u + i, 0u, 0u)); }\n}\n`;
+      continue;
+    }
+    immortal cells = range(cellLanes(one.kind)).map(i => `note(vec4u(${noteInput}, ${one.first + i}u, 0u, 0u))`).join(", ");
+    text += `if (u.a${one.on} != 0) { i${one.word} = ${cellKind(one.kind)}(${cells}); }\n`;
+  }
+  s.library = text + "}\n";
+  o.back = b;
+}

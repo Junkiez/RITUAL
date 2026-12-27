@@ -49,13 +49,15 @@ func (p *parser) file() {
 			if p.at("sigil") {
 				fail(reveal.pos, "a sigil needs no 'reveal': it comes along with its archetype")
 			}
-			if !slices.ContainsFunc([]string{"ritual", "archetype", "spirit", "runes", "enchantment", "ward", "mortal", "immortal"}, p.at) {
+			if !slices.ContainsFunc([]string{"ritual", "archetype", "spirit", "glyph", "runes", "enchantment", "ward", "mortal", "immortal"}, p.at) {
 				fail(reveal.pos, "'reveal' goes in front of a declaration, such as: reveal ritual f() { }")
 			}
 		}
 		switch {
+		case p.at("glyph"):
+			p.glyphDecl()
 		case p.at("runes"):
-			p.runesDecl()
+			p.runes(p.revealing)
 		case p.at("archetype"):
 			p.archetypeDecl()
 			p.prog.Archetypes[len(p.prog.Archetypes)-1].charms = charms
@@ -179,9 +181,7 @@ func (p *parser) typeName() Type {
 	if t.text == artifact {
 		p.prog.useArtifact()
 	}
-	if t.text == vision && !p.prog.isReady(t.pos) {
-		p.prog.useVision()
-	}
+	p.prog.useReady(t.text, t.pos)
 	alias, named := typeAliases[t.text], Type(p.prog.typeName(t.text, t.pos))
 	if u := p.types[t.text]; u != "" && t.kind == tIdent {
 		named = u
@@ -195,7 +195,7 @@ func (p *parser) typeName() Type {
 		if now := renamed[t.text]; now != "" {
 			fail(t.pos, "'%s' is spelled '%s' in ritual", t.text, now)
 		}
-		fail(t.pos, "expected a type (number, thuth, words, int, float, half, byte, tiny, vector, matrix, float3, float4x4, artifact, vision, the name of an archetype or some runes, or an array of those), found %s", t.describe())
+		fail(t.pos, "expected a type (number, thuth, words, int, float, half, byte, tiny, vector, matrix, float3, float4x4, artifact, vision, packed, the name of an archetype or a glyph, or an array of those), found %s", t.describe())
 	}
 	if named != "" {
 		typ = named
@@ -204,7 +204,7 @@ func (p *parser) typeName() Type {
 	}
 	for p.at("[") || p.at("?") {
 		if p.at("?") {
-			if typ.num() == Number || typ.isFixed() || typ == Boolean || p.prog.runeNames[typ] || typ.isMaybe() {
+			if typ.num() == Number || typ.isFixed() || typ == Boolean || p.prog.glyphNames[typ] || typ.isMaybe() {
 				fail(p.cur().pos, "%s? does not work: only words, arrays, archetypes, spirits and tomes can be void", typ)
 			}
 			p.advance()
@@ -499,9 +499,7 @@ func (p *parser) archetypeLit(base exprBase) Expr {
 	if r.Name == artifact {
 		p.prog.useArtifact()
 	}
-	if r.Name == vision && !p.prog.isReady(name.pos) {
-		p.prog.useVision()
-	}
+	p.prog.useReady(r.Name, name.pos)
 	p.expect("{")
 	for !p.at("}") {
 		n := p.property()
@@ -522,23 +520,23 @@ func (p *parser) archetypeLit(base exprBase) Expr {
 	return r
 }
 
-// runesDecl parses: runes Name { First, Second }
-func (p *parser) runesDecl() {
+// glyphDecl parses: glyph Name { First, Second }
+func (p *parser) glyphDecl() {
 	p.advance()
 	name := p.ident()
-	checkTypeName(name, "runes")
+	checkTypeName(name, "glyph")
 	p.declare(name)
-	r := &Runes{Name: p.prog.typeName(name.text, name.pos)}
-	for _, other := range p.prog.Runes {
+	r := &Glyph{Name: p.prog.typeName(name.text, name.pos)}
+	for _, other := range p.prog.Glyphs {
 		if other.Name == r.Name {
-			fail(name.pos, "runes '%s' are already declared", r.Name)
+			fail(name.pos, "glyph '%s' is already declared", r.Name)
 		}
 	}
 	p.expect("{")
 	for !p.at("}") {
 		n := p.ident()
 		if slices.Contains(r.Names, n.text) {
-			fail(n.pos, "'%s' already has a rune named '%s'", r.Name, n.text)
+			fail(n.pos, "'%s' already has a value named '%s'", r.Name, n.text)
 		}
 		r.Names, r.at = append(r.Names, n.text), append(r.at, n.pos)
 		if !p.accept(",") {
@@ -547,9 +545,9 @@ func (p *parser) runesDecl() {
 	}
 	p.expect("}")
 	if len(r.Names) == 0 {
-		fail(name.pos, "runes '%s' need at least one name", r.Name)
+		fail(name.pos, "glyph '%s' needs at least one name", r.Name)
 	}
-	p.prog.Runes = append(p.prog.Runes, r)
+	p.prog.Glyphs = append(p.prog.Glyphs, r)
 }
 
 func (p *parser) params() []Param {
@@ -634,7 +632,7 @@ func (p *parser) statement() Stmt {
 			d := p.varDecl()
 			p.semicolon()
 			return d
-		case "runes", "archetype", "spirit", "enchantment", "ward", "curse":
+		case "glyph", "runes", "archetype", "spirit", "enchantment", "ward", "curse":
 			fail(t.pos, "%s can only be declared at the top level", plural(t.text))
 		case "doom":
 			p.advance()
@@ -927,7 +925,7 @@ func (p *parser) postfix() Expr {
 		switch {
 		case p.accept("."):
 			name := p.property()
-			x = &Member{exprBase: base, X: x, Name: name.text, Rune: -1, Field: -1, At: name.pos}
+			x = &Member{exprBase: base, X: x, Name: name.text, Glyph: -1, Field: -1, At: name.pos}
 		case p.accept("["):
 			i := &Index{exprBase: base, X: x, I: p.expr()}
 			for p.accept(",") {
@@ -1004,7 +1002,7 @@ func (p *parser) primary() Expr {
 			}
 		case "sign":
 			fail(t.pos, "'%s' is reserved, but has no power yet", t.text)
-		case "runes", "archetype", "spirit", "enchantment", "ward", "curse":
+		case "glyph", "runes", "archetype", "spirit", "enchantment", "ward", "curse":
 			fail(t.pos, "%s can only be declared at the top level", plural(t.text))
 		case "unleash":
 			f := p.fn

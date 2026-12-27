@@ -62,3 +62,22 @@ ritual isFloat(w: words): thuth {
   immortal c = at < w.length ? w.charCodeAt(at) : 0;
   give c >= 48 && c <= 57 && !w.includes("x") && !w.includes("#");
 }
+
+// ---- Words for JSON, like those of Go ----
+
+immortal digits = "0123456789abcdef";
+
+immortal short: tome<number, words> = { 8: "\\b", 9: "\\t", 10: "\\n", 12: "\\f", 13: "\\r" };
+
+reveal ritual quoted(s: words): words {
+  mortal out = '"';
+  chant (mortal i = 0; i < s.length; i++) {
+    immortal c = s.charCodeAt(i);
+    ask (c === 34 || c === 92) out += "\\" + s[i];
+    else ask (short.has(c)) out += short[c];
+    else ask (c < 32 || c === 38 || c === 60 || c === 62 || c === 0x2028 || c === 0x2029) {
+      out += `\\u${digits[c >> 12]}${digits[c >> 8 & 15]}${digits[c >> 4 & 15]}${digits[c & 15]}`;
+    } else out += s[i];
+  }
+  give out + '"';
+}

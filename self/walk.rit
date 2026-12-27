@@ -1,9 +1,11 @@
 // Questions about the shape of a program, like the end of compiler/effects.go.
 
-summon { Expr, Flow, Node, Stmt } from "./tree.rit";
+summon { Expr, Flow, Node, Painting, Stmt } from "./tree.rit";
 
 ritual some(out: Node[], n: Node?) { ask (n !== void) out.push(n); }
 ritual exprs(out: Node[], all: Expr[]) { chant (immortal e of all) out.push(e); }
+
+ritual ofPaint(out: Node[], p: Painting?) { ask (p !== void) { out.push(p.notes); out.push(p.paint); chant (immortal c of [p.font, p.codes, p.codesOf, p.empty, p.counts, p.starts]) some(out, c); } }
 
 ritual ofFlow(f: Flow): Node[] {
   immortal out: Node[] = [];
@@ -12,7 +14,7 @@ ritual ofFlow(f: Flow): Node[] {
   give out;
 }
 
-ritual instead(n: Node): Flow? {
+reveal ritual instead(n: Node): Flow? {
   divine (n) {
     NumLit, StrLit, BoolLit, VoidLit, TemplateLit, ArrayLit, Ident, Unary, Binary, Logical, Ternary, Lambda, Pass, Salvage, Coven, CharmArg, Held => give void;
     ArchetypeLit x => give x.swap;
@@ -37,11 +39,11 @@ reveal ritual children(n: Node): Node[] {
     If x => { out.push(x.cond); out.push(x.then); some(out, x.other); }
     While x => { out.push(x.cond); out.push(x.body); }
     DoWhile x => { out.push(x.body); out.push(x.cond); }
-    For x => { some(out, x.init); some(out, x.cond); some(out, x.post); out.push(x.body); }
+    For x => { some(out, x.init); some(out, x.cond); some(out, x.post); out.push(x.body); ofPaint(out, x.paint); }
     ForOf x => {
       immortal to = x.to;
       ask (to !== void) out.push(to);
-      else { out.push(x.x); out.push(x.body); }
+      else { out.push(x.x); out.push(x.body); ofPaint(out, x.paint); }
     }
     Return x => some(out, x.x);
     Doom x => out.push(x.x);

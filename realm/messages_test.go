@@ -31,7 +31,7 @@ func ask(r *Realm, to string, req Request) string {
 }
 
 const typed = `
-	runes Phase { New, Full }
+	glyph Phase { New, Full }
 	archetype Query { name: words, n, lit: thuth, phase: Phase, tags: words[], ns: number[], phases: Phase[] }
 	archetype Item { what: words, n }
 	archetype Q { query: Query }  archetype B { body: Item[], type: words }  archetype One { body: Item }
@@ -61,7 +61,7 @@ func TestQueries(t *testing.T) {
 		"name=a&n=NaN":                     "query: n: expected number",
 		"name=a&n=1e999":                   "query: n: expected number",
 		"name=a&n=1&lit=maybe":             "query: lit: expected true or false",
-		"name=a&n=1&phase=full":            "query: phase: expected one of the Phase runes (New, Full)",
+		"name=a&n=1&phase=full":            "query: phase: expected one of the Phase values (New, Full)",
 		"name=a&n=1&phase=New&ns=1&ns=2,x": "query: ns[2]: expected number",
 		"name=%zz":                         "query: this is not a query",
 	} {

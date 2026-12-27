@@ -8,7 +8,7 @@ archetype Add { at, left: Expr, right: Expr }
 archetype Neg { at, x: Expr, note: words? }
 archetype Lone { n }
 spirit Expr { Num, Add, Neg }
-runes Color { red, green, blue }
+glyph Color { red, green, blue }
 ritual num(v): Num { give evoke Num { at: 1, value: v }; }
 ritual add(l: Expr, r: Expr): Add { give evoke Add { at: 2, left: l, right: r }; }
 ritual calc(e: Expr): number {

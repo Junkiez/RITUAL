@@ -20,7 +20,7 @@ import (
 type sourceFile struct {
 	path     string // as shown in errors; "" if there is only a text
 	toks     []token
-	types    map[string]Type // names of its archetypes and runes -> their names in the whole program
+	types    map[string]Type // names of its archetypes and glyphs -> their names in the whole program
 	declared map[string]bool // its top-level names -> whether they are revealed
 	links    map[string]link // what it summons from other files, by its name here
 	summons  map[int]summons // by index of the token after "summon"
@@ -74,7 +74,7 @@ func (p *Program) parseFiles(file, src string) {
 		}
 		f.toks = p.tokens(src, i)
 		name := func(k int, t token) {
-			if t.kind != tKeyword || t.text != "runes" && t.text != "archetype" && t.text != "spirit" || f.toks[k+1].kind != tIdent {
+			if t.kind != tKeyword || t.text != "glyph" && t.text != "archetype" && t.text != "spirit" || f.toks[k+1].kind != tIdent {
 				return
 			}
 			name := f.toks[k+1]
@@ -87,6 +87,12 @@ func (p *Program) parseFiles(file, src string) {
 			if name.text == vision {
 				fail(name.pos, "the name 'vision' is reserved for pictures")
 			}
+			if name.text == packed {
+				fail(name.pos, "the name 'packed' is reserved for matrices in few bits")
+			}
+			if name.text == nearby || name.text == scene {
+				fail(name.pos, "the name '%s' is reserved for a ready-made type", name.text)
+			}
 			if i > 0 && f.types[name.text] != "" {
 				fail(name.pos, "'%s' is already declared", name.text)
 			}
@@ -96,11 +102,11 @@ func (p *Program) parseFiles(file, src string) {
 			}
 			taken[unique] = true
 			f.types[name.text] = unique
-			if t.text == "runes" {
-				if p.runeNames == nil {
-					p.runeNames = map[Type]bool{}
+			if t.text == "glyph" {
+				if p.glyphNames == nil {
+					p.glyphNames = map[Type]bool{}
 				}
-				p.runeNames[unique] = true
+				p.glyphNames[unique] = true
 			}
 		}
 		for k, t := range f.toks {
@@ -241,16 +247,16 @@ func (p *Program) key(name string, pos Pos) string {
 	return name + "\x00" + strconv.Itoa(file)
 }
 
-// typeName returns the archetype or runes that a name stands for, or "".
+// typeName returns the archetype or glyph that a name stands for, or "".
 func (p *Program) typeName(name string, pos Pos) string {
 	file, name := p.find(name, pos)
 	if p == nil || file >= len(p.files) {
 		return ""
 	}
-	if t := p.files[file].types[name]; t != "" || name != artifact && name != vision {
+	if t := p.files[file].types[name]; t != "" || name != artifact && readyTypes[name] == nil {
 		return string(t)
 	}
-	if !slices.ContainsFunc(p.Archetypes, func(r *Archetype) bool { return r.Name == name }) && !(name == vision && p.isReady(pos)) {
+	if !slices.ContainsFunc(p.Archetypes, func(r *Archetype) bool { return r.Name == name }) && !(name != artifact && p.isReady(pos)) {
 		return ""
 	}
 	return name
@@ -268,13 +274,27 @@ func (p *Program) useArtifact() {
 	}
 }
 
-// vision is the type of pictures. It is an archetype as well; see "Pictures" in ready.rit.
-// The rituals there mention it even if the program has none.
-const vision = "vision"
+// vision is the type of pictures, and packed that of matrices in few bits. They are
+// archetypes as well; see "Pictures" and "Small weights" in ready.rit. The rituals there
+// mention them even if the program has none.
+const (
+	vision = "vision"
+	packed = "packed"
+	nearby = "neighbours"
+	scene  = "scene"
+)
 
-func (p *Program) useVision() {
-	if len(p.files) > 0 && p.typeName(vision, Pos{}) == "" {
-		p.Archetypes = append(p.Archetypes, &Archetype{Name: vision, Fields: []Param{{Name: "wide", Type: Int}, {Name: "high", Type: Int}, {Name: "pixels", Type: "float4[]"}}})
+var readyTypes = map[string][]Param{
+	vision: {{Name: "wide", Type: Int}, {Name: "high", Type: Int}, {Name: "pixels", Type: "float4[]"}},
+	nearby: {{Name: "places", Type: "float3[]"}, {Name: "heads", Type: "int[]"}, {Name: "next", Type: "int[]"}, {Name: "reach", Type: Number}, {Name: "scale", Type: Number}, {Name: "side", Type: Int}, {Name: "around", Type: Int}, {Name: "turn", Type: Int}},
+	scene:  {{Name: "boxes", Type: "float4[]"}, {Name: "ways", Type: "int[]"}, {Name: "triangles", Type: "float4[]"}},
+	packed: {{Name: "rows", Type: Int}, {Name: "columns", Type: Int}, {Name: "bits", Type: Int}, {Name: "places", Type: "int[]"}, {Name: "scales", Type: "float[]"}},
+}
+
+// useReady adds a ready-made type to the program, if name is one.
+func (p *Program) useReady(name string, pos Pos) {
+	if fields := readyTypes[name]; fields != nil && !p.isReady(pos) && len(p.files) > 0 && p.typeName(name, Pos{}) == "" {
+		p.Archetypes = append(p.Archetypes, &Archetype{Name: name, Fields: fields})
 	}
 }
 

@@ -3,12 +3,13 @@
 summon { Kind, Pos, Problem, Token, renamed, tokenize } from "./lexer.rit";
 summon {
   Arm, Block, Branch, Bury, Call, Charm, Coven, Curse, Declarator, Divine, DoWhile, Doom, Enchantment, Archetype, Expr, ExprStmt, Falter, FieldInit, For,
-  ForOf, Func, Ident, If, Imported, Index, Lambda, Member, Param, Pass, Program, Return, Runes, Salvage, SourceFile, Spirit, Stmt, StrLit, Summons,
+  ForOf, Func, Ident, If, Imported, Index, Lambda, Member, Param, Pass, Program, Return, Glyph, Salvage, SourceFile, Spirit, Stmt, StrLit, Summons,
   Template, VarDecl, While, Binary, NumLit, arrayLit, assign, binary, boolLit, charmArg, declarator, archetypeLit, ident, indexed, isA, logical, makeCall,
   makeCoven, makeFunc, makePass, makeSalvage, member, newProgram, numLit, strLit, templateLit, ternary, title, unary, update, voidLit
 } from "./tree.rit";
-summon { aliased, artifact, gridOf, isFixed, isMarked, isMaybe, isSmall, mark, maxRank, num, vision } from "./types.rit";
-summon { bad, warn, uncounted, beside, isReady, noteName, key, link, modulePath, typeNamed, useArtifact, useVision } from "./program.rit";
+summon { aliased, artifact, gridOf, isFixed, isMarked, isMaybe, isSmall, mark, maxRank, nearby, num, packed, scene, vision } from "./types.rit";
+summon { runeLetters, runeSigs, runeType, stackWords } from "./runes.rit";
+summon { bad, warn, uncounted, beside, isReady, noteName, key, link, modulePath, typeNamed, useArtifact, useReady } from "./program.rit";
 
 archetype Parser {
   toks: Token[], i, prog: Program,
@@ -90,7 +91,7 @@ ritual typeName(p: Parser): words falters Problem {
   ask (isMark(t, "void")) give "void";
   ask (isMark(t, "falters") && p.inEnchantment) give "falters";
   ask (t.text === artifact) useArtifact(p.prog);
-  ask (t.text === vision && !isReady(p.prog, t.pos)) useVision(p.prog);
+  useReady(p.prog, t.text, t.pos);
   immortal isName = t.kind === Kind.Name;
   mortal named = typeNamed(p.prog, t.text, t.pos);
   ask (isName && p.types.has(t.text)) named = p.types[t.text];
@@ -101,13 +102,13 @@ ritual typeName(p: Parser): words falters Problem {
   immortal plain = t.text === "number" || t.text === "thuth" || t.text === "words" || isSmall(t.text) || isFixed(t.text);
   ask (!isName || !plain && aliased(t.text) === "" && named === "") {
     ask (renamed.has(t.text)) falter bad(t.pos, `'${t.text}' is spelled '${renamed[t.text]}' in ritual`);
-    falter bad(t.pos, "expected a type (number, thuth, words, int, float, half, byte, tiny, vector, matrix, float3, float4x4, artifact, vision, the name of an archetype or some runes, or an array of those), found " + describe(t));
+    falter bad(t.pos, "expected a type (number, thuth, words, int, float, half, byte, tiny, vector, matrix, float3, float4x4, artifact, vision, packed, the name of an archetype or a glyph, or an array of those), found " + describe(t));
   }
   mortal type = named !== "" ? named : aliased(t.text) !== "" ? aliased(t.text) : t.text;
   chant (at(p, "[") || at(p, "?")) {
     immortal pos = cur(p).pos;
     ask (accept(p, "?")) {
-      ask (num(type) === "number" || isFixed(type) || type === "thuth" || p.prog.runeNames.has(type) || isMaybe(type)) {
+      ask (num(type) === "number" || isFixed(type) || type === "thuth" || p.prog.glyphNames.has(type) || isMaybe(type)) {
         falter bad(pos, type + "? does not work: only words, arrays, archetypes, spirits and tomes can be void");
       }
       type += "?";
@@ -169,7 +170,7 @@ ritual faltersWith(p: Parser): words falters Problem {
 
 // ---- Declarations ----
 
-immortal revealable = ["ritual", "archetype", "spirit", "runes", "enchantment", "ward", "mortal", "immortal"];
+immortal revealable = ["ritual", "archetype", "spirit", "glyph", "runes", "enchantment", "ward", "mortal", "immortal"];
 
 // The declarations and statements of one file.
 ritual parseFile(p: Parser) falters Problem {
@@ -189,6 +190,7 @@ ritual parseFile(p: Parser) falters Problem {
     }
     immortal word = cur(p).kind === Kind.Keyword ? cur(p).text : "";
     divine (word) {
+      "glyph" => glyphDecl(p);
       "runes" => runesDecl(p);
       "archetype" => {
         archetypeDecl(p);
@@ -276,24 +278,24 @@ ritual archetypeDecl(p: Parser) falters Problem {
   p.prog.archetypes.push(r);
 }
 
-// runes Name { First, Second }
-ritual runesDecl(p: Parser) falters Problem {
+// glyph Name { First, Second }
+ritual glyphDecl(p: Parser) falters Problem {
   advance(p);
   immortal name = name_(p);
-  checkTypeName(name, "runes");
+  checkTypeName(name, "glyph");
   noteName(p.prog, name, p.revealing);
-  immortal r = evoke Runes { name: typeNamed(p.prog, name.text, name.pos), names: [] };
-  ask (p.prog.runes.some(o => o.name === r.name)) falter bad(name.pos, `runes '${r.name}' are already declared`);
+  immortal r = evoke Glyph { name: typeNamed(p.prog, name.text, name.pos), names: [] };
+  ask (p.prog.glyphs.some(o => o.name === r.name)) falter bad(name.pos, `glyph '${r.name}' is already declared`);
   expect(p, "{");
   chant (!at(p, "}")) {
     immortal n = name_(p);
-    ask (r.names.includes(n.text)) falter bad(n.pos, `'${r.name}' already has a rune named '${n.text}'`);
+    ask (r.names.includes(n.text)) falter bad(n.pos, `'${r.name}' already has a value named '${n.text}'`);
     r.names.push(n.text);
     ask (!accept(p, ",")) banish;
   }
   expect(p, "}");
-  ask (r.names.length === 0) falter bad(name.pos, `runes '${r.name}' need at least one name`);
-  p.prog.runes.push(r);
+  ask (r.names.length === 0) falter bad(name.pos, `glyph '${r.name}' needs at least one name`);
+  p.prog.glyphs.push(r);
 }
 
 // spirit Name { First, Second }
@@ -368,6 +370,121 @@ ritual ritualDecl(p: Parser, revealed: thuth, declared: thuth, distant_: thuth) 
     f.from = modulePath(p.prog, from.value, from.pos);
   }
   semicolon(p);
+}
+
+// A ritual that is written in instructions: runes ones(x: int): int { local.get x i32.popcnt }
+ritual runesDecl(p: Parser) falters Problem {
+  immortal start = advance(p);
+  ask (p.toks[p.i + 1].text === "{") falter bad(start.pos, "an enum is spelled 'glyph' in ritual; runes are instructions of WebAssembly");
+  immortal name = name_(p);
+  noteName(p.prog, name, p.revealing);
+  immortal f = makeFunc(name.text, name.pos);
+  f.kind = "runes";
+  f.exported = p.revealing && name.pos.file === 0;
+  f.params = params(p);
+  immortal n = f.params.length;
+  immortal locals: tome<words, number> = {};
+  immortal code = f.runes_;
+  mortal types = "";
+  immortal only = "runes work with number, int, float, float4 and thuth, not with ";
+  chant (immortal i, prm of f.params) {
+    immortal kind = runeType(prm.t);
+    ask (kind === "") falter bad(prm.pos, only + prm.t);
+    ask (locals.has(prm.name)) falter bad(prm.pos, `'${prm.name}' is already declared`);
+    locals[prm.name] = n + i;
+    types += kind;
+    code.push("local.get"); code.push(`${i}`);
+    ask (prm.t === "float") code.push("f32.demote_f64");
+    else ask (prm.t === "int") code.push("i32.trunc_sat_f64_s");
+    code.push("local.set"); code.push(`${n + i}`);
+  }
+  ask (!accept(p, ":")) falter bad(cur(p).pos, "runes have to say what they give, such as: runes ones(x: int): int { local.get x i32.popcnt }");
+  immortal where_ = cur(p).pos;
+  f.result = typeName(p);
+  f.explicitResult = yes;
+  immortal result = runeType(f.result);
+  ask (result === "") falter bad(where_, only + f.result);
+  expect(p, "{");
+  mortal stack = "";
+  chant (!at(p, "}")) {
+    immortal t = cur(p);
+    ask (t.kind === Kind.End) falter bad(t.pos, "expected '}', found end of file");
+    mortal name = property(p).text;
+    ask (name === "local" && !at(p, ".")) {
+      immortal v = name_(p);
+      ask (locals.has(v.text)) falter bad(v.pos, `'${v.text}' is already declared`);
+      immortal kind = name_(p);
+      ask (!runeLetters.has(kind.text)) falter bad(kind.pos, "a local is i32, i64, f32, f64 or v128, such as: local sum f64");
+      locals[v.text] = n + types.length;
+      types += runeLetters[kind.text];
+      continue;
+    }
+    ask (accept(p, ".")) name += "." + property(p).text;
+    ask (name === "local.get" || name === "local.set" || name === "local.tee") {
+      immortal v = name_(p);
+      ask (!locals.has(v.text)) falter bad(v.pos, `'${v.text}' is not declared`);
+      immortal kind = types[locals[v.text] - n];
+      ask (name !== "local.get") stack = popped(t, name, stack, kind);
+      ask (name !== "local.set") stack += kind;
+      code.push(name); code.push(`${locals[v.text]}`);
+      continue;
+    }
+    ask (name === "i32.const" || name === "i64.const" || name === "f32.const" || name === "f64.const") {
+      immortal kind = name.substring(0, 3);
+      code.push(name); code.push(runeNumber(p, kind));
+      stack += runeLetters[kind];
+      continue;
+    }
+    ask (name === "drop" || name === "select") {
+      ask (name === "select") stack = popped(t, name, stack, "i");
+      ask (stack === "") falter bad(t.pos, `'${name}' needs a value, but there is nothing`);
+      immortal kind = stack[stack.length - 1];
+      ask (name === "select") stack = popped(t, name, stack, kind + kind) + kind;
+      else stack = stack.substring(0, stack.length - 1);
+      code.push(name);
+      continue;
+    }
+    ask (!runeSigs.has(name)) falter bad(t.pos, `runes have no instruction '${name}'; they only calculate, without memory, jumps and calls`);
+    immortal sides = runeSigs[name].split(">");
+    stack = popped(t, name, stack, sides[0]) + sides[1];
+    code.push(name);
+    ask (name.endsWith("_lane")) {
+      immortal lane = advance(p);
+      ask (lane.kind !== Kind.Number || lane.num !== Math.trunc(lane.num) || lane.num > 3) falter bad(lane.pos, `'${name}' needs a lane from 0 to 3`);
+      code.push(`${lane.num}`);
+    }
+  }
+  immortal end = advance(p);
+  ask (stack !== result) falter bad(end.pos, `runes '${f.name}' have to leave ${stackWords(result)}, but leave ${stackWords(stack)}`);
+  ask (f.result === "float") code.push("f64.promote_f32");
+  else ask (f.result === "int") code.push("f64.convert_i32_s");
+  else ask (f.result === "thuth") { code.push("i32.eqz"); code.push("i32.eqz"); }
+  f.runeLocals = types;
+  p.prog.funcs.push(f);
+}
+
+// The stack without what an instruction takes.
+ritual popped(t: Token, name: words, stack: words, want: words): words falters Problem {
+  immortal rest = Math.max(0, stack.length - want.length);
+  ask (!stack.endsWith(want)) falter bad(t.pos, `'${name}' takes ${stackWords(want)}, but there is ${stackWords(stack.substring(rest, stack.length))}`);
+  give stack.substring(0, rest);
+}
+
+// The number of a constant.
+ritual runeNumber(p: Parser, kind: words): words falters Problem {
+  immortal minus = accept(p, "-");
+  immortal t = advance(p);
+  ask (t.kind !== Kind.Number) falter bad(t.pos, `${kind}.const needs a number`);
+  immortal v = minus ? -t.num : t.num;
+  ask (kind.startsWith("f")) {
+    ask (Math.abs(v) === Infinity) falter bad(t.pos, "this number is too large");
+    give v === 0 && minus ? "-0" : `${v}`;
+  }
+  immortal least = kind === "i64" ? -9007199254740991 : -2147483648;
+  immortal most = kind === "i64" ? 9007199254740991 : 4294967295;
+  ask (v !== Math.trunc(v) || v < least || v > most) falter bad(t.pos, `${kind}.const needs a whole number from ${least} to ${most}`);
+  ask (v === 0) give "0";
+  give `${kind === "i32" && v > 2147483647 ? v - 4294967296 : v}`;
 }
 
 immortal sigils = ["+", "-", "*", "/", "%", "@", "<", "<=", ">=", "<>", "#"];
@@ -729,7 +846,7 @@ reveal ritual statement(p: Parser): Stmt falters Problem {
       semicolon(p);
       give d;
     }
-    "runes", "archetype", "spirit", "enchantment", "ward", "curse" => falter topOnly(t);
+    "glyph", "runes", "archetype", "spirit", "enchantment", "ward", "curse" => falter topOnly(t);
     "doom" => {
       advance(p);
       ask (nothingFollows(p)) falter bad(t.pos, 'doom needs a reason, such as: doom "it is too late"');
@@ -916,7 +1033,7 @@ ritual chantStmt(p: Parser): Stmt falters Problem {
   mortal init: Stmt? = void;
   mortal cond: Expr? = void;
   mortal post: Expr? = void;
-  ask (at(p, "{")) give evoke For { init: void, cond: void, post: void, body: statement(p), outer: 0, gpu: void, card: void };
+  ask (at(p, "{")) give evoke For { init: void, cond: void, post: void, body: statement(p), outer: 0, gpu: void, card: void, paint: void };
   expect(p, "(");
   ask (at(p, "mortal") || at(p, "immortal")) {
     immortal d = varDecl(p);
@@ -928,7 +1045,7 @@ ritual chantStmt(p: Parser): Stmt falters Problem {
       advance(p);
       immortal x = expr(p);
       expect(p, ")");
-      immortal f = evoke ForOf { index: void, decl: d.decls[n - 1], fixed: d.fixed, x, body: statement(p), to: void, outer: 0, gpu: void, card: void };
+      immortal f = evoke ForOf { index: void, decl: d.decls[n - 1], fixed: d.fixed, x, body: statement(p), to: void, outer: 0, gpu: void, card: void, paint: void };
       ask (n === 2) f.index = d.decls[0];
       give f;
     }
@@ -943,7 +1060,7 @@ ritual chantStmt(p: Parser): Stmt falters Problem {
   expect(p, ";");
   ask (!at(p, ")")) post = expr(p);
   expect(p, ")");
-  give evoke For { init, cond, post, body: statement(p), outer: 0, gpu: void, card: void };
+  give evoke For { init, cond, post, body: statement(p), outer: 0, gpu: void, card: void, paint: void };
 }
 
 // ---- Expressions ----
@@ -1115,7 +1232,7 @@ ritual keyword(p: Parser, t: Token): Expr falters Problem {
     "evoke" => give evoked(p, t.pos);
     "reveal" => { ask (at(p, "(")) give ident(t.pos, t.text); } // reveal(json, text)
     "sign" => falter bad(t.pos, `'${t.text}' is reserved, but has no power yet`);
-    "runes", "archetype", "spirit", "enchantment", "ward", "curse" => falter topOnly(t);
+    "glyph", "runes", "archetype", "spirit", "enchantment", "ward", "curse" => falter topOnly(t);
     "unleash" => {
       mortal f = p.fn;
       chant {
@@ -1144,7 +1261,7 @@ ritual evoked(p: Parser, pos: Pos): Expr falters Problem {
   immortal name = name_(p);
   immortal r = archetypeLit(pos, name.text);
   ask (r.name === artifact) useArtifact(p.prog);
-  ask (r.name === vision && !isReady(p.prog, name.pos)) useVision(p.prog);
+  useReady(p.prog, r.name, name.pos);
   expect(p, "{");
   chant (!at(p, "}")) {
     immortal n = property(p);
@@ -1355,17 +1472,19 @@ ritual load(prog: Program, path: words, src: words): number falters Problem {
   prog.files.push(f);
   f.toks = tokenize(src, i);
   chant (immortal k, t := f.toks) {
-    ask (t.kind !== Kind.Keyword || t.text !== "runes" && t.text !== "archetype" && t.text !== "spirit") continue;
+    ask (t.kind !== Kind.Keyword || t.text !== "glyph" && t.text !== "archetype" && t.text !== "spirit") continue;
     immortal name = f.toks[k + 1];
     ask (name.kind !== Kind.Name) continue;
     ask (isSmall(name.text)) falter bad(name.pos, `the name '${name.text}' is reserved for a type of numbers`);
     ask (name.text === artifact) falter bad(name.pos, "the name 'artifact' is reserved for files");
     ask (name.text === vision) falter bad(name.pos, "the name 'vision' is reserved for pictures");
+    ask (name.text === packed) falter bad(name.pos, "the name 'packed' is reserved for matrices in few bits");
+    ask (name.text === nearby || name.text === scene) falter bad(name.pos, `the name '${name.text}' is reserved for a ready-made type`);
     ask (i > 0 && f.types.has(name.text)) falter bad(name.pos, `'${name.text}' is already declared`);
     mortal unique = name.text;
     chant (mortal n = 2; i > 0 && isTaken(prog, unique); n++) unique = `${name.text}$${n}`;
     f.types[name.text] = unique;
-    ask (t.text === "runes") prog.runeNames[unique] = yes;
+    ask (t.text === "glyph") prog.glyphNames[unique] = yes;
   }
   immortal p = makeParser(f.toks, prog, prog.main, {});
   chant (immortal k, t := f.toks) {

@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Candles</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { color-scheme: dark; --ground: #16131a; --line: #3a3340; --text: #ece6ee; --quiet: #a79cae; --glow: #e8a04c; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body { margin: 0; background: var(--ground); color: var(--text); font: 16px/1.5 system-ui, sans-serif; display: flex; flex-direction: column; }
+  #view { flex: 1; min-height: 0; width: 100%; display: block; touch-action: none; cursor: crosshair; }
+  footer { display: flex; flex-wrap: wrap; gap: .6rem 1.5rem; align-items: center; padding: .75rem 1rem; border-top: 1px solid var(--line); }
+  h1 { font: 600 1.25rem/1.2 Georgia, serif; margin: 0; }
+  p { margin: 0; color: var(--quiet); }
+  label { display: flex; gap: .5rem; align-items: center; color: var(--quiet); }
+  select { font: inherit; color: var(--text); background: var(--ground); border: 1px solid var(--line); border-radius: 6px; padding: .3rem .8rem; cursor: pointer; }
+  select:hover { border-color: var(--quiet); }
+  :focus-visible { outline: 2px solid var(--glow); outline-offset: 2px; }
+  #status { margin-left: auto; font-size: .9rem; font-variant-numeric: tabular-nums; }
+  .error { color: #ff9a8a !important; }
+</style>
+</head>
+<body>
+<canvas id="view" aria-label="A ruin at night, with candles to light"></canvas>
+<footer>
+  <h1>Candles</h1>
+  <p>W A S D to walk, drag to look around, click a candle to light it</p>
+  <label>Work on the <select id="gpu"><option value="on">graphics card</option><option value="off">processor</option></select></label>
+  <p id="status">Loading…</p>
+</footer>
+<script type="module">
+  import { play } from "./page.js";
+
+  const $ = (id) => document.getElementById(id);
+  const address = new URL(location);
+  let gpu = address.searchParams.get("gpu") === "off" ? "off" : "on";
+  let candles, why = "";
+  try {
+    candles = await import(`./candles.js?gpu=${gpu}`);
+  } catch (err) {
+    if (gpu === "off") { $("status").textContent = `Cannot start: ${err.message}`; $("status").className = "error"; throw err; }
+    why = `no graphics card here (${err.message.replace(/^.*?: /, "")})`;
+    gpu = "off";
+    candles = await import("./candles.js?gpu=off");
+  }
+  $("gpu").value = gpu;
+  $("gpu").disabled = why !== "";
+  $("gpu").onchange = () => { address.searchParams.set("gpu", $("gpu").value); location = address; };
+
+  candles.showOn($("view"));
+  let took = [], said = 0;
+  play($("view"), (seconds) => {
+    const start = performance.now();
+    candles.draw(seconds);
+    took.push(performance.now() - start);
+    if (took.length > 40) took.shift();
+    if (start - said < 500) return;
+    said = start;
+    const middle = took.toSorted((a, b) => a - b)[took.length >> 1];
+    $("status").textContent = `${why ? why + " · " : ""}${middle.toFixed(middle < 10 ? 1 : 0)} ms for each picture`;
+  }, gpu === "off" ? 360 : 800); // the processor gets a smaller picture
+</script>
+</body>
+</html>

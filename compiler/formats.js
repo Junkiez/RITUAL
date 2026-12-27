@@ -304,7 +304,7 @@ export const formats = (() => {
         if (["false", "FALSE", "False"].includes(text)) return false;
         bad("expected true or false");
       }
-      if (!types.runes[t].includes(text)) bad(`expected one of the ${t} runes (${types.runes[t].join(", ")})`);
+      if (!types.glyphs[t].includes(text)) bad(`expected one of the ${t} values (${types.glyphs[t].join(", ")})`);
       return text;
     };
     const row = rowOf(type);

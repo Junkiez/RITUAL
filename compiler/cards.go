@@ -22,15 +22,61 @@ import (
 // again right after that. So whenever a statement goes on, what its own expressions need is
 // there; "after" is that for all statements around this place. What is certainly there already
 // is in "sure".
+//
+// Kinds are too coarse for vectors and matrices: whoever looks at one number does not want to
+// wait for all results so far. If a list is in a variable that stays the same during the
+// statement, or in a field of what is there that the program never changes, it asks for this
+// one, and if it comes from a call or an operator, right after that; see "current" in works.go.
 
-// needed is what something reads and changes: bits of kinds.
-type needed struct{ reads, writes uint32 }
+// needed is what something reads and changes: bits of kinds, and variables.
+type needed struct {
+	reads, writes uint32
+	vars          []neededVar
+}
 
-func (t needed) and(o needed) needed { return needed{t.reads & o.reads, t.writes & o.writes} }
+type neededVar struct {
+	v      *Var
+	path   string // the fields from there to the list
+	x      Expr
+	writes bool
+}
+
+func (x neededVar) is(o neededVar) bool { return x.v == o.v && x.path == o.path }
+
+func (t needed) has(o neededVar) bool {
+	return slices.ContainsFunc(t.vars, func(x neededVar) bool { return x.is(o) && (x.writes || !o.writes) })
+}
+
+func (t needed) and(o needed) needed {
+	out := needed{reads: t.reads & o.reads, writes: t.writes & o.writes}
+	for _, x := range t.vars {
+		if o.has(x) {
+			out.vars = append(out.vars, x)
+		}
+	}
+	return out
+}
 
 // with also has what o has. Something that may be changed may be read.
 func (t needed) with(o needed) needed {
-	return needed{t.reads | o.reads | o.writes, t.writes | o.writes}
+	out := needed{t.reads | o.reads | o.writes, t.writes | o.writes, slices.Clone(t.vars)}
+	for _, x := range o.vars {
+		if !out.has(x) {
+			out.vars = append(slices.DeleteFunc(out.vars, func(y neededVar) bool { return y.is(x) }), x)
+		}
+	}
+	return out
+}
+
+// without lacks what o has.
+func (t needed) without(o needed) needed {
+	out := needed{reads: t.reads &^ o.reads, writes: t.writes &^ o.writes}
+	for _, x := range t.vars {
+		if !o.has(x) {
+			out.vars = append(out.vars, x)
+		}
+	}
+	return out
 }
 
 type cards struct {
@@ -38,8 +84,13 @@ type cards struct {
 	kinds   []string // as the hosts call them
 	bits    map[source]uint32
 	layouts map[Type][]*fieldUse // the fields of archetypes that any chant uses
-	runs    map[*Func]bool       // rituals that may run a chant on the card
+	runs    map[*Func]bool       // rituals that may run a chant on the card, or an operation
 	curses  bool                 // whether curses may
+	changes map[source]bool      // fields that get another value somewhere
+	checked map[Expr]bool        // their values have to be up to date at once
+	found   needed               // what needs() has come across
+	known   []*Var               // that have a value already; parameters are not here
+	loop    Stmt                 // if needs() is for a part of one, which may change variables
 	sure    needed
 	after   needed
 }
@@ -52,8 +103,8 @@ type cardsJSON struct {
 const everything = ^uint32(0)
 
 func elemSource(t Type) source {
-	if t == Mat4 {
-		return "[]float"
+	if t == Mat4 { // nothing else has its numbers
+		return "float4x4"
 	}
 	return source("[]" + t.elem())
 }
@@ -72,13 +123,36 @@ func (cs *cards) bit(s source) uint32 {
 	return b
 }
 
-// startCards finds out what chants use, if any can go to the card.
-func (g *generator) startCards(scripts []*script, funcs []*Func) {
-	if len(scripts) == 0 {
+// startCards finds out what chants use, if any can go to the card. In a program that
+// multiplies matrices, that can as well.
+func (g *generator) startCards(scripts []*script, funcs []*Func, matmul bool) {
+	if len(scripts) == 0 && !matmul {
 		return
 	}
-	cs := &cards{at: g.reserve(8), kinds: []string{}, bits: map[source]uint32{}, layouts: map[Type][]*fieldUse{}, runs: map[*Func]bool{}}
+	cs := &cards{at: g.reserve(8), kinds: []string{}, bits: map[source]uint32{}, layouts: map[Type][]*fieldUse{}, runs: map[*Func]bool{}, changes: map[source]bool{}, checked: map[Expr]bool{}}
 	g.cards = cs
+	for _, f := range funcs {
+		walk(&Block{f.Body}, func(n any) {
+			var to Expr
+			switch n := n.(type) {
+			case *Assign:
+				to = n.Target
+			case *Update:
+				to = n.Target
+			}
+			if m, ok := to.(*Member); ok && m.Field >= 0 && m.Lanes == nil {
+				for _, s := range fieldSources(g.prog, m.X.typ(), m.Name) {
+					cs.changes[s] = true
+				}
+			}
+		})
+	}
+	cs.bit("[]float")
+	for _, sh := range slices.Clone(scripts) {
+		if sh.learns != nil {
+			scripts = append(slices.Clip(scripts), sh.learns)
+		}
+	}
 	for _, sh := range scripts {
 		for _, l := range sh.lists {
 			cs.bit(elemSource(l.x.typ()))
@@ -183,22 +257,31 @@ func (g *generator) runs(n any) bool {
 	walk(n, func(n any) {
 		switch n := n.(type) {
 		case *For:
-			found = found || n.card != nil && !g.taping
+			found = found || g.isCarded(n.card)
 		case *ForOf:
-			found = found || n.card != nil && !g.taping
+			found = found || g.isCarded(n.card)
 		case *Pass:
 			found = found || cs.runs[n.Fn]
+		case *Binary, *Unary:
+			found = found || g.cardedNode(n)
 		case *Call:
-			found = found || n.Fn != nil && cs.runs[n.Fn] || cs.curses && changesList(n.Builtin)
+			found = found || n.Fn != nil && cs.runs[n.Fn] || cs.curses && changesList(n.Builtin) || g.cardedNode(n) || learnsOnCard(n.Builtin)
 		case *Coven:
 			for _, a := range n.Arms {
 				found = found || cs.runs[a.Fn]
 			}
-		case *Assign, *Update, *VarDecl, *Curse:
+		case *Assign:
+			found = found || cs.curses || g.cardedNode(n)
+		case *Update, *VarDecl, *Curse:
 			found = found || cs.curses
 		}
 	})
 	return found
+}
+
+// learnsOnCard is for calls that see to vectors and matrices themselves.
+func learnsOnCard(builtin string) bool {
+	return builtin == "gradient" || builtin == "descend" || builtin == "adam"
 }
 
 func changesList(builtin string) bool {
@@ -209,8 +292,177 @@ func changesList(builtin string) bool {
 	return false
 }
 
+// cardedNode reports whether n is an operation that sees to its operands itself.
+func (g *generator) cardedNode(n any) bool {
+	switch n := n.(type) {
+	case *Binary:
+		return n.Call == nil && n.T.isFloats() && (n.Op != "@" || n.L.typ().rank() > 1 && n.R.typ().rank() > 1)
+	case *Unary:
+		return n.Call == nil && n.Op == "-" && n.T.isFloats()
+	case *Assign:
+		return n.Op != "" && n.Op != "@" && n.Call == nil && n.T.isFloats()
+	case *Call:
+		name, ok := strings.CutPrefix(n.Builtin, "grid.")
+		if !ok || n.Flow != nil {
+			return false
+		}
+		if m, ok := n.Callee.(*Member); ok {
+			return m.X.typ().isFloats() && (name == "copy" || name == "reshape" || name == "row" || name == "slice")
+		}
+		if len(n.Args) == 0 || !n.Args[0].typ().isFloats() {
+			return false
+		}
+		switch name {
+		case "fill", "uniform", "normal", "dropout", "floats", "halves", "ints", "bytes", "tinies", "numbers", "matrix", "toHex", "fromHex":
+			return false
+		}
+		return true
+	}
+	return false
+}
+
 // needs returns what the parts read and change.
+//
+// What parts have inside of statements is only there to ask early, since each statement asks
+// for itself. So variables that they declare do not matter.
 func (g *generator) needs(parts ...any) needed {
+	var own map[*Var]bool // that statements in the parts declare, and no value of a flow uses
+	isOwn := func(v *Var) bool {
+		if own == nil {
+			own = map[*Var]bool{}
+			var out []*Var
+			for _, n := range parts {
+				walk(n, func(n any) {
+					if d, ok := n.(*VarDecl); ok {
+						for _, d := range d.Decls {
+							own[d.Var] = true
+						}
+					} else if f := flowOf(n); f != nil && f.Out != nil {
+						if _, ok := f.Out.(*Ident); !ok {
+							walk(f.Out, func(n any) {
+								if i, ok := n.(*Ident); ok {
+									out = append(out, i.Var)
+								}
+							})
+						}
+					}
+				})
+			}
+			for _, v := range out {
+				delete(own, v)
+			}
+		}
+		return own[v]
+	}
+	var changes map[string]bool // of the variables that they assign to
+	asks := func(x Expr, writes bool) bool {
+		list, t := x, x.typ()
+		if t == String || t == Mat4 || !t.movable() {
+			return false
+		}
+		root, path := g.steady(x)
+		if root != nil {
+			x := root
+			if x.Var == nil || g.w != nil || x.swap() != nil || x.Var.Global && path != "" { // it may not be there yet
+				return false
+			}
+			if !x.Var.Global && !x.Var.param && !slices.Contains(g.cards.known, x.Var) {
+				return isOwn(x.Var)
+			}
+			if !x.Var.Const {
+				if changes == nil {
+					changes = map[string]bool{}
+					for _, n := range append([]any{g.cards.loop}, parts...) {
+						for name := range changedIn(n) {
+							changes[name] = true
+						}
+					}
+				}
+				if x.Var.Global || changes[x.Name] && (x.Name != " " || isTarget(x.Var, append([]any{g.cards.loop}, parts...))) {
+					return false
+				}
+			}
+			if g.cards.bits[elemSource(t)] == 0 { // no chant has any of these
+				return true
+			}
+			g.cards.found = g.cards.found.with(needed{vars: []neededVar{{x.Var, path, list, writes}}})
+			return true
+		}
+		switch x := x.(type) {
+		case *Binary, *Unary, *Call:
+			if writes || x.(Expr).swap() != nil {
+				return false
+			}
+			g.cards.checked[x.(Expr)] = true
+			return true
+		}
+		return false
+	}
+	outer := g.cards.found
+	g.cards.found = needed{}
+	out := g.needsOf(asks, parts)
+	out = out.with(g.cards.found)
+	g.cards.found = outer
+	return out
+}
+
+// steady returns the variable at the start of x and the fields after it, if they are always the
+// same as long as the variable is, or nil.
+func (g *generator) steady(x Expr) (*Ident, string) {
+	switch x := x.(type) {
+	case *Ident:
+		return x, ""
+	case *Member:
+		t := x.X.typ()
+		if x.swap() != nil || x.Flow != nil || x.Field < 0 || t.isMaybe() || g.fields[t] == nil || g.cards.changes[fieldSource(t, x.Name)] {
+			return nil, ""
+		}
+		root, path := g.steady(x.X)
+		return root, path + "." + x.Name
+	}
+	return nil, ""
+}
+
+func (g *generator) steadyList(x Expr) {
+	if m, ok := x.(*Member); ok {
+		g.steadyList(m.X)
+		g.op("i32.load", g.placeOf(m))
+		return
+	}
+	g.getVar(x.(*Ident).Var)
+}
+
+// isTarget reports whether parts assign to v. Hidden variables all have the same name.
+func isTarget(v *Var, parts []any) bool {
+	found := false
+	for _, n := range parts {
+		walk(n, func(n any) {
+			var to Expr
+			switch n := n.(type) {
+			case *Assign:
+				to = n.Target
+			case *Update:
+				to = n.Target
+			}
+			if i, ok := to.(*Ident); ok && i.Var == v {
+				found = true
+			}
+		})
+	}
+	return found
+}
+
+func changedIn(n any) map[string]bool {
+	if s, ok := n.(Stmt); ok {
+		return changed([]Stmt{s})
+	}
+	if e, ok := n.(Expr); ok && e != nil {
+		return changed([]Stmt{&ExprStmt{X: e}})
+	}
+	return nil
+}
+
+func (g *generator) needsOf(list func(x Expr, writes bool) bool, parts []any) needed {
 	var out needed
 	kinds := g.cards.bits
 	var seen []Type
@@ -221,6 +473,7 @@ func (g *generator) needs(parts ...any) needed {
 			out.writes |= kinds[s]
 		}
 	}
+	learning := false
 	deep = func(t Type, writes bool) { // everything in a t
 		t = t.base()
 		if s := g.spirit(t); s != nil {
@@ -228,6 +481,9 @@ func (g *generator) needs(parts ...any) needed {
 				deep(o.Type, writes)
 			}
 		} else if t.isGrid() || t.isArray() || t == Mat4 {
+			if learning && t.isFloats() {
+				return
+			}
 			add(elemSource(t), writes)
 			deep(t.elem(), writes)
 		} else if fields := g.fields[t]; fields != nil && !slices.Contains(seen, t) {
@@ -238,9 +494,15 @@ func (g *generator) needs(parts ...any) needed {
 			}
 		}
 	}
-	whole := func(t Type, writes bool) {
+	whole := func(x Expr, writes bool) {
+		if learning && x.typ().isFloats() {
+			return
+		}
+		if x.typ() != "" && list(x, writes) {
+			return
+		}
 		seen = nil
-		deep(t, writes)
+		deep(x.typ(), writes)
 	}
 	isList := func(t Type) bool { return t.isArray() || t.isGrid() || t == Mat4 }
 	place := func(x Expr) { // that changes
@@ -255,14 +517,21 @@ func (g *generator) needs(parts ...any) needed {
 				}
 			}
 		case *Index:
-			if isList(x.X.typ()) {
+			if isList(x.X.typ()) && !list(x.X, true) {
 				add(elemSource(x.X.typ()), true)
 			}
 		}
 	}
 	for _, n := range parts {
 		walk(n, func(n any) {
-			if e, ok := n.(Expr); ok && e.swap() != nil {
+			if e, ok := n.(Expr); ok && e.swap() != nil || g.cardedNode(n) {
+				if c, ok := n.(*Call); ok && g.cardedNode(n) {
+					for _, a := range c.Args[min(1, len(c.Args)):] {
+						if !a.typ().isFloats() {
+							whole(a, false)
+						}
+					}
+				}
 				return
 			}
 			switch n := n.(type) {
@@ -274,54 +543,56 @@ func (g *generator) needs(parts ...any) needed {
 					for _, s := range fieldSources(g.prog, n.X.typ(), n.Name) {
 						add(s, false)
 					}
-				} else if isList(n.X.typ()) && n.Name != "length" && n.Name != "shape" {
+				} else if isList(n.X.typ()) && n.Name != "length" && n.Name != "shape" && !list(n.X, false) {
 					add(elemSource(n.X.typ()), false)
 				}
 			case *Index:
-				if isList(n.X.typ()) {
+				if isList(n.X.typ()) && !list(n.X, false) {
 					add(elemSource(n.X.typ()), false)
 				}
 			case *ForOf:
-				if n.As == nil && isList(n.X.typ()) {
+				if n.As == nil && isList(n.X.typ()) && !list(n.X, false) {
 					add(elemSource(n.X.typ()), false)
 				}
 			case *Assign:
 				place(n.Target)
-				if n.Call == nil && isList(n.T) {
+				if n.Call == nil && isList(n.T) && (n.Op != "" || n.T == Mat4) {
 					if n.Op != "" {
-						whole(n.T, true)
+						whole(n.Target, true)
 					}
-					whole(n.Value.typ(), false)
+					whole(n.Value, false)
 				}
 			case *Update:
 				place(n.Target)
 			case *TemplateLit:
 				for _, x := range n.Parts {
-					whole(x.typ(), false)
+					whole(x, false)
 				}
 			case *Binary:
 				if n.Call == nil && n.Op != "===" && n.Op != "!==" {
-					whole(n.L.typ(), false)
-					whole(n.R.typ(), false)
+					whole(n.L, false)
+					whole(n.R, false)
 				}
 			case *Unary:
 				if n.Call == nil {
-					whole(n.X.typ(), false)
+					whole(n.X, false)
 				}
 			case *Doom:
-				whole(n.X.typ(), false)
+				whole(n.X, false)
 			case *Call:
 				if n.Flow != nil || n.Fn != nil || n.Builtin == "$behold" {
 					return
 				}
 				if n.Builtin == "gradient" { // it goes back over all that the ritual has used
-					out.reads = everything
+					out.reads = everything &^ kinds["[]float"]
 				}
+				learning = learnsOnCard(n.Builtin)
+				defer func() { learning = false }()
 				if m, ok := n.Callee.(*Member); ok && m.X.typ() != "" {
-					whole(m.X.typ(), changesList(n.Builtin))
+					whole(m.X, changesList(n.Builtin))
 				}
 				for _, a := range n.Args {
-					whole(a.typ(), changesList(n.Builtin))
+					whole(a, changesList(n.Builtin))
 				}
 			}
 		})
@@ -351,12 +622,15 @@ func (g *generator) ask(n needed) {
 	cs := g.cards
 	n = needed{}.with(n)
 	cs.after = cs.after.with(n)
-	g.settle(needed{n.reads &^ cs.sure.reads, n.writes &^ cs.sure.writes})
+	g.settle(n.without(cs.sure))
 	cs.sure = cs.sure.with(n)
 }
 
 // settle asks the host if one of the bits is set.
 func (g *generator) settle(n needed) {
+	for _, x := range n.vars {
+		g.current(x.x.typ(), x.writes, func() { g.steadyList(x.x) })
+	}
 	n.reads &^= n.writes
 	if n.reads|n.writes == 0 {
 		return
@@ -385,6 +659,46 @@ func (g *generator) settle(n needed) {
 	g.op("end")
 }
 
+// current makes sure that the program can read a list, or change it.
+func (g *generator) current(t Type, writes bool, get func()) {
+	bit := int(int32(g.cards.bits[elemSource(t)]))
+	if bit == 0 {
+		return
+	}
+	at, how := g.cards.at, 1
+	if writes {
+		at, how = at+4, 3
+	}
+	g.op("i32.const", 0)
+	g.op("i32.load", at)
+	g.op("i32.const", bit)
+	g.op("i32.and")
+	g.op("if")
+	get()
+	g.op("i32.const", how)
+	g.call("look")
+	g.op("end")
+}
+
+// check does that for a value on the stack.
+func (g *generator) check(t Type) {
+	x := g.temp(Boolean)
+	g.op("local.set", x)
+	g.current(t, false, func() { g.op("local.get", x) })
+	g.op("local.get", x)
+	g.release(Boolean, x)
+}
+
+// made follows an operation that may have gone to the card. Only its result is new there.
+func (g *generator) made() {
+	cs := g.cards
+	bit := cs.bits["[]float"]
+	n := needed{reads: cs.after.reads & bit, writes: cs.after.writes & bit}
+	g.settle(n)
+	cs.sure.reads = cs.sure.reads&^bit | n.reads
+	cs.sure.writes = cs.sure.writes&^bit | n.writes
+}
+
 // ran follows everything during which a chant may have gone to the card.
 func (g *generator) ran() {
 	if g.cards != nil {
@@ -403,10 +717,14 @@ func (g *generator) ranFn(f *Func) {
 // guarded compiles a statement and asks before it.
 func (g *generator) guarded(s Stmt) {
 	cs := g.cards
-	after := cs.after
+	after, known := cs.after, cs.known
 	runs := g.runs(s) || g.w != nil && mayWait(s)
 	parts, loops := partsOf(s)
-	if isCard(s) && !g.taping { // it asks by itself if the processor does it
+	cs.loop = nil
+	if loops {
+		cs.loop = s
+	}
+	if g.isCard(s) { // it asks by itself if the processor does it
 		if l, ok := s.(*ForOf); ok {
 			parts = []any{l.X}
 		}
@@ -419,19 +737,29 @@ func (g *generator) guarded(s Stmt) {
 	if loops && runs {
 		cs.sure = cs.after
 	}
+	cs.loop = nil
 	g.statement(s)
+	cs.known = known
 	if loops && runs {
 		cs.sure = cs.after
 	}
+	changes := changedIn(s)
+	if d, ok := s.(*VarDecl); ok { // in a loop, it is another one each time
+		for _, v := range d.Decls {
+			changes[v.Var.Name] = true
+			cs.known = append(slices.Clone(cs.known), v.Var)
+		}
+	}
+	cs.sure.vars = slices.DeleteFunc(slices.Clone(cs.sure.vars), func(x neededVar) bool { return changes[x.v.Name] })
 	cs.after = after
 }
 
-func isCard(s Stmt) bool {
+func (g *generator) isCard(s Stmt) bool {
 	switch s := s.(type) {
 	case *For:
-		return s.card != nil
+		return g.isCarded(s.card)
 	case *ForOf:
-		return s.card != nil
+		return g.isCarded(s.card)
 	}
 	return false
 }
@@ -472,7 +800,16 @@ func (g *generator) guardParts(s Stmt) {
 
 // guardLoop is for a chant that the processor does although it could go to the card.
 func (g *generator) guardLoop(s Stmt) {
-	if g.runs(children(s)[len(children(s))-1]) {
+	g.cards.loop = s
+	defer func() { g.cards.loop = nil }()
+	var body Stmt
+	switch s := s.(type) {
+	case *For:
+		body = s.Body
+	case *ForOf:
+		body = s.Body
+	}
+	if g.runs(body) {
 		g.guardParts(s)
 		g.cards.sure = g.cards.after
 	} else {
@@ -506,6 +843,20 @@ func (g *generator) either(one, other func()) {
 // forget is for the start of a ritual.
 func (g *generator) forget() {
 	if g.cards != nil {
-		g.cards.sure, g.cards.after = needed{}, needed{}
+		g.cards.sure, g.cards.after, g.cards.known = needed{}, needed{}, nil
 	}
+}
+
+// flowOf returns the statements that stand for an expression, if some do.
+func flowOf(n any) *Flow {
+	if e, ok := n.(Expr); ok && e.swap() != nil {
+		return e.swap()
+	}
+	switch n := n.(type) {
+	case *Call:
+		return n.Flow
+	case *Member:
+		return n.Flow
+	}
+	return nil
 }

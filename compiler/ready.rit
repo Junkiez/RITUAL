@@ -47,6 +47,129 @@ ritual rotate<T>(x: T, start): T {
   give $like(permute(join(a * c - b * s, a * s + b * c, 0), 1, 2, 0, 3), x);
 }
 
+// ---- Small weights ----
+
+// A matrix with 4 or 8 bits for every number. Eight columns after another, it has the numbers of
+// each row, and for every 32 rows of a column a scale, with which the largest number stays as it is.
+ritual pack(m: matrix, bits): packed {
+  ask (bits !== 4 && bits !== 8) doom `pack() makes numbers of 4 or 8 bits, not ${bits}`;
+  immortal groups = Math.ceil(m.rows / 32);
+  immortal most = 2 ** (bits - 1);
+  immortal turned = transpose(m);
+  immortal places = int[Math.ceil(m.columns / 8) * m.rows * bits / 4];
+  immortal scales = float[Math.ceil(m.columns / 8) * groups * 8];
+  immortal each = bits / 4;
+  chant (immortal j := range(m.columns)) {
+    immortal panel = Math.floor(j / 8);
+    immortal lane = j % 8;
+    immortal first = panel * m.rows * each + Math.floor(lane * bits / 32);
+    immortal column = turned.row(j);
+    chant (immortal g := range(groups)) {
+      immortal end = Math.min(m.rows, g * 32 + 32);
+      mortal far = 0;
+      chant (mortal i = g * 32; i < end; i++) ask (Math.abs(column[i]) > Math.abs(far)) far = column[i];
+      ask (far === 0) continue;
+      scales[(panel * groups + g) * 8 + lane] = -far / most;
+      immortal by = -most / far;
+      chant (mortal i = g * 32; i < end; i++) {
+        immortal place = Math.min(Math.floor(column[i] * by + 0.5), most - 1) & 2 * most - 1;
+        places[first + i * each] = places[first + i * each] | place << lane * bits % 32;
+      }
+    }
+  }
+  give evoke packed { rows: m.rows, columns: m.columns, bits, places, scales };
+}
+ritual unpack(p: packed): matrix { give $unpacked(p.places, p.scales, p.rows, p.columns, p.bits); }
+ritual $times<T>(x: T, p: packed): T {
+  immortal rank = x.shape.length;
+  ask (x.shape[rank - 1] !== p.rows) doom `cannot multiply rows of ${x.shape[rank - 1]} with a packed matrix of ${p.rows} × ${p.columns}`;
+  immortal all = $stack(x);
+  give $shrunk($packed(all.reshape(all.shape[0] * all.shape[1], p.rows), p.places, p.scales, p.rows, p.columns, p.bits), x, x.shape[rank - 2], p.columns);
+}
+ritual $timesOne(x: vector, p: packed): vector { give $times(x.reshape(1, x.length), p).row(0); }
+ritual $takePacked(p: packed, list: number[]): matrix {
+  immortal out = matrix[list.length, p.columns];
+  immortal groups = Math.ceil(p.rows / 32);
+  chant (immortal i, row of list) {
+    ask (!(row >= 0 && row < p.rows && row % 1 === 0)) doom `there is no row ${row} in a packed matrix of ${p.rows} × ${p.columns}`;
+    chant (immortal j := range(p.columns)) {
+      immortal panel = Math.floor(j / 8);
+      immortal lane = j % 8;
+      immortal at = (panel * p.rows + row) * p.bits / 4 + Math.floor(lane * p.bits / 32);
+      out[i, j] = (p.places[at] << 32 - p.bits - lane * p.bits % 32 >> 32 - p.bits) * p.scales[(panel * groups + Math.floor(row / 32)) * 8 + lane];
+    }
+  }
+  give out;
+}
+
+// ---- Pictures as numbers ----
+
+// How many parts there are in one direction.
+ritual $parts(size, part, stride, padding): number {
+  ask (!(stride >= 1 && stride % 1 === 0)) doom "a stride is a whole number from 1 on, not " + stride;
+  ask (!(padding >= 0 && padding % 1 === 0)) doom "a padding is a whole number from 0 on, not " + padding;
+  ask (!(part >= 1 && part % 1 === 0)) doom "the size of a part is a whole number from 1 on, not " + part;
+  ask (size + 2 * padding < part) doom `a part of ${part} does not fit into ${size + 2 * padding}`;
+  give Math.floor((size + 2 * padding - part) / stride) + 1;
+}
+
+// Goes over every picture of x[picture, channel, y, x] with each filter of w[filter, channel, y, x].
+ritual convolve(x: float[,,,], w: float[,,,], stride, padding): float[,,,] {
+  immortal many = w.shape[0];
+  ask (x.shape[1] !== w.shape[1]) doom `these filters are for ${w.shape[1]} channel(s), but there are ${x.shape[1]}`;
+  immortal high = $parts(x.shape[2], w.shape[2], stride, padding);
+  immortal wide = $parts(x.shape[3], w.shape[3], stride, padding);
+  immortal sums = $patches(x, w.shape[2], w.shape[3], stride, padding) @ transpose(w.reshape(many, w.shape[1] * w.shape[2] * w.shape[3]));
+  give permute(sums.reshape(x.shape[0], high, wide, many), 0, 3, 1, 2);
+}
+ritual convolve(x: float[,,,], w: float[,,,], stride): float[,,,] { give convolve(x, w, stride, 0); }
+ritual convolve(x: float[,,,], w: float[,,,]): float[,,,] { give convolve(x, w, 1, 0); }
+ritual convolve(x: float[,,], w: float[,,,], stride, padding): float[,,] {
+  immortal y = convolve(x.reshape(1, x.shape[0], x.shape[1], x.shape[2]), w, stride, padding);
+  give y.reshape(y.shape[1], y.shape[2], y.shape[3]);
+}
+ritual convolve(x: float[,,], w: float[,,,], stride): float[,,] { give convolve(x, w, stride, 0); }
+ritual convolve(x: float[,,], w: float[,,,]): float[,,] { give convolve(x, w, 1, 0); }
+
+// The squares of size × size in the last two directions, each as a row.
+ritual $squares<T>(x: T, size): matrix {
+  immortal all = $stack(x);
+  give $patches(all.reshape(all.shape[0], 1, all.shape[1], all.shape[2]), size, size, size, 0);
+}
+// The largest number, or the average, of every square.
+ritual pool<T>(x: T, size): T {
+  immortal high = $parts(x.shape[x.shape.length - 2], size, size, 0);
+  immortal wide = $parts(x.shape[x.shape.length - 1], size, size, 0);
+  give $shrunk(max($squares(x, size), 1), x, high, wide);
+}
+ritual poolMean<T>(x: T, size): T {
+  immortal high = $parts(x.shape[x.shape.length - 2], size, size, 0);
+  immortal wide = $parts(x.shape[x.shape.length - 1], size, size, 0);
+  give $shrunk(mean($squares(x, size), 1), x, high, wide);
+}
+
+// ---- Choosing ----
+
+// The places of the k largest numbers, the largest first.
+ritual topK(x: vector, k): number[] {
+  immortal best: number[] = [];
+  chant (immortal i, v of x) {
+    ask (best.length >= k && !(best.length > 0 && v > x[best[best.length - 1]])) continue;
+    ask (best.length < k) best.push(i);
+    mortal at = best.length - 1;
+    chant (at > 0 && v > x[best[at - 1]]) { best[at] = best[at - 1]; at--; }
+    best[at] = i;
+  }
+  give best;
+}
+
+ritual $clamp(x, low, high): number { give Math.min(Math.max(x, low), high); }
+// 0 up to low, 1 from high on, and a soft step in between.
+ritual smoothstep<T>(low, high, x: T): T {
+  immortal t = clamp((x - low) / (high - low), 0, 1);
+  give t * t * (3 - t * 2);
+}
+
 // ---- Sorting ----
 
 // Puts a list in the order of its keys. Those with equal keys stay as they are.
@@ -340,5 +463,738 @@ ritual $dot(v: vision, at: float2, wide, color: float4) {
     }
   }
 }
+// The color between the pixels around a place. Outside, it is that of the nearest one.
+ritual $at(v: vision, x, y): float4 {
+  immortal i = Math.min(Math.max(x - 0.5, 0), v.wide - 1);
+  immortal j = Math.min(Math.max(y - 0.5, 0), v.high - 1);
+  immortal left = Math.floor(i);
+  immortal right = Math.min(left + 1, v.wide - 1);
+  immortal over = Math.floor(j) * v.wide;
+  immortal under = Math.min(Math.floor(j) + 1, v.high - 1) * v.wide;
+  immortal upper = mix(v.pixels[over + left], v.pixels[over + right], i - left);
+  give mix(upper, mix(v.pixels[under + left], v.pixels[under + right], i - left), j - Math.floor(j));
+}
+
+// Puts a color over what is there: 0 covers it, 1 adds to it, 2 multiplies and 3 takes the
+// larger numbers. The part says how much of the pixel it is.
+ritual $blend(there: float4, color: float4, part, how): float4 {
+  immortal solid = float4(color.x, color.y, color.z, 1);
+  ask (how === 1) give there + float4(color.x, color.y, color.z, 0) * part;
+  ask (how === 2) give there * (float4(1) + (solid - float4(1)) * part);
+  ask (how === 3) give max(there, solid * part);
+  give there * (1 - part) + solid * part;
+}
+
+// How much of the pixel around p is in a shape: 0 is a line from a to b, 1 a circle around a with
+// the radius b.x, 2 a rectangle from a on with the size b, and 3 a dot. With a width, circles and
+// rectangles are only drawn along their edge.
+ritual $inside(kind, p: float2, a: float2, b: float2, wide): number {
+  mortal far = 0;
+  ask (kind === 0) {
+    immortal t = clamp((p - a) @ (b - a) / Math.max((b - a) @ (b - a), 0.000001), 0, 1);
+    give Math.min(Math.max(wide / 2 + 0.5 - length(p - a - (b - a) * t), 0), 1);
+  }
+  ask (kind === 3) {
+    immortal near = 1 - (p - a) @ (p - a) / (b.x * b.x);
+    give near > 0 ? near * near : 0;
+  }
+  ask (kind === 1) far = length(p - a) - b.x;
+  ask (kind === 2) {
+    immortal q = abs(p - a - b / 2) - b / 2;
+    far = length(max(q, 0)) + Math.min(Math.max(q.x, q.y), 0);
+  }
+  ask (wide > 0) far = Math.abs(far) - wide / 2;
+  give Math.min(Math.max(0.5 - far, 0), 1);
+}
+// The pixels where a shape can be: left, upper, right and lower end. The kinds 4 to 6 are only in
+// notes: a letter, a stamp and pixels that get a color; see $paintAll.
+ritual $around(v: vision, kind, a: float2, b: float2, wide): float4 {
+  immortal more = kind === 6 ? 0 : kind === 1 || kind === 3 ? b.x + wide / 2 + 1 : wide / 2 + 1;
+  immortal c = kind === 0 ? b : kind === 4 ? a + float2(9, 17) * b.x : kind === 1 || kind === 3 ? a : a + b;
+  give float4(
+    Math.floor(Math.min(Math.max(Math.min(a.x, c.x) - more, 0), v.wide)), Math.floor(Math.min(Math.max(Math.min(a.y, c.y) - more, 0), v.high)),
+    Math.ceil(Math.min(Math.max(Math.max(a.x, c.x) + more, 0), v.wide)), Math.ceil(Math.min(Math.max(Math.max(a.y, c.y) + more, 0), v.high)));
+}
+ritual $shape(v: vision, kind, a: float2, b: float2, wide, color: float4, how) {
+  immortal box = $around(v, kind, a, b, wide);
+  immortal left = box.x;
+  immortal right = box.z;
+  @gpu chant (immortal y := range(box.y, box.w)) {
+    chant (mortal x = left; x < right; x++) {
+      immortal part = $inside(kind, float2(x + 0.5, y + 0.5), a, b, wide) * color.w;
+      ask (part > 0) v[y, x] = $blend(v[y, x], color, part, how);
+    }
+  }
+}
+// The same for chants on the card, where many rounds can add to one pixel.
+ritual $addShape(v: vision, kind, a: float2, b: float2, wide, color: float4) {
+  immortal box = $around(v, kind, a, b, wide);
+  immortal light = float4(color.x, color.y, color.z, 0) * color.w;
+  chant (mortal y = box.y; y < box.w; y++) {
+    chant (mortal x = box.x; x < box.z; x++) {
+      immortal part = $inside(kind, float2(x + 0.5, y + 0.5), a, b, wide);
+      ask (part > 0) v.pixels[y * v.wide + x] += light * part;
+    }
+  }
+}
+// A list for shapes in order, which rounds of a chant on the card note instead of drawing them:
+// see shapes.go. Each has three elements: its kind plus 1, how to blend, the width and which letter
+// or picture; then where it is; and its color. What is not used stays 0.
+ritual $notes(count): float4[] { give range(count).map(_ => float4(0)); }
+// If only the rounds know how many shapes they have, they count them first, for each vision. Then
+// this says where the notes of each round start, and at the end how many there are for each vision.
+ritual $counts(count): int[] { give int[count]; }
+ritual $starts(counts: int[], many) {
+  chant (immortal k := range(many)) {
+    mortal sum = 0;
+    chant (mortal i = k; i < counts.length; i += many) {
+      immortal own = counts[i];
+      counts[i] = sum;
+      sum += own;
+    }
+  }
+}
+// For 8 rows or 8 columns of pixels, which shapes may be there: a bit for each one.
+ritual $near(v: vision, notes: float4[]): int[] {
+  immortal down = Math.ceil(v.high / 8);
+  immortal many = Math.ceil(notes.length / 96);
+  immortal near = int[(down + Math.ceil(v.wide / 8)) * many];
+  @gpu chant (immortal i := range(near.length)) {
+    immortal line = Math.floor(i / many);
+    immortal first = (i - line * many) * 96;
+    mortal bits = 0;
+    chant (immortal k := range(32)) {
+      immortal at = first + k * 3;
+      ask (at < notes.length) {
+        immortal head = notes[at];
+        ask (head.x > 0) {
+          immortal place = notes[at + 1];
+          immortal box = $around(v, head.x - 1, place.xy, place.zw, head.z);
+          immortal low = line < down ? box.y : box.x;
+          immortal high = line < down ? box.w : box.z;
+          immortal start = (line < down ? line : line - down) * 8;
+          ask (low < start + 8 && high > start) bits = bits | 1 << k;
+        }
+      }
+    }
+    near[i] = bits;
+  }
+  give near;
+}
+// What a shape from the notes does to the pixel around a place.
+ritual $mark(there: float4, spot: float2, head: float4, place: float4, paint: float4): float4 {
+  ask (head.x === 7) {
+    ask (spot.x < place.x || spot.y < place.y || spot.x > place.x + place.z || spot.y > place.y + place.w) give there;
+    give head.y === 0 ? paint : head.y === 1 ? there + paint : there * paint;
+  }
+  immortal part = $inside(head.x - 1, spot, place.xy, place.zw, head.z) * paint.w;
+  give part > 0 ? $blend(there, paint, part, head.y) : there;
+}
+// Draws the shapes in such a list, one after another.
+ritual $paint(v: vision, notes: float4[]) {
+  immortal many = Math.ceil(notes.length / 96);
+  ask (many === 0) give;
+  immortal near = $near(v, notes);
+  immortal down = Math.ceil(v.high / 8);
+  @gpu chant (immortal y := range(v.high)) chant (immortal x := range(v.wide)) {
+    immortal row = Math.floor(y / 8) * many;
+    immortal column = (down + Math.floor(x / 8)) * many;
+    mortal color = v[y, x];
+    chant (immortal i := range(many)) {
+      mortal bits = near[row + i] & near[column + i];
+      chant (mortal at = i * 96; bits !== 0; at += 3) {
+        ask ((bits & 1) !== 0) color = $mark(color, float2(x + 0.5, y + 0.5), notes[at], notes[at + 1], notes[at + 2]);
+        bits = bits >>> 1;
+      }
+    }
+    v[y, x] = color;
+  }
+}
+// The same if there may be letters, whose strokes are in the font, or stamps of up to three pictures.
+ritual $paintAll(v: vision, notes: float4[], font: float4[], p: vision, q: vision, r: vision) {
+  immortal many = Math.ceil(notes.length / 96);
+  ask (many === 0) give;
+  immortal near = $near(v, notes);
+  immortal down = Math.ceil(v.high / 8);
+  @gpu chant (immortal y := range(v.high)) chant (immortal x := range(v.wide)) {
+    immortal row = Math.floor(y / 8) * many;
+    immortal column = (down + Math.floor(x / 8)) * many;
+    immortal spot = float2(x + 0.5, y + 0.5);
+    mortal color = v[y, x];
+    chant (immortal i := range(many)) {
+      mortal bits = near[row + i] & near[column + i];
+      chant (mortal at = i * 96; bits !== 0; at += 3) {
+        ask ((bits & 1) !== 0) {
+          immortal head = notes[at];
+          immortal place = notes[at + 1];
+          immortal paint = notes[at + 2];
+          ask (head.x === 5) {
+            immortal letter = font[head.w];
+            immortal part = $letterAt(font, letter.x, letter.y, spot - place.xy, place.z, head.z) * paint.w;
+            ask (part > 0) color = $blend(color, paint, part, head.y);
+          } else ask (head.x === 6) {
+            immortal part = $inside(2, spot, place.xy, place.zw, 0);
+            ask (part > 0) {
+              immortal s = (spot - place.xy) / place.zw;
+              mortal ink = float4(0);
+              ask (head.w === 0) ink = $at(p, s.x * p.wide, s.y * p.high);
+              else ask (head.w === 1) ink = $at(q, s.x * q.wide, s.y * q.high);
+              else ink = $at(r, s.x * r.wide, s.y * r.high);
+              immortal all = part * Math.min(ink.w, 1);
+              ask (all > 0) color = $blend(color, ink, all, head.y);
+            }
+          } else color = $mark(color, spot, head, place, paint);
+        }
+        bits = bits >>> 1;
+      }
+    }
+    v[y, x] = color;
+  }
+}
+ritual $line(v: vision, a: float2, b: float2, wide, color: float4, how) { $shape(v, 0, a, b, wide, color, how); }
+ritual $lineAdd(v: vision, a: float2, b: float2, wide, color: float4) { $addShape(v, 0, a, b, wide, color); }
+ritual $circle(v: vision, at: float2, radius, color: float4, edge, how) { $shape(v, 1, at, float2(radius), edge, color, how); }
+ritual $circleAdd(v: vision, at: float2, radius, color: float4, edge) { $addShape(v, 1, at, float2(radius), edge, color); }
+ritual $rectangle(v: vision, at: float2, size: float2, color: float4, edge, how) { $shape(v, 2, at, size, edge, color, how); }
+ritual $rectangleAdd(v: vision, at: float2, size: float2, color: float4, edge) { $addShape(v, 2, at, size, edge, color); }
+ritual $dotBy(v: vision, at: float2, wide, color: float4, how) { $shape(v, 3, at, float2(Math.max(wide / 2, 1)), 0, color, how); }
+// Draws a picture into a rectangle of another one.
+ritual $stamp(v: vision, picture: vision, at: float2, size: float2, how) {
+  immortal box = $around(v, 2, at, size, 0);
+  immortal left = box.x;
+  immortal right = box.z;
+  @gpu chant (immortal y := range(box.y, box.w)) {
+    chant (mortal x = left; x < right; x++) {
+      immortal color = $at(picture, (x + 0.5 - at.x) / size.x * picture.wide, (y + 0.5 - at.y) / size.y * picture.high);
+      immortal part = $inside(2, float2(x + 0.5, y + 0.5), at, size, 0) * Math.min(color.w, 1);
+      ask (part > 0) v[y, x] = $blend(v[y, x], color, part, how);
+    }
+  }
+}
+
+// ---- Triangles ----
+
+// Finds which triangle is in front in every pixel. Three corners after another are one, as a
+// float4x4 of a camera makes them. A pixel gets the number of its triangle or -1, how much it has
+// of the second and of the third corner, and how far away it is, from 0 to 1.
+//
+// The card draws them. Without one, the first round does it all.
+ritual $witness(seen: vision, corners: float4[]) {
+  @gpu chant (immortal y := range(seen.high)) {
+    ask ($onCard()) {
+      chant (immortal x := range(seen.wide)) seen[y, x] = $hit(corners, x, y, seen.wide, seen.high);
+    } else ask (y === 0) $drawn(seen, corners);
+  }
+}
+ritual $drawn(seen: vision, corners: float4[]) {
+  immortal wide = seen.wide;
+  immortal high = seen.high;
+  chant (immortal i := range(wide * high)) seen.pixels[i] = float4(-1, 0, 0, 1);
+  chant (mortal t = 0; t + 2 < corners.length; t += 3) {
+    immortal p = corners[t];
+    immortal q = corners[t + 1];
+    immortal r = corners[t + 2];
+    // Nothing of it is in the picture if all corners are beyond the same side.
+    ask (p.x > p.w && q.x > q.w && r.x > r.w || p.x < -p.w && q.x < -q.w && r.x < -r.w) continue;
+    ask (p.y > p.w && q.y > q.w && r.y > r.w || p.y < -p.w && q.y < -q.w && r.y < -r.w) continue;
+    ask (p.z > p.w && q.z > q.w && r.z > r.w || p.z < 0 && q.z < 0 && r.z < 0) continue;
+    // In pixels, but not yet divided by w, so that it does not matter if a corner is behind the camera.
+    immortal px = (p.x + p.w) * wide / 2;
+    immortal py = (p.w - p.y) * high / 2;
+    immortal qx = (q.x + q.w) * wide / 2;
+    immortal qy = (q.w - q.y) * high / 2;
+    immortal rx = (r.x + r.w) * wide / 2;
+    immortal ry = (r.w - r.y) * high / 2;
+    // Each of these is 0 along the side between the two other corners.
+    mortal ax = qy * r.w - q.w * ry;
+    mortal ay = q.w * rx - qx * r.w;
+    mortal az = qx * ry - qy * rx;
+    immortal size = px * ax + py * ay + p.w * az;
+    ask (!(size !== 0)) continue;
+    immortal turn = Math.sign(size);
+    immortal bx = (ry * p.w - r.w * py) * turn;
+    immortal by = (r.w * px - rx * p.w) * turn;
+    immortal bz = (rx * py - ry * px) * turn;
+    immortal cx = (py * q.w - p.w * qy) * turn;
+    immortal cy = (p.w * qx - px * q.w) * turn;
+    immortal cz = (px * qy - py * qx) * turn;
+    ax *= turn;
+    ay *= turn;
+    az *= turn;
+    mortal left = 0;
+    mortal right = wide;
+    mortal top = 0;
+    mortal low = high;
+    ask (p.w > 0.000001 && q.w > 0.000001 && r.w > 0.000001) {
+      left = Math.max(Math.floor(Math.min(px / p.w, qx / q.w, rx / r.w)), 0);
+      right = Math.min(Math.ceil(Math.max(px / p.w, qx / q.w, rx / r.w)), wide);
+      top = Math.max(Math.floor(Math.min(py / p.w, qy / q.w, ry / r.w)), 0);
+      low = Math.min(Math.ceil(Math.max(py / p.w, qy / q.w, ry / r.w)), high);
+    }
+    chant (mortal y = top; y < low; y++) {
+      immortal ra = ay * (y + 0.5) + az;
+      immortal rb = by * (y + 0.5) + bz;
+      immortal rc = cy * (y + 0.5) + cz;
+      mortal start = left;
+      mortal end = right;
+      ask (right - left > 12) { // where the triangle is in this row
+        start = Math.max(start, $crossing(ra, ax, 1), $crossing(rb, bx, 1), $crossing(rc, cx, 1));
+        end = Math.min(end, $crossing(ra, ax, -1), $crossing(rb, bx, -1), $crossing(rc, cx, -1));
+      }
+      mortal a = ax * (start + 0.5) + ra;
+      mortal b = bx * (start + 0.5) + rb;
+      mortal c = cx * (start + 0.5) + rc;
+      chant (mortal x = start; x < end; x++) {
+        ask (a >= 0 && b >= 0 && c >= 0 && a + b + c > 0) {
+          immortal far = (a * p.z + b * q.z + c * r.z) / (a * p.w + b * q.w + c * r.w);
+          ask (far >= 0 && far < seen.pixels[y * wide + x].w) seen.pixels[y * wide + x] = float4(t / 3, b / (a + b + c), c / (a + b + c), far);
+        }
+        a += ax;
+        b += bx;
+        c += cx;
+      }
+    }
+  }
+}
+// Where a + x * step gets above 0 (way 1) or below (way -1), with a pixel to spare.
+ritual $crossing(a, step, way): number {
+  ask (step * way > 0) give Math.floor(-a / step) - way * 2;
+  give way * -1000000000;
+}
+// What the corners of the triangle in a pixel have, mixed by how near they are.
+ritual share<T>(list: T[], s: float4): T { immortal i = s.x * 3; give list[i] * (1 - s.y - s.z) + list[i + 1] * s.y + list[i + 2] * s.z; }
+
+// ---- Neighbours ----
+
+// Finds what is near a place, without looking at everything. Space is cut into boxes a bit wider
+// than "reach", and each box has a chain of what is in it: the first one is in "heads", and what
+// follows each one in "next". Boxes that are far apart may share a chain.
+//
+// Every time that places change, "turn" does too, and what older turns left in heads counts as nothing.
+ritual neighbours(places: float3[], reach): neighbours { give $neighbours(places, reach, 27); }
+ritual neighbours(places: float2[], reach): neighbours { give $neighbours(places, reach, 9); }
+ritual $neighbours<T>(places: T[], reach, around): neighbours {
+  ask (!(reach > 0)) doom `neighbours() needs a reach above 0, not ${reach}`;
+  immortal near = evoke neighbours { places: [], heads: [], next: [], reach, scale: 0.9999 / reach, side: 0, around, turn: 0 };
+  $renew(near, places);
+  give near;
+}
+ritual $space(p: float3): float3 { give p; }
+ritual $space(p: float2): float3 { give float3(p.x, p.y, 0); }
+// The chain for a box. A side is a power of 2.
+ritual $chain(near: neighbours, box: float3): int {
+  immortal last = near.side - 1;
+  give (box.x & last) + near.side * ((box.y & last) + (near.around > 9 ? near.side * (box.z & last) : 0));
+}
+ritual $renew<T>(near: neighbours, places: T[]) {
+  immortal count = places.length;
+  ask (near.places.length !== count) {
+    near.places = range(count).map(_ => float3(0));
+    near.next = range(count).map(_ => -1);
+    near.side = 0;
+  }
+  mortal side = 4;
+  chant (near.around > 9 ? side * side * side < count * 2 : side * side < count * 2) side *= 2;
+  near.turn++;
+  ask (side !== near.side || (near.turn + 2) * count > 2147483647) {
+    ask (side !== near.side) near.heads = range(near.around > 9 ? side * side * side : side * side).map(_ => 0);
+    else near.heads.fill(0);
+    near.side = side;
+    near.turn = 1;
+  }
+  immortal base = near.turn * count + 1;
+  @gpu chant (immortal i, place of places) {
+    immortal p = $space(place);
+    immortal chain = $chain(near, floor(p * near.scale));
+    mortal before = 0;
+    ask ($onCard()) before = $swap(near.heads, chain, base + i);
+    else {
+      before = near.heads[chain];
+      near.heads[chain] = base + i;
+    }
+    near.places[i] = p;
+    near.next[i] = before - base;
+  }
+}
+// The next one that is near p, from number i in the chain of a box on. It gives that number and
+// the one of the box in one, or -1.
+ritual $seek(near: neighbours, p: float3, i, box): number {
+  mortal at = i;
+  mortal nth = box;
+  immortal own = floor(p * near.scale);
+  chant (yes) {
+    immortal here = own + float3(nth % 3 - 1, Math.floor(nth / 3) % 3 - 1, near.around > 9 ? Math.floor(nth / 9) - 1 : 0);
+    chant (at >= 0) {
+      immortal away = near.places[at] - p;
+      ask (away @ away <= near.reach * near.reach && floor(near.places[at] * near.scale) === here) give at * 32 + nth;
+      at = near.next[at];
+    }
+    nth++;
+    ask (nth >= near.around) give -1;
+    immortal then = own + float3(nth % 3 - 1, Math.floor(nth / 3) % 3 - 1, near.around > 9 ? Math.floor(nth / 9) - 1 : 0);
+    at = near.heads[$chain(near, then)] - near.turn * near.places.length - 1;
+  }
+  give -1;
+}
+ritual $firstNear(near: neighbours, p: float3): number { give $seek(near, p, -1, -1); }
+ritual $nextNear(near: neighbours, p: float3, found): number { give $seek(near, p, near.next[Math.floor(found / 32)], found % 32); }
+ritual $oneNear(found): number { give Math.floor(found / 32); }
+
+// ---- Rays ----
+
+// The triangles of a scene in boxes in boxes. A box takes two places in "boxes": its lowest corner
+// and the number of the box to go on with if a ray misses it, and its highest corner and the first
+// of its triangles, or -1 if it has boxes. Those come right after it. A triangle takes three places
+// in "triangles": a corner and its number, the way to the second corner and whether it is the last
+// one of its box, and the way to the third corner.
+//
+// So that rays find what is near them first, "ways" has the boxes in 6 orders, for rays that mostly
+// go along x, back along x, along y and so on: where to go on from a box that is met, and from one
+// that is missed.
+ritual scene(corners: float3[]): scene {
+  immortal count = Math.floor(corners.length / 3);
+  immortal low = range(count).map(i => min(min(corners[i * 3], corners[i * 3 + 1]), corners[i * 3 + 2]));
+  immortal high = range(count).map(i => max(max(corners[i * 3], corners[i * 3 + 1]), corners[i * 3 + 2]));
+  immortal order = range(count);
+  immortal out = evoke scene { boxes: [], ways: [], triangles: [] };
+  ask (count === 0) give out;
+  $divide(out, corners, low, high, order, 0, count, range(24).map(_ => float3(0)), range(24).map(_ => float3(0)), range(12).map(_ => 0));
+  immortal boxes = out.boxes;
+  out.ways = range(boxes.length * 6).map(_ => -1);
+  chant (mortal i = 0; i < boxes.length; i += 2) {
+    immortal one = i + 2;
+    chant (immortal way := range(6)) {
+      immortal at = i * 6 + way * 2;
+      immortal then = out.ways[at + 1];
+      ask (boxes[i + 1].w >= 0) { out.ways[at] = then; continue; }
+      immortal other = boxes[one].w * 2;
+      immortal along = $axis(Math.floor(way / 2)) * (way % 2 === 0 ? 1 : -1);
+      immortal turned = (boxes[one].xyz + boxes[one + 1].xyz) @ along > (boxes[other].xyz + boxes[other + 1].xyz) @ along;
+      immortal first = turned ? other : one;
+      immortal second = turned ? one : other;
+      out.ways[at] = first;
+      out.ways[first * 6 + way * 2 + 1] = second;
+      out.ways[second * 6 + way * 2 + 1] = then;
+    }
+  }
+  give out;
+}
+ritual $area(size: float3): number { give size.x * size.y + size.y * size.z + size.z * size.x; }
+ritual $axis(i): float3 { give float3(i === 0 ? 1 : 0, i === 1 ? 1 : 0, i === 2 ? 1 : 0); }
+ritual $divide(out: scene, corners: float3[], low: float3[], high: float3[], order: number[], from, to, lows: float3[], highs: float3[], counts: number[]) {
+  mortal a = low[order[from]];
+  mortal b = high[order[from]];
+  mortal c = a + b;
+  mortal d = c;
+  chant (mortal i = from; i < to; i++) {
+    immortal t = order[i];
+    a = min(a, low[t]);
+    b = max(b, high[t]);
+    c = min(c, low[t] + high[t]);
+    d = max(d, low[t] + high[t]);
+  }
+  immortal own = out.boxes.length;
+  out.boxes.push(float4(a, 0));
+  out.boxes.push(float4(b, -1));
+  mortal middle = from;
+  ask (to - from > 2) {
+    // Where to cut, so that rays meet as few triangles as possible: the sizes of both halves count,
+    // times how many are in them. There are 12 places to try along each side.
+    mortal best = $area(b - a) * (to - from) * (to - from <= 6 ? 1 : 1000);
+    mortal axis = -1;
+    mortal cut = 0;
+    chant (immortal side := range(3)) {
+      immortal along = $axis(side);
+      immortal start = c @ along;
+      immortal wide = d @ along - start;
+      ask (!(wide > 0)) continue;
+      lows.fill(float3(1e30));
+      highs.fill(float3(-1e30));
+      counts.fill(0);
+      chant (mortal i = from; i < to; i++) {
+        immortal t = order[i];
+        immortal n = Math.min(Math.floor(((low[t] + high[t]) @ along - start) / wide * 12), 11);
+        lows[n] = min(lows[n], low[t]);
+        highs[n] = max(highs[n], high[t]);
+        counts[n]++;
+      }
+      lows[23] = lows[11]; // from 12 on, a place also has what comes after it
+      highs[23] = highs[11];
+      chant (mortal i = 10; i >= 0; i--) {
+        lows[i + 12] = min(lows[i], lows[i + 13]);
+        highs[i + 12] = max(highs[i], highs[i + 13]);
+      }
+      mortal e = float3(1e30);
+      mortal f = float3(-1e30);
+      mortal n = 0;
+      chant (mortal i = 0; i < 11; i++) {
+        e = min(e, lows[i]);
+        f = max(f, highs[i]);
+        n += counts[i];
+        ask (n === 0 || n === to - from) continue;
+        immortal cost = $area(f - e) * n + $area(highs[i + 13] - lows[i + 13]) * (to - from - n) + $area(b - a);
+        ask (cost < best) { best = cost; axis = side; cut = i; }
+      }
+    }
+    ask (axis >= 0) {
+      mortal i = from;
+      mortal j = to - 1;
+      immortal along = $axis(axis);
+      immortal start = c @ along;
+      immortal wide = d @ along - start;
+      chant (i <= j) {
+        immortal t = order[i];
+        ask (Math.min(Math.floor(((low[t] + high[t]) @ along - start) / wide * 12), 11) <= cut) i++;
+        else { order[i] = order[j]; order[j] = t; j--; }
+      }
+      middle = i;
+    } else ask (to - from > 6) middle = Math.floor((from + to) / 2); // all of them are in the same place
+  }
+  ask (middle > from && middle < to) {
+    $divide(out, corners, low, high, order, from, middle, lows, highs, counts);
+    $divide(out, corners, low, high, order, middle, to, lows, highs, counts);
+  } else {
+    out.boxes[own + 1] = float4(b, out.triangles.length / 3);
+    chant (mortal i = from; i < to; i++) {
+      immortal t = order[i];
+      immortal p = corners[t * 3];
+      out.triangles.push(float4(p, t));
+      out.triangles.push(float4(corners[t * 3 + 1] - p, i === to - 1 ? 1 : 0));
+      out.triangles.push(float4(corners[t * 3 + 2] - p, 0));
+    }
+  }
+  out.boxes[own] = float4(a, out.boxes.length / 2);
+}
+// Moves the triangles, which stay in the same boxes. That is much faster than a new scene.
+ritual $move(on: scene, corners: float3[]) {
+  ask (Math.floor(corners.length / 3) !== on.triangles.length / 3) doom "move() needs as many corners as the scene has; make a new scene for others";
+  chant (mortal i = 0; i < on.triangles.length; i += 3) {
+    immortal t = on.triangles[i].w;
+    immortal p = corners[t * 3];
+    on.triangles[i] = float4(p, t);
+    on.triangles[i + 1] = float4(corners[t * 3 + 1] - p, on.triangles[i + 1].w);
+    on.triangles[i + 2] = float4(corners[t * 3 + 2] - p, 0);
+  }
+  // Boxes come after the ones they are in.
+  chant (mortal i = on.boxes.length - 2; i >= 0; i -= 2) {
+    mortal a = float3(1e30);
+    mortal b = float3(-1e30);
+    immortal first = on.boxes[i + 1].w;
+    ask (first >= 0) {
+      chant (mortal t = first * 3; t >= 0; t = on.triangles[t + 1].w === 1 ? -1 : t + 3) {
+        immortal p = on.triangles[t].xyz;
+        immortal q = p + on.triangles[t + 1].xyz;
+        immortal r = p + on.triangles[t + 2].xyz;
+        a = min(a, min(p, min(q, r)));
+        b = max(b, max(p, max(q, r)));
+      }
+    } else {
+      immortal other = on.boxes[i + 2].w * 2;
+      a = min(on.boxes[i + 2].xyz, on.boxes[other].xyz);
+      b = max(on.boxes[i + 3].xyz, on.boxes[other + 1].xyz);
+    }
+    on.boxes[i] = float4(a, on.boxes[i].w);
+    on.boxes[i + 1] = float4(b, first);
+  }
+}
+ritual $over(x): number { give 1 / (Math.abs(x) > 1e-20 ? x : 1e-20); }
+// What a ray meets first, like a pixel of witness(): the number of the triangle or -1, the shares
+// of its second and third corner, and how far away it is. With "any", the first one found is enough.
+ritual $cast(on: scene, from: float3, way: float3, far, any: thuth): float4 {
+  mortal hit = float4(-1, 0, 0, far);
+  immortal over = float3($over(way.x), $over(way.y), $over(way.z));
+  immortal size = abs(way);
+  immortal order = size.x >= size.y && size.x >= size.z ? (way.x < 0 ? 2 : 0) : size.y >= size.z ? (way.y < 0 ? 6 : 4) : way.z < 0 ? 10 : 8;
+  mortal i = on.boxes.length > 0 ? 0 : -1;
+  chant (i >= 0) {
+    immortal low = on.boxes[i];
+    immortal high = on.boxes[i + 1];
+    immortal p = (low.xyz - from) * over;
+    immortal q = (high.xyz - from) * over;
+    immortal in_ = max(min(p, q));
+    immortal out = min(max(p, q));
+    ask (Math.max(in_, 0) <= Math.min(out, hit.w)) {
+      i = on.ways[i * 6 + order];
+      ask (high.w >= 0) {
+        mortal t = high.w * 3;
+        chant (t >= 0) {
+          immortal a = on.triangles[t];
+          immortal b = on.triangles[t + 1];
+          immortal c = on.triangles[t + 2];
+          immortal side = cross(way, c.xyz);
+          immortal size = b.xyz @ side;
+          ask (size !== 0) {
+            immortal to = from - a.xyz;
+            immortal second = (to @ side) / size;
+            immortal turned = cross(to, b.xyz);
+            immortal third = (way @ turned) / size;
+            immortal away = (c.xyz @ turned) / size;
+            ask (second >= 0 && third >= 0 && second + third <= 1 && away > 0 && away < hit.w) {
+              hit = float4(a.w, second, third, away);
+              ask (any) give hit;
+            }
+          }
+          t = b.w === 1 ? -1 : t + 3;
+        }
+      }
+    } else i = on.ways[i * 6 + order + 1];
+  }
+  give hit;
+}
+ritual $trace(on: scene, from: float3, way: float3): float4 { give $cast(on, from, way, 1e30, no); }
+ritual $blocked(on: scene, from: float3, way: float3, far): thuth { give $cast(on, from, way, far, yes).x >= 0; }
+
+// ---- Text ----
+
+// The strokes of the letters from "!" on. Each place is a digit to the right and a letter downwards;
+// capitals go from a to m, and small letters from e to m. What starts with "~" is a curve, to which the
+// places in between are only signposts.
+ritual $letters(): words[] {
+  give ("1a1i 1m1m|0a0d 2a2d|2b1l 6b5l 0e7e 0i7i|~8c8a4a0a0d0f4g8h8j8m4m0m0k 4a4n|8a0m ~2a0a0c0e2e4e4c4a2a ~6i4i4k4m6m8m8k8i6i|"
+    + "~8g8m4m0m0j0h3f6e6c6a4a2a2c2e5h9m|0a0d|~3a0c0h0m3o|~0a3c3h3m0o|3b3h 0c6g 6c0g|4d4l 0h8h|1l1m0o|0h5h|0m0m|6a0o|"
+    + "~4a0a0g0m4m8m8g8a4a|0c3a3m|~0d0a4a8a8d8g4i0k0m 0m8m|~0b1a4a8a8d8g4g ~4g8g8j8m4m0m0k|6m6a0i8i|7a1a0f ~0f2e4e8e8i8m4m0m0k|~7b6a4a0a0h0m4m8m8i8f4f0f0i|0a8a3m|"
+    + "~4a1a1d1g4g7g7d7a4a ~4g0g0j0m4m8m8j8g4g|~8e8h4h0h0d0a4a8a8f8m4m2m1l|0f0f 0m0m|1f1f 1l1m0o|7d0h7l|0f8f 0j8j|0d7h0l|~0c0a3a7a7c7e5f3g3i 3m3m|"
+    + "~7f7e5e3e3g3j5j7j7g 7e7i ~7i7j8j9j9g9b5b0b0h0n5n7n8m|0m4a8m 1i7i|0m0a4a ~4a7a7d7g4g 0g4g ~4g8g8j8m4m 4m0m|~8c8a4a0a0g0m4m8m8k|0m0a3a ~3a8a8g8m3m 3m0m|"
+    + "7a0a0m7m 0g6g|7a0a0m 0g6g|~8c8a4a0a0g0m4m8m8i 5h8h8j|0a0m 8a8m 0g8g|0a0m|~5a5f5m2m0m0j|0a0m 7a0h 2f7m|0a0m6m|0m0a4h8a8m|0m0a8m8a|~4a0a0g0m4m8m8g8a4a|"
+    + "0m0a4a ~4a8a8d8g4g 4g0g|~4a0a0g0m4m8m8g8a4a 5j8n|0m0a4a ~4a8a8d8g4g 4g0g 4g8m|~8c8a4a0a0d0f4g8h8j8m4m0m0k|0a8a 4a4m|~0a0g0m4m8m8g8a|0a4m8a|0a2m4c6m8a|"
+    + "0a8m 8a0m|0a4g8a 4g4m|0a8a0m8m|3a0a0o3o|0a6o|0a3a3o0o|0e3a6e|0o8o|0a2c|~3e0e0i0m3m6m6i6e3e 6e6m|0a0m ~3e0e0i0m3m6m6i6e3e|~6g6e3e0e0i0m3m6m6k|"
+    + "6a6m ~3e0e0i0m3m6m6i6e3e|0i6i ~6i6e3e0e0i0m3m5m6k|~4a2a2d2e 2e2m 0e4e|~3e0e0i0m3m6m6i6e3e 6e6m ~6m6q3q1q0p|0a0m ~0h0e3e6e6h 6h6m|0e0m 0b0b|2b2b ~2e2l2q1q0q|"
+    + "0a0m 5e0j 2h5m|0a0m|0e0m ~0g0e2e4e4g 4g4m ~4g4e6e8e8g 8g8m|0e0m ~0h0e3e6e6h 6h6m|~3e0e0i0m3m6m6i6e3e|0e0q ~3e0e0i0m3m6m6i6e3e|6e6q ~3e0e0i0m3m6m6i6e3e|"
+    + "0e0m ~0h0e3e4e|~5f5e3e0e0g0h3i6j6k6m3m0m0l|~2b2j2m4m 0e4e|~0e0i0m3m6m6i 6e6m|0e3m6e|0e2m4f6m8e|0e6m 6e0m|0e3m 6e2q|0e6e0m6m|~3a1a1e1h0h ~0h1h1k1o3o|"
+    + "0a0p|~0a2a2e2h3h ~3h2h2k2o0o|~0i0g2g4h6i8i8g").split("|");
+}
+ritual $letter(letters: words[], text: words, i): words {
+  immortal code = text.charCodeAt(i) - 33;
+  give code < 0 ? "" : code < letters.length ? letters[code] : "0a8a8m0m0a";
+}
+// How far it is to the next letter; a capital is 12 high.
+ritual $step(letter: words): number {
+  ask (letter === "") give 6;
+  mortal most = 0;
+  chant (immortal c of letter.split("")) { immortal n = c.charCodeAt(0) - 48; ask (n > most && n < 10) most = n; }
+  give most + 3.2;
+}
+// The number of pixels that the longest line of a text takes.
+ritual $textWide(v: vision, text: words, size): number {
+  immortal letters = $letters();
+  mortal most = 0;
+  chant (immortal line of text.split("\n")) {
+    mortal wide = 0;
+    chant (immortal i := range(line.length)) wide += $step($letter(letters, line, i));
+    most = Math.max(most, wide);
+  }
+  give most * size * 0.06;
+}
+// Adds the strokes of a letter to a list, as large as in $letters().
+ritual $strokes(strokes: float4[], letter: words) {
+  ask (letter === "") give;
+  chant (immortal part of letter.split(" ")) {
+    immortal curve = part.startsWith("~");
+    immortal places: float2[] = [];
+    chant (mortal k = curve ? 1 : 0; k < part.length; k += 2) places.push(float2(part.charCodeAt(k) - 48, part.charCodeAt(k + 1) - 97));
+    mortal last = places[0];
+    ask (!curve) chant (immortal k := range(1, places.length)) { strokes.push(float4(last.x, last.y, places[k].x, places[k].y)); last = places[k]; }
+    else chant (immortal k := range(1, places.length - 1)) {
+      immortal from = last;
+      immortal to = k === places.length - 2 ? places[k + 1] : (places[k] + places[k + 1]) / 2;
+      chant (immortal t := range(1, 6)) {
+        immortal next = mix(mix(from, places[k], t / 5), mix(places[k], to, t / 5), t / 5);
+        strokes.push(float4(last.x, last.y, next.x, next.y));
+        last = next;
+      }
+    }
+  }
+}
+// How much of the pixel around p is in a letter, whose strokes are in a list: "by" is how large it is.
+ritual $letterAt(strokes: float4[], first, count, p: float2, by, wide): number {
+  immortal more = wide / 2 + 0.5;
+  mortal most = 0;
+  chant (mortal k = 0; k < count; k++) {
+    immortal s = strokes[first + k] * by;
+    ask (p.x + more < Math.min(s.x, s.z) || p.x - more > Math.max(s.x, s.z)) continue;
+    ask (p.y + more < Math.min(s.y, s.w) || p.y - more > Math.max(s.y, s.w)) continue;
+    most = Math.max(most, $inside(0, p, s.xy, s.zw, wide));
+  }
+  give most;
+}
+// All letters for chants on the card: first for each where its strokes start, how many there are and
+// how far it is to the next letter, and then the strokes. The last letter is for all that are not there.
+ritual $font(): float4[] {
+  immortal letters = $letters();
+  letters.push("0a8a8m0m0a");
+  immortal font: float4[] = letters.map(_ => float4(0));
+  chant (immortal i, letter of letters) {
+    immortal first = font.length;
+    $strokes(font, letter);
+    font[i] = float4(first, font.length - first, $step(letter), 0);
+  }
+  give font;
+}
+// Words for these: the codes of the letters. If there are several, it starts with where each one
+// starts, and where the last one ends.
+ritual $codes(text: words): int[] {
+  immortal codes = int[text.length];
+  chant (immortal i := range(text.length)) codes[i] = text.charCodeAt(i);
+  give codes;
+}
+ritual $codesOf(texts: words[]): int[] {
+  mortal many = texts.length + 1;
+  chant (immortal text of texts) many += text.length;
+  immortal codes = int[many];
+  mortal at = texts.length + 1;
+  chant (immortal i, text of texts) {
+    codes[i] = at;
+    chant (immortal k := range(text.length)) codes[at + k] = text.charCodeAt(k);
+    at += text.length;
+  }
+  codes[texts.length] = at;
+  give codes;
+}
+ritual $text(v: vision, at: float2, size, text: words, color: float4, how) {
+  immortal letters = $letters();
+  immortal by = size * 0.06;
+  immortal wide = Math.max(size * 0.085, 1);
+  immortal strokes: float4[] = [];
+  immortal placed: float4[] = []; // where each letter is, and its strokes
+  mortal end = 0;
+  mortal down = wide / 2;
+  chant (immortal line of text.split("\n")) {
+    mortal pen = wide / 2;
+    chant (immortal i := range(line.length)) {
+      immortal letter = $letter(letters, line, i);
+      immortal first = strokes.length;
+      $strokes(strokes, letter);
+      ask (letter !== "") placed.push(float4(at.x + pen, at.y + down, first, strokes.length - first));
+      pen += $step(letter) * by;
+    }
+    end = Math.max(end, pen);
+    down += size * 1.3;
+  }
+  immortal box = $around(v, 2, at, float2(end, down), wide);
+  ask (placed.length === 0 || box.z <= box.x) give;
+  immortal more = wide / 2 + 0.5;
+  @gpu chant (immortal y := range(box.y, box.w)) {
+    chant (immortal letter of placed) {
+      immortal own = $around(v, 4, letter.xy, float2(by, 0), wide);
+      ask (y < own.y || y >= own.w) continue;
+      // Only from the first stroke in this row to the last one.
+      immortal down = y + 0.5 - letter.y;
+      mortal first = own.z;
+      mortal last = own.x;
+      chant (immortal k := range(letter.z, letter.z + letter.w)) {
+        immortal s = strokes[k] * by;
+        ask (down < Math.min(s.y, s.w) - more || down > Math.max(s.y, s.w) + more) continue;
+        first = Math.min(first, Math.floor(letter.x + Math.min(s.x, s.z) - more));
+        last = Math.max(last, Math.ceil(letter.x + Math.max(s.x, s.z) + more));
+      }
+      last = Math.min(last, own.z);
+      chant (mortal x = Math.max(first, own.x); x < last; x++) {
+        immortal part = $letterAt(strokes, letter.z, letter.w, float2(x + 0.5 - letter.x, down), by, wide) * color.w;
+        ask (part > 0) v[y, x] = $blend(v[y, x], color, part, how);
+      }
+    }
+  }
+}
+
 // Shows it.
 ritual behold(v: vision) { $behold(v.pixels, v.wide); }

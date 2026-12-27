@@ -56,7 +56,7 @@ step(0.1);`, nil},
 @gpu chant (immortal p of all) { immortal h = hit(p); ask (h.far) p.place = h.at; mortal n = 3; chant (n > 0) { n -= 1; ask (n === 1) banish; } }`, nil},
 		{`archetype World { cells: float[], size: float, all: Particle[] } immortal w = evoke World { cells: float[4], size: 3, all };
 @gpu chant (immortal i, p of w.all) { w.cells[i] = w.size + w.cells.length; p.mass = 1; }`, nil},
-		{`runes Kind { Water, Oil } archetype Cell { kind: Kind, wet: thuth } immortal cells = [evoke Cell { kind: Kind.Oil, wet: no }];
+		{`glyph Kind { Water, Oil } archetype Cell { kind: Kind, wet: thuth } immortal cells = [evoke Cell { kind: Kind.Oil, wet: no }];
 @gpu chant (immortal c of cells) { c.wet = c.kind === Kind.Water; }`, nil},
 		{`@gpu chant (immortal i := range(4)) { immortal n = range(i).reduce((s, x) => s + x, 0); out[i] = n; }`, nil},
 
@@ -84,6 +84,15 @@ ritual deep(p: Particle) { greet(p); }
 		{`@gpu chant (immortal i := range(9)) { out[i % 3] += 1; out[i] = 2; }`, []string{"8:59: 'out' has its value only after the last round"}},
 		{`@gpu chant (immortal i := range(9)) { out[i % 3] *= 2; }`, []string{"8:42: a round can only change its own place in 'out'"}},
 		{`immortal sky = vision(9, 9); @gpu chant (immortal i := range(9)) { sky[0, 3] = float4(i); }`, []string{"8:71: a round can only change its own place in 'sky.pixels'"}},
+		{`immortal sky = vision(9, 9); @gpu chant (immortal i := range(9)) { sky.dot(float2(i), 3, float4(1), "cover"); sky[i, 0] = float4(1); }`, nil},
+		{`immortal sky = vision(9, 9); @gpu chant (immortal i := range(9)) { sky.dot(float2(i), 3, float4(1), "cover"); sky[i, 0].x = 1; }`, []string{"8:111: changing a pixel like this, where shapes are drawn as well, cannot go to the graphics card"}},
+		{`immortal sky = vision(9, 9); @gpu chant (immortal i := range(9)) { sky.text(float2(i), 3, "a" + i, float4(1)); immortal t = i > 3 ? "b" : "c"; sky.text(float2(i), 3, t, float4(1)); }`, nil},
+		{`immortal sky = vision(9, 9); @gpu chant (immortal i := range(9)) sky.text(float2(i), 3, ` + "`${i / 2}`" + `, float4(1));`, []string{"8:96: a number in words that may have a fraction cannot go to the graphics card"}},
+		{`immortal sky = vision(9, 9); @gpu chant (immortal i := range(9)) sky.text(float2(i), 3, "abc".split("")[i], float4(1));`, []string{"8:94: split() cannot run on the graphics card", "8:104: words cannot go to the graphics card"}},
+		{`immortal sky = vision(9, 9); @gpu chant (immortal i := range(9)) sky.stamp(sky, float2(i), float2(3));`, []string{"8:69: other rounds change 'sky.pixels' at the same time; read from one list and change another"}},
+		{`immortal v = range(4).map(_ => vision(2, 2)); immortal a = v[0]; immortal b = v[1]; immortal c = v[2]; immortal d = v[3]; immortal sky = vision(9, 9); @gpu chant (immortal i := range(9)) { sky.stamp(a, float2(i), float2(3)); sky.stamp(b, float2(i), float2(3)); sky.stamp(c, float2(i), float2(3)); sky.stamp(d, float2(i), float2(3)); }`, []string{"8:329: stamping more than 3 pictures in one chant cannot go to the graphics card"}},
+		{`immortal sky = vision(9, 9); @gpu chant (immortal i := range(9)) { sky.dot(float2(i), 3, sky[i, i], "cover"); }`, []string{"8:93: other rounds change 'sky.pixels' at the same time; read from one list and change another"}},
+		{`immortal sky = vision(9, 9); @gpu chant (immortal i := range(9)) { chant (immortal k := range(i)) sky.circle(float2(i, k), 3, float4(1)); }`, nil},
 		{`immortal sky = vision(9, 9); @gpu chant (immortal i := range(9)) { sky.dot(float2(i), 3, sky[i, i]); }`, []string{"8:93: 'sky.pixels' has its value only after the last round"}},
 		{`@gpu chant (immortal i := range(4)) { out[i * 2] = 1; out[i] = 2; }`, []string{"8:58: two rounds could change the same place in 'out'"}},
 		{`@gpu chant (immortal i, p of all.filter(p => p.mass > 0)) { out[i] = 1; }`, []string{"8:22: the index after filter() depends on the rounds before"}},

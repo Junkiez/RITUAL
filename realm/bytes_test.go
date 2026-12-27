@@ -48,8 +48,36 @@ func TestBytesAndMatrices(t *testing.T) {
 	wasm, _ = compiler.Compile(common + `summon ritual read(p: words): number falters words; reveal ritual serve(r: Request): Response { give ok("" + (read("a") salvage 1)); }`)
 	r2 := New()
 	defer r2.Close()
-	if err := r2.Add(context.Background(), Service{Name: "bad", Wasm: wasm, Files: files}); err == nil || !strings.Contains(err.Error(), "it gives words, byte[] or an artifact, not number") {
+	if err := r2.Add(context.Background(), Service{Name: "bad", Wasm: wasm, Files: files}); err == nil || !strings.Contains(err.Error(), "it gives words, byte[], an artifact or a vision, not number") {
 		t.Error(err)
+	}
+}
+
+// Files with pictures are decoded, and visions become such files.
+func TestPictureFiles(t *testing.T) {
+	wasm, err := compiler.Compile(common + `
+	summon ritual read(p: words): vision falters words;
+	summon ritual write(p: words, sky: vision) falters words;
+	reveal ritual serve(r: Request): Response {
+		immortal sky = vision(3, 2);
+		sky[1, 2] = float4(1, 0.2, 0, 1);
+		write("sky.png", sky) salvage (why) { doom why; };
+		write("sky.jpg", sky) salvage (why) { doom why; };
+		immortal back = read("sky.png") salvage (why) { doom why; };
+		immortal soft = read("sky.jpg") salvage (why) { doom why; };
+		mortal said = back.wide + " " + back[1, 2] + " " + soft.high;
+		write("sky.txt", sky) salvage (why) { said += "; " + why; };
+		read("words") salvage (why) { said += "; " + why; give ok(said); };
+		give ok("read words");
+	}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, _ := Memory(map[string]string{"words": "no picture"}, 1<<20)
+	r := open(t, Service{Name: "sky", Wasm: wasm, Files: files})
+	res, err := r.Send(context.Background(), "sky", Request{Method: "GET"})
+	if err != nil || res.Body != "3 1,0.2,0,1 2; sky.txt: a vision can be written to a .png or .jpg; words: is not a PNG, JPEG or GIF" {
+		t.Errorf("%q %v", res, err)
 	}
 }
 

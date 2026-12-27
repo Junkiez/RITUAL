@@ -22,10 +22,10 @@ module.exports = grammar({
   supertypes: ($) => [$.expression, $.statement],
 
   rules: {
-    program: ($) => repeat(choice($.function_declaration, $.sigil_declaration, $.host_declaration, $.runes_declaration, $.archetype_declaration, $.spirit_declaration,
+    program: ($) => repeat(choice($.function_declaration, $.sigil_declaration, $.host_declaration, $.glyph_declaration, $.runes_declaration, $.archetype_declaration, $.spirit_declaration,
       $.enchantment_declaration, $.ward_declaration, $.curse, $.import_declaration, $._revealed, $.statement)),
 
-    _revealed: ($) => seq("reveal", choice($.runes_declaration, $.spirit_declaration, $.enchantment_declaration, $.ward_declaration,
+    _revealed: ($) => seq("reveal", choice($.glyph_declaration, $.runes_declaration, $.spirit_declaration, $.enchantment_declaration, $.ward_declaration,
       $.variable_declaration)),
     import_declaration: ($) => prec.right(seq(
       "summon", "{", commaSep($.imported), "}", "from", field("path", $.string), optional(";"))),
@@ -58,8 +58,12 @@ module.exports = grammar({
       "ward", field("name", $.identifier), optional(field("parameters", $.parameters)), optional($.falters), field("body", $.block)),
     charm: ($) => seq("@", field("name", $.identifier), optional($.arguments)),
 
-    runes_declaration: ($) => seq("runes", field("name", $.identifier), "{", commaSep($.rune), "}"),
-    rune: ($) => $.identifier,
+    glyph_declaration: ($) => seq("glyph", field("name", $.identifier), "{", commaSep($.glyph_value), "}"),
+    glyph_value: ($) => $.identifier,
+    // runes ones(x: int): int { local.get x i32.popcnt }
+    runes_declaration: ($) => seq("runes", field("name", $.identifier), field("parameters", $.parameters), $.type_annotation,
+      "{", repeat(choice($.instruction, $.identifier, $.number, "-")), "}"),
+    instruction: () => token(/[a-z][a-z0-9]*\.[a-z][a-z0-9_]*/),
 
     archetype_declaration: ($) => seq(repeat($.charm), optional("reveal"), "archetype", field("name", $.identifier), "{", commaSep($.field), "}"),
     field: ($) => seq(field("name", $.identifier), optional($.type_annotation)),
@@ -99,9 +103,9 @@ module.exports = grammar({
     case: ($) => seq(choice("else", seq(
       $._case_value, repeat(seq(",", $._case_value)), optional(field("name", $.identifier)))), "=>", $.statement),
     _case_value: ($) => choice(alias($.identifier, $.type_identifier), $.void, $.string, $.number, $.true, $.false,
-      alias($._negative, $.unary_expression), alias($._rune_path, $.member_expression)),
+      alias($._negative, $.unary_expression), alias($._glyph_path, $.member_expression)),
     _negative: ($) => seq("-", $.number),
-    _rune_path: ($) => seq(field("object", $.identifier), ".", field("property", alias($.identifier, $.property_identifier))),
+    _glyph_path: ($) => seq(field("object", $.identifier), ".", field("property", alias($.identifier, $.property_identifier))),
     void: () => "void",
     chant_statement: ($) => seq(repeat($.charm), "chant", choice(
       $.block,

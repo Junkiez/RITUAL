@@ -163,7 +163,7 @@ func (o *shower) expr(e Expr) {
 		o.exprs(x.Args)
 	case *Member:
 		o.word(x.Name)
-		o.int(x.Rune, x.Field)
+		o.int(x.Glyph, x.Field)
 		o.expr(x.X)
 	case *Index:
 		o.expr(x.X)
@@ -324,8 +324,8 @@ func (o *shower) ritual(f *Func) {
 }
 
 func (o *shower) program(p *Program) {
-	for _, r := range p.Runes {
-		o.open("runes")
+	for _, r := range p.Glyphs {
+		o.open("glyph")
 		o.word(r.Name)
 		o.words(r.Names)
 		o.close()
@@ -349,7 +349,7 @@ func (o *shower) program(p *Program) {
 	o.int(len(p.Curses))
 	o.words(sortedKeys(p.Enchantments))
 	o.words(sortedKeys(p.Wards))
-	o.words(sortedKeys(p.runeNames))
+	o.words(sortedKeys(p.glyphNames))
 	for _, k := range sortedKeys(p.templates) {
 		o.word(k)
 		for _, t := range p.templates[k] {

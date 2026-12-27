@@ -2,8 +2,10 @@ package compiler
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf16"
 )
 
 // Expansion: some built-in functions stand for a piece of code, which may contain the
@@ -236,9 +238,199 @@ func done(e Expr) Expr {
 	return e
 }
 
+// recall checks recall(layer(net, x)). Outside of a recording version it is nothing special.
+func (c *checker) recall(e *Call) Type {
+	const usage = "recall() is used like this: recall(layer(net, x))"
+	if len(e.Args) != 1 {
+		fail(e.Pos, usage)
+	}
+	call, ok := e.Args[0].(*Call)
+	if !ok {
+		fail(e.Pos, usage)
+	}
+	t := c.expr(call, "")
+	if call.Fn == nil || call.Fn.Declared {
+		fail(call.Pos, "recall() needs a call of one of your rituals: recall(layer(net, x))")
+	}
+	if !t.isFloats() {
+		fail(call.Pos, "recall() needs a ritual that gives a vector or matrix, but '%s' gives %s", call.Fn.Name, t)
+	}
+	e.Builtin, e.Flow = "recall", &Flow{Out: call}
+	return t
+}
+
+// einsum checks einsum("bij,bjk->bik", a, b). It becomes a multiplication of matrices, with
+// what is needed around it.
+func (c *checker) einsum(e *Call) Type {
+	const usage = `einsum() is used like this: einsum("ij,jk->ik", a, b), with a letter for every direction`
+	if len(e.Args) < 2 || len(e.Args) > 3 {
+		fail(e.Pos, usage)
+	}
+	spec, ok := e.Args[0].(*StrLit)
+	if !ok {
+		fail(e.Args[0].position(), usage)
+	}
+	left, to, ok := strings.Cut(strings.ReplaceAll(string(utf16.Decode(spec.Val)), " ", ""), "->")
+	from := strings.Split(left, ",")
+	if !ok || len(from) != len(e.Args)-1 {
+		fail(spec.Pos, usage)
+	}
+	for i, letters := range append([]string{to}, from...) {
+		if i > 0 && letters == "" {
+			fail(spec.Pos, usage)
+		}
+		for j := range len(letters) {
+			if l := letters[j] | 32; l < 'a' || l > 'z' {
+				fail(spec.Pos, usage)
+			}
+			if strings.IndexByte(letters, letters[j]) < j {
+				fail(spec.Pos, `"%s" has '%c' twice`, letters, letters[j])
+			}
+			if i == 0 && !strings.Contains(left, letters[j:j+1]) {
+				fail(spec.Pos, "no side has a direction '%c'", letters[j])
+			}
+		}
+	}
+	c.push()
+	defer c.pop()
+	flow := &Flow{}
+	size := func(i int, l byte) string {
+		if len(from[i]) == 1 {
+			return "$o" + itoa(i) + ".length"
+		}
+		return "$o" + itoa(i) + ".shape[" + itoa(strings.IndexByte(from[i], l)) + "]"
+	}
+	for i, letters := range from {
+		a := e.Args[i+1]
+		c.expr(a, literal(a))
+		t := c.widen(&e.Args[i+1])
+		if !t.isFloats() || t.rank() != len(letters) {
+			fail(a.position(), `"%s" is for %d direction(s), but this is %s`, letters, len(letters), t)
+		}
+		flow.Body = append(flow.Body, c.keepIn("o"+itoa(i), e.Args[i+1], "", true))
+	}
+	// alone adds up the directions that only this side has.
+	alone := func(i int) (code, letters string) {
+		code, letters = "$o"+itoa(i), from[i]
+		for j := len(letters) - 1; j >= 0; j-- {
+			l := letters[j : j+1]
+			if strings.Contains(to, l) || len(from) == 2 && strings.Contains(from[1-i], l) {
+				continue
+			}
+			if letters = letters[:j] + letters[j+1:]; letters == "" {
+				return "sum(" + code + ")", ""
+			}
+			code = "sum(" + code + ", " + itoa(j) + ")"
+		}
+		return code, letters
+	}
+	// ordered puts the directions in another order.
+	ordered := func(code, letters, want string) string {
+		if letters == want {
+			return code
+		}
+		for j := range len(want) {
+			code += ", " + itoa(strings.IndexByte(letters, want[j]))
+		}
+		return "permute(" + code + ")"
+	}
+	code, letters := alone(0)
+	if len(from) == 1 {
+		code = ordered(code, letters, to)
+	} else {
+		other, others := alone(1)
+		both, gone, first, second := "", "", "", ""
+		for _, l := range strings.Split(to, "") {
+			switch {
+			case !strings.Contains(others, l):
+				first += l
+			case !strings.Contains(letters, l):
+				second += l
+			default:
+				both += l
+			}
+		}
+		for j := range len(from[0]) {
+			l := from[0][j]
+			if strings.IndexByte(from[1], l) < 0 {
+				continue
+			}
+			if !strings.Contains(to, string(l)) {
+				gone += string(l)
+			}
+			s := c.expandStmt(fmt.Sprintf("ask (%s !== %s) doom \"einsum(): '%c' is \" + %s + \" on the left and \" + %s + \" on the right\";", size(0, l), size(1, l), l, size(0, l), size(1, l)), e.Pos, nil, nil)
+			c.inside(func() { c.stmt(s) })
+			flow.Body = append(flow.Body, s)
+		}
+		sizes := func(letters string) []string {
+			var out []string
+			for j := range len(letters) {
+				i := 0
+				if strings.IndexByte(from[0], letters[j]) < 0 {
+					i = 1
+				}
+				out = append(out, size(i, letters[j]))
+			}
+			return out
+		}
+		shaped := func(code string, sizes ...string) string {
+			return code + ".reshape(" + strings.Join(sizes, ", ") + ")"
+		}
+		all := func(letters string) string {
+			if letters == "" {
+				return "1"
+			}
+			return strings.Join(sizes(letters), " * ")
+		}
+		result := both + first + second
+		if letters == "" || others == "" {
+			result = letters + others
+		}
+		switch {
+		case letters == "" || others == "": // one of them is a number
+			if code = code + " * " + other; len(result) > 1 {
+				code = "(" + code + ")"
+			}
+		case result == "": // one number
+			code = "sum(" + code + " * " + ordered(other, others, letters) + ")"
+		case gone == "": // number by number
+			code, other = ordered(code, letters, both+first), ordered(other, others, both+second)
+			if second != "" {
+				code = shaped(code, append(sizes(both+first), strings.Split(strings.Repeat("1", len(second)), "")...)...)
+			}
+			if first != "" && both != "" {
+				other = shaped(other, slices.Concat(sizes(both), strings.Split(strings.Repeat("1", len(first)), ""), sizes(second))...)
+			}
+			code = "(" + code + " * " + other + ")"
+		default:
+			code, other = ordered(code, letters, both+first+gone), ordered(other, others, both+gone+second)
+			plain := len(both) < 2 && len(first) == 1 && len(gone) == 1 && len(second) == 1
+			if !plain && both == "" {
+				code, other = shaped(code, all(first), all(gone)), shaped(other, all(gone), all(second))
+			} else if !plain {
+				code, other = shaped(code, all(both), all(first), all(gone)), shaped(other, all(both), all(gone), all(second))
+			}
+			if code = "(" + code + " @ " + other + ")"; !plain {
+				code = shaped(code, sizes(result)...)
+			}
+		}
+		if result != "" {
+			code = ordered(code, result, to)
+		}
+	}
+	p := &parser{toks: piece(code, e.Pos, nil), prog: c.prog, fn: c.fn}
+	flow.Out = p.expr()
+	t := c.expr(flow.Out, "")
+	e.Flow = flow
+	return e.readFrom(t)
+}
+
 // shaped checks the helpers of ready.rit for matrices with any number of directions.
 func (c *checker) shaped(e *Call, name string) Type {
 	x := e.Args[len(e.Args)-1]
+	if name == "$shrunk" {
+		x = e.Args[1]
+	}
 	t := c.expr(x, "")
 	if !t.isFloats() || t.rank() < 2 {
 		fail(e.Pos, "this needs a matrix, or one with more directions, not %s", t)
@@ -254,6 +446,11 @@ func (c *checker) shaped(e *Call, name string) Type {
 	}
 	code := ""
 	switch name {
+	case "$shrunk": // $shrunk(all, x, high, wide) gives all numbers the shape of x, but with other sizes at the end
+		c.expr(e.Args[0], "")
+		flow.Body = []Stmt{c.keepIn("y", e.Args[0], "", true), flow.Body[0], c.keepIn("high", e.Args[2], "", false), c.keepIn("wide", e.Args[3], "", false)}
+		sizes[r-2], sizes[r-1] = "$high", "$wide"
+		code = "$y.reshape(" + strings.Join(sizes, ", ") + ")"
 	case "$flip": // swaps the last two directions
 		order[r-1], order[r-2] = order[r-2], order[r-1]
 		code = "permute($x, " + strings.Join(order, ", ") + ")"

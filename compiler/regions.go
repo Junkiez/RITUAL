@@ -1,6 +1,7 @@
 package compiler
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 )
@@ -115,6 +116,21 @@ func (g *generator) openRegion(outer int, parts ...any) *region {
 	return r
 }
 
+// movedOnCard tells the host about a sweep, if it has anything on the graphics card: first
+// the floor and 0, then where lists were and are, and then 0 and 1.
+func (g *generator) movedOnCard(to string, x int) {
+	from := g.temp(Boolean)
+	g.op("local.set", from)
+	g.op("i32.const", 0)
+	g.op("i32.load", g.cards.at+4)
+	g.op("if")
+	g.op("local.get", from)
+	g.op(to, x)
+	g.call("moved")
+	g.op("end")
+	g.release(Boolean, from)
+}
+
 func (g *generator) closeRegion(r *region) {
 	if r == nil {
 		return
@@ -140,7 +156,9 @@ func (g *generator) sweep(r *region) {
 		g.op("if")
 	}
 	if g.cards != nil { // lists move, and others may get their places
-		g.settle(needed{writes: everything})
+		g.op("local.get", r.record)
+		g.op("i32.load", 4)
+		g.movedOnCard("i32.const", 0)
 	}
 	var vars []int
 	for i, t := range g.fn.locals[:r.outer] {
@@ -171,6 +189,10 @@ func (g *generator) sweep(r *region) {
 		g.callKernel("rescue")
 	}
 	g.callKernel("rescue_rest")
+	if g.cards != nil {
+		g.op("i32.const", 0)
+		g.movedOnCard("i32.const", 1)
+	}
 	for i, v := range vars {
 		g.op("i32.const", spill+4*i)
 		g.op("i32.load")
@@ -250,6 +272,10 @@ func regionKernels(g *generator, part []string) (kernel, bool) {
 		}
 		return "#" + strconv.Itoa(*at)
 	}
+	moved := ""
+	if g.cards != nil {
+		moved = fmt.Sprintf(" #0 i32.load %d if p .data d base - floor + $moved end", g.cards.at+4)
+	}
 	switch part[0] {
 	case "region": // -> record of a new loop
 		return kernel{"", "i", "r:i", `#16 $alloc =r r ` + head + ` i32.load i32.store r top i32.store 4
@@ -288,7 +314,7 @@ func regionKernels(g *generator, part []string) (kernel, bool) {
 			` + cell(&g.sweepAt, 8) + ` i32.load =base
 			l #4 >> $alloc =q q p l #4 >> #16 == if:i32 #12 else l #4 >> end memory.copy
 			p .cap l #15 & << =size size $alloc =d d p .data size memory.copy
-			q d base - floor + i32.store 8
+			q d base - floor + i32.store 8` + moved + `
 			q base - floor + =q
 			p #-1 i32.store 4 p q i32.store 8 at q i32.store`}, true
 	case "rescue_rest": // global variables and the log, and then the end of the sweep

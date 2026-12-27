@@ -3,7 +3,8 @@
 
 summon { Pos, Problem } from "./lexer.rit";
 summon { isArray, isVec, mat4, num } from "./types.rit";
-summon { Bury, Func, Node } from "./tree.rit";
+summon { Bury, Expr, Func, Node } from "./tree.rit";
+summon { changesList, fieldSources } from "./sources.rit";
 summon { bad } from "./program.rit";
 summon { Checker, isNumbers } from "./scope.rit";
 summon { derivatives, flatMath } from "./rules.rit";
@@ -94,12 +95,20 @@ ritual follow(c: Checker, pos: Pos, f: Func, seen: tome<number, thuth>) falters 
   seen[f.user] = yes;
   ask (f.waits) falter cannot(pos, f, "it waits");
   ask (f.falters !== "") falter cannot(pos, f, "it may falter");
+  ask (f.kind === "runes") falter cannot(pos, f, "it is made of runes");
   ask (f.params.length > maxNodes) falter cannot(pos, f, "it has too many parameters");
   ask (f.declared) {
     ask (num(f.result) === "number" || isVec(f.result) || f.result === mat4 || isNumbers(f.result) || c.archetypes.has(f.result) || isArray(f.result)) falter cannot(pos, f, "it is not written in Ritual");
     give;
   }
-  chant (immortal n of nodesOf(f.body)) divine (n) {
+  chant (immortal n of nodesOf(f.body)) {
+    noteLearned(c, n);
+    followNode(c, pos, f, n, seen);
+  }
+  ask (f.captures.length > 0) falter cannot(pos, f, "it is part of a coven");
+}
+ritual followNode(c: Checker, pos: Pos, f: Func, n: Node, seen: tome<number, thuth>) falters Problem {
+  divine (n) {
     Salvage, Falter => falter cannot(pos, f, "it uses salvage or falter");
     Coven => falter cannot(pos, f, "it runs several rituals at once");
     Bury => falter cannot(pos, f, "it uses bury");
@@ -111,14 +120,32 @@ ritual follow(c: Checker, pos: Pos, f: Func, seen: tome<number, thuth>) falters 
       ask (x.builtin === "gradient" || x.builtin === "descend" || x.builtin === "adam") falter cannot(pos, f, `it uses ${x.builtin}() itself`);
       ask (x.builtin === "slumber") falter cannot(pos, f, "it waits");
       ask (x.builtin === "mirror") falter cannot(pos, f, `it uses mirror() for ${x.t}; for vectors and matrices it can`);
-      ask (!x.builtin.startsWith("Math.")) continue;
+      ask (!x.builtin.startsWith("Math.")) give;
       immortal name = x.builtin.substring(5);
       ask (derivatives.has(name)) chant (immortal needed of derivatives[name].needs) c.mathUsed[needed] = yes;
       else ask (!flatMath.has(name) && name !== "min" && name !== "max") falter cannot(pos, f, `it uses Math.${name}(), which is not supported`);
     }
     else => { }
   }
-  ask (f.captures.length > 0) falter cannot(pos, f, "it is part of a coven");
+}
+// Notes what the way back on the graphics card has to know; see backward.rit.
+ritual noteLearned(c: Checker, n: Node) {
+  divine (n) {
+    For x => { ask (x.gpu !== void) c.learned.chants.push(x); }
+    ForOf x => { ask (x.gpu !== void) c.learned.chants.push(x); }
+    Assign x => noteChange(c, x.target);
+    Update x => noteChange(c, x.target);
+    Call x => {
+      immortal callee = x.callee;
+      ask (callee is Member && changesList(x.builtin)) c.learned.changes[callee.x.t] = yes;
+    }
+    else => { }
+  }
+}
+ritual noteChange(c: Checker, given: Expr) {
+  immortal to: Expr = given is Member && given.lanes.length > 0 ? given.x : given;
+  ask (to is Member) { ask (to.field >= 0) chant (immortal s of fieldSources(c.prog, to.x.t, to.name)) c.learned.changes[s] = yes; }
+  else ask (to is Index) c.learned.changes[to.x.t] = yes;
 }
 ritual cannot(pos: Pos, f: Func, why: words): Problem { give bad(pos, `a gradient cannot follow '${f.name}': ${why}`); }
 

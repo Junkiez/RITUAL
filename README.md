@@ -96,7 +96,7 @@ The syntax is a subset of JavaScript, plus TypeScript-style annotations, with so
 | `string` | `words` |
 | `boolean` | `thuth` |
 | `true`, `false` | `yes`, `no` |
-| `enum` | `runes` |
+| `enum` | `glyph` |
 | `class` | `archetype` (fields only, no methods yet) |
 | `structuredClone(x)` | `mirror(x)` |
 | `JSON.stringify(x)` | `imprint(json, x)` |
@@ -121,7 +121,7 @@ Everything is statically typed:
   counting and for places in arrays that you calculate: `chant (mortal i: int = 0; i < n; i++)`, `list[y * across + x]`.
   - `+ - * % & | ^ << >>` of two ints give an int, and so do `Math.min`, `max` and `abs`. `/` gives a `number`, because 5 / 2 is 2.5;
     storing it in an `int` cuts the fraction off. `x % 0` is 0.
-  - The same goes for `float`: two of them calculate with 32 bits, also for `/` and `Math.sqrt`. With a `number`, the result is a `number`.
+  - The same goes for `float`: two of them calculate with 32 bits, also for `/`, `Math.sqrt`, `Math.sin`, `Math.exp` and the like. With a `number`, the result is a `number`.
   - Numbers that you write adapt: `i + 1` is an int and `x * 0.5` a float. So does an `immortal` that only stands for one, and a `length` next to an int.
   - An `immortal` without a type is an int or float if its value is. A `mortal` without a type is a `number`, so write `mortal i: int = 0`.
 - **Inference:** variables take the type of their initializer. Parameters default to `number`. So does the
@@ -186,12 +186,23 @@ Everything is statically typed:
   - Asking for an entry that is not there is a doom, as it is for arrays; `get` and `has` are not.
   - The entries are in the order in which they came, until you drop one: then the last one takes its place.
   - A tome cannot go to JavaScript or become JSON, TOML or CSV yet. `tell` prints it.
-- **Rituals for any type:** in `ritual first<T>(list: T[]): T { give list[0]; }`, `T` is whatever type the ritual is called with. It is compiled
-  again for each one, so it is as fast as others, and errors in it only show up once it is used. JavaScript does not see it, and it cannot be enchanted yet.
-- **Runes:** a fixed set of named values, and a type of its own:
+- **Runes:** a ritual in WebAssembly, for what the language has no word for:
 
   ```ts
-  runes Phase { Dawn, Dusk, Night }
+  runes ones(x: int): int { local.get x  i32.popcnt }   // counts the bits that are 1
+  ```
+
+  - Parameters and the result are `number` (`f64` inside), `float` (`f32`), `int` and `thuth` (`i32`) or `float4` (`v128`). `local h i64` makes a
+    variable. Comments work as elsewhere, and line breaks mean nothing.
+  - They only calculate: there are no instructions for memory, jumps, calls or the divisions that can end a program. So a mistake in them
+    gives a wrong number at worst. The compiler checks what every instruction takes.
+  - Gradients cannot go through them, and they cannot run on the graphics card.
+- **Rituals for any type:** in `ritual first<T>(list: T[]): T { give list[0]; }`, `T` is whatever type the ritual is called with. It is compiled
+  again for each one, so it is as fast as others, and errors in it only show up once it is used. JavaScript does not see it, and it cannot be enchanted yet.
+- **Glyphs:** a fixed set of named values, and a type of its own:
+
+  ```ts
+  glyph Phase { Dawn, Dusk, Night }
 
   mortal now = Phase.Night;
   ask (now === Phase.Night) console.log(`it is ${now}`); // it is Night
@@ -224,7 +235,7 @@ Everything is statically typed:
   ```
 
   What was the same inside is the same in the copy, so archetypes that contain themselves work too. `list.slice(0, list.length)`
-  copies only the list. Numbers, words, `thuth` and runes never change in place, so they need no copy. For a gradient, only
+  copies only the list. Numbers, words, `thuth` and glyphs never change in place, so they need no copy. For a gradient, only
   a `mirror` of vectors and matrices can be followed.
 - **Spirits** are one of several archetypes:
 
@@ -260,14 +271,14 @@ Everything is statically typed:
   ```
 
   - What a check finds out only counts for immortals, and for local mortals and parameters that never change. For others, use `ask (immortal x := …)`.
-  - Words, arrays, archetypes, spirits and tomes can be void; numbers, `thuth` and runes cannot.
+  - Words, arrays, archetypes, spirits and tomes can be void; numbers, `thuth` and glyphs cannot.
   - Spirits and values that may be void cannot go to JavaScript or Go, or become JSON, TOML or CSV yet. `tell` prints them.
 - **Doom:** `doom "too late"` is for mistakes in the program. It stops everything with that message, from anywhere.
   There is no way to catch it in ritual; JavaScript gets an `Error` named `Doom`.
 - **Falter** is for failures that can be expected. A ritual says what it falters with, and its callers must react:
 
   ```ts
-  runes Trouble { Empty, Cursed }
+  glyph Trouble { Empty, Cursed }
 
   ritual open(chest: words): words falters Trouble {
     bury console.log("the lid closes");       // runs when this block ends, however it ends
@@ -365,7 +376,7 @@ Everything is statically typed:
   - An enchantment may change the result, skip `unleash()` or repeat it. It is compiled separately for each ritual,
     so the same one fits any result type. This also means that type errors in it only show up once it is used. In a ritual
     that gives nothing, `give unleash()` is fine but `immortal result = unleash()` is not. Its values must be
-    fixed ones: a number, words, `yes`, `no`, a rune or an `immortal`.
+    fixed ones: a number, words, `yes`, `no`, a value of a glyph or an `immortal`.
   - A ward sees the parameters of the ritual that have the same names as its own, and the types must match.
 - **On archetypes,** both run once for every `evoke`, and a ward also whenever a field gets another value:
 
@@ -457,11 +468,17 @@ Everything is statically typed:
     work row by row, and `m - mean(m, 1).reshape(m.rows, 1)` takes its mean from each row. Shapes that do not fit are a
     doom: `cannot multiply 32×784 by 128×10`.
   - `< > <= >=` and `equal(a, b)` give 1 where it holds and 0 elsewhere, for `where(mask, a, b)`. `x ** n` takes a number as `n`.
-  - Number by number: `exp log sqrt abs sin cos erf floor round`, `clamp(x, low, high)`.
+  - Number by number: `exp log sqrt abs sin cos erf floor round`, `clamp(x, low, high)`, `smoothstep(low, high, x)`. The last two also take a plain number.
   - For neural networks: `relu`, `leakyRelu(x, 0.01)`, `elu`, `gelu`, `silu`, `softplus`, `sigmoid`, `tanh`, `dropout(x, rate, seed)`,
     `softmax` and `logSoftmax` for every row, and `crossEntropy(scores, labels)`, with the number of the right column for each row.
   - To one number: `sum`, `mean`, `max`, `min`. `sum(m, 0)` goes along direction 0, so it gives the sum of every column; -1 is the
     last direction. `argmax` gives the place of the largest, for a matrix one for every row.
+  - `cumsum(x)` adds up along the last direction, so each number becomes the sum of all up to it; `cumsum(m, 0)` goes along another one.
+    `topK(v, 5)` gives the places of the 5 largest numbers, the largest first; `take(v, places)` has the numbers.
+  - `einsum("bij,bjk->bik", a, b)` has a letter for every direction. Equal letters are multiplied, and those that are not behind
+    the arrow are added up. It is written out while compiling, as `permute`, `reshape`, `@` and so on.
+  - For pictures: `convolve(x, w, stride, padding)` goes over `x[picture, channel, y, x]` with filters `w[filter, channel, y, x]`; without the
+    first direction of `x`, it is one picture. `pool(x, 2)` takes the largest number of every square of 2 × 2, and `poolMean(x, 2)` the average.
   - `uniform(seed, 2, 3)` has random numbers from 0 to 1 and `normal(seed, 2, 3)` normally distributed ones, the same for a
     seed on every computer.
   - Moving: `transpose(m)`, `permute(c, 2, 0, 1)`, `join(a, b, direction)`, `take(m, [3, 0])` for some rows, `m.row(i)`,
@@ -520,7 +537,8 @@ Everything is statically typed:
     the first argument. It has the same type as that argument: an archetype, a matrix, an array of archetypes, or one number. A field
     with a `number` or a `half` is a setting, and stays as it is.
   - The ritual may use chants, asks, recursion and other rituals. It cannot wait or falter. Inside it, make new matrices rather
-    than change those that were used: `x = x + y`, not `x += y`. What a gradient cannot follow is an error or a doom, never a wrong result.
+    than change those that were used: `x = x + y`, not `x += y`. Single elements of a `float[]`, a matrix or a list of small vectors can take numbers that
+    learn, as in `out[i] = x * w`. What a gradient cannot follow is an error or a doom, never a wrong result.
   - `descend(net, g, rate)` takes a simple step. `adam(net, g, first, second, step, rate)` learns faster; after the rate may
     come how fast it forgets (0.9, 0.999), a tiny number against division by zero (1e-8) and the decay of weights (0).
   - To write your own optimizer, `transmute(net, g, (w, g) => w - rate * g)` applies a formula to every float of a net, with those at the same place in others like it.
@@ -534,6 +552,18 @@ Everything is statically typed:
     ```
 
     A formula works number by number. Adam written like this takes about 20 ms for a million weights, and the built-in one about 1 ms.
+  - `pack(m, 4)` makes a matrix with 4 bits for every number, or 8. It needs a sixth or a third of the memory (32 numbers of a column share a
+    scale), and its type is `packed`. `x @ p` and `take(p, rows)` work as before, `unpack(p)` makes a matrix again, and safetensors can save
+    it. One row at a time is even faster than with the matrix. What is inside cannot be changed or learn, but what comes before it can:
+
+    ```ts
+    archetype Light { up: packed, down: packed }
+    ritual think<B>(x: matrix, b: B): matrix { give relu(x @ b.up) @ b.down; } // for a Light, or for one with matrices
+    immortal light = evoke Light { up: pack(net.up, 4), down: pack(net.down, 4) };
+    ```
+  - A gradient keeps everything that was calculated until it has gone back over it. `recall(layer(net, x))` keeps only what goes into the
+    ritual, and calls it again on the way back. That takes about a third longer at most, and much less memory: 24 layers for 2048 rows need 190 MB
+    instead of 630 MB. The ritual has to give a vector or matrix, and do the same both times. Outside of a gradient it is an ordinary call.
   - `clip(g, 1)` makes a gradient smaller if it is longer than 1 as one long vector, and gives its length.
   - For transformers, with matrices of 2 or more directions:
     - `attention(q, k, v)` gives each row of `q` a mix of the rows of `v`, by how well it fits those of `k`. A fourth argument is a mask
@@ -551,6 +581,9 @@ Everything is statically typed:
   - `examples/suspension` has four materials of different weight and texture that push each other around without mixing: `ritual build
     examples/suspension/suspension.rit`, then `ritual serve examples/suspension`. Each cell is a `float4`, and the flow comes from multiplying matrices.
   - `examples/galaxy` lets two galaxies meet, on the graphics card, which also draws them: see [Chants of your own](#chants-of-your-own) and [Pictures](#pictures).
+  - `examples/candles` is a small world of triangles in which you walk with W A S D, look around with the mouse and light candles, with shadows from rays:
+    `ritual build examples/candles/candles.rit -gpu auto`, then `ritual serve examples/candles`. Its `page.js` is made to be copied: it gives a program the keys
+    and the mouse, see [Mouse and keyboard](#mouse-and-keyboard).
   - `examples/digits.rit` learns to read digits in a few seconds; `examples/neurons.rit` works out its gradients by hand.
 - **Sigils** give a meaning to operators:
 
@@ -598,7 +631,7 @@ Everything is statically typed:
   `substring`, `split`, `join` for words[], `String.fromCharCode`, `toUtf8` and `fromUtf8`, `imprint` and `reveal`.
 - **JSON:** `reveal` gives the type that the place asks for, and falters with words if the text does not fit it:
   `immortal gift: Gift = reveal(json, text) salvage (why) { … };` where `why` is for example `offerings[0]: 'weight' is missing`.
-  Every field of the archetype must be there and none may be `null`; others are ignored. Runes are written as their names.
+  Every field of the archetype must be there and none may be `null`; others are ignored. Glyphs are written as their names.
 - **`tell(x)`** prints. An archetype is printed as TOML, everything else as `console.log` does. A ritual of your own with that name
   takes its place.
 - **Archetypes in words:** `${value}`, `String(value)` and `"" + value` give the name of the archetype, and then its fields like TOML:
@@ -618,7 +651,7 @@ Everything is statically typed:
   are ignored. The fields must be `number`, `words`, `thuth` or runes. Another separator comes last:
   `reveal(csv, text, ";")`, or `"\t"`, `"|"`, `":"`. Mistakes come with line and column: `line 2, weight: expected number`.
 - The JavaScript for TOML and CSV is only part of the module if the program uses them.
-- **Several files:** `reveal` lets other files use a ritual, archetype, runes, enchantment, ward or top-level variable, and `summon` gets them:
+- **Several files:** `reveal` lets other files use a ritual, archetype, glyph, enchantment, ward or top-level variable, and `summon` gets them:
 
   ```ts
   // net.rit
@@ -690,15 +723,21 @@ Big matrix multiplications (`@`) and chants with `@gpu` can run on the graphics 
 | Service in a realm | `"accelerator": "off"` | `"auto"` | `"webgpu"` |
 | Go | | `host.Options{Accelerator: gpu.Default}` | and `AlwaysAccelerate: true` |
 
-- **What runs there:** multiplications of about 150 × 150 × 150 and more, and [chants of your own](#chants-of-your-own). Everything else stays on the processor, and so do lists that are too large for the card.
-  If the card fails, the processor does the work.
-- **"auto"** tries both twice for each size, and then takes the faster one.
-- **Results** can differ from those of the processor in the last digits, because the card adds in another order.
+- **What runs there:** multiplications of about 60 × 60 × 60 and more, and [chants of your own](#chants-of-your-own). What follows a multiplication goes there as well, such as `gelu(x @ w) + x`,
+  `softmax`, `transpose`, `permute`, `sum` along a direction or `attention`: every operation on whole vectors and matrices of floats. Small or single ones stay on the processor, and so do lists that are too large for the card.
+- **The program does not wait** for these operations. They are sent in batches, and their results stay on the card until the program needs a number of them, such as in `x[0, 0]`, `tell(x)` or `sum(x)`.
+  So a program is fastest if it does not look at results in between. `gradient`, `descend` and `adam` work there as well, also [through your own chants](#learning-through-chants).
+- **Your own chants** are sent without waiting too, once one has worked there. If one adds to a variable from outside, the program waits when it needs that variable, so it helps to look at totals late.
+  If the card then finds something that only the processor can do,
+  such as an index outside of a list, the processor takes the lists as they were and does the chants again, in order. So results are the same, but the error of such a chant may come after later lines of `tell`.
+- **If the card fails,** the processor does the work. If results get lost that were only there, the program stops with an error.
+- **"auto"** tries both a few times for each size of a multiplication, and then takes the faster one.
+- **Results** can differ from those of the processor in the last digits, because the card adds in another order. Numbers below 1e-38 become 0 there.
 - **Browsers** need a page that is cross-origin isolated, as for several cores. Node has no WebGPU, so `auto` uses the processor there.
 - **Go** uses no browser. It loads [wgpu-native](https://github.com/gfx-rs/wgpu-native/releases/tag/v27.0.4.0) 27.0.4, a library of 9 MB, into its own process: download it for your system and put
   `wgpu_native.dll`, `libwgpu_native.so` or `libwgpu_native.dylib` beside the program or into a folder in `PATH`, or set `WGPU_NATIVE_PATH` to the file. With `go run`, only the last two work.
   On Linux and macOS, build ritual with `CGO_ENABLED=0`. Only Windows is tested.
-- **Memory in Go:** nothing if it is off. All programs and services share one device, which takes about 90 MB on Windows with an Intel Iris Xe, plus room for the matrices, which is given back
+- **Memory in Go:** nothing if it is off. All programs and services share one device, which takes about 175 MB on Windows with an Intel Iris Xe, plus room for the matrices, which is given back
   10 seconds after the last use as far as the driver allows. It does not count for `memoryMB`.
 
 Milliseconds for n × n × n, copying included, on a laptop (i5-11320H with 4 cores, Iris Xe):
@@ -709,6 +748,9 @@ Milliseconds for n × n × n, copying included, on a laptop (i5-11320H with 4 co
 | 512 | 27 | 6 | 4 | 3 | 7 |
 | 1024 | 216 | 45 | 13 | 21 | 19 |
 | 2048 | 1750 | 326 | 93 | 153 | 110 |
+
+A transformer with 6 layers, 512 numbers for each of 256 tokens and 8 heads, on the same laptop in Go: 550 ms for all tokens with 4 cores, and 61 ms on the card. In Chrome it is 260 ms and 91 ms.
+A step of learning, with 3 million weights in 4 layers and 128 tokens: 184 ms with 4 cores and 37 ms on the card in Go, 100 ms and 70 ms in Chrome.
 
 ### Chants of your own
 
@@ -754,7 +796,7 @@ too, and the chant runs on the processor. If the reason is inside of a ritual th
 - **Rounds can add to any place** of a list of `float`, `int` or small vectors: `cells[where(p)] += p.mass` counts what is in each cell. If one
   round does that, no round may use the list in another way.
 - **It reads what no round changes.** To look at neighbours that change as well, read from one list and write into another.
-- **What fits:** `float`, `int`, `thuth`, runes, small vectors, `float4x4`, and archetypes of these; `ask`, chants inside, `Math` and rituals of yours.
+- **What fits:** `float`, `int`, `thuth`, glyphs, small vectors, `float4x4`, and archetypes of these; `ask`, chants inside, `Math` and rituals of yours.
 - **What does not:** words, tomes, spirits, new lists, `tell`, `doom`, `falter`, `banish` from the chant itself, rituals from JavaScript, and those
   that call themselves. Nor changes that a curse watches, or a ward that dooms.
 - **Numbers** have 64 bits and the graphics card has 32, so a field or list that a round uses has to hold `float` or `int`. A `number` that is only
@@ -767,6 +809,55 @@ too, and the chant runs on the processor. If the reason is inside of a ritual th
 - **How many lists:** at least 7, counting each one with archetypes as one list. If a chant uses more than the card allows, the processor does it.
 - Chants over a list or a range can go there, and `chant (mortal i = 0; i < n; i++)` if nothing else changes `i`. With `i += 4`, `out[i]` to
   `out[i + 3]` belong to a round.
+
+- **Rows and columns:** with one chant right inside of the other, as in `@gpu chant (immortal y := range(m.rows)) chant (immortal x := range(m.columns)) m[y, x] = ...`,
+  each `x` becomes a round of its own, because the card is only fast with thousands of them. That works if a round only changes `m[y, x]`, if the inner range is the same for every `y`,
+  and if there is nothing after the inner chant, no `banish` and no total. Otherwise, there is a round for each `y`.
+
+#### Learning through chants
+
+A `gradient` goes through chants with `@gpu` on the card too. The compiler writes a second shader for the way back, in which each round goes back over its own steps:
+
+```ts
+archetype Bump { at: float3, wide: float }
+
+ritual loss(b: Bump, places: float3[], wanted: float[]): number {
+  mortal sum = 0;
+  @gpu chant (immortal i, p of places) {
+    immortal d = p - b.at;
+    sum += (Math.exp(-(d @ d) * b.wide) - wanted[i]) ** 2;
+  }
+  give sum;
+}
+immortal g = gradient(loss(bump, places, wanted));
+```
+
+- Chants inside, `ask` and rituals of yours work. What is learned may come from variables and fields outside, or from lists of `float`, small vectors, `float4x4`
+  and archetypes. Rounds may work out one matrix from others, such as `turn @ bones[i]`. Results may go to totals and to lists of `float`, small vectors and archetypes.
+- **Lists that change:** a chant may read a list and change it, and what it reads may change later in the gradient. The card then keeps a copy of how it was before
+  the chant, until the way back is done. That takes memory for every such chant, so many steps over a large list need a lot of it.
+- A step of learning with chants like this takes 30 ms on the card and 245 ms on one core in Go, and 39 ms and 103 ms in the browser.
+
+#### Neighbours
+
+`neighbours` finds what is near a place without looking at everything, for liquids, flocks and the like:
+
+```ts
+immortal near = neighbours(places, 0.5);       // float3[] or float2[], and how far "near" is
+
+ritual step() {
+  near.renew(places);                          // after they have moved
+  @gpu chant (immortal i, p of places) {
+    mortal push = float3(0);
+    chant (immortal j of near.around(p)) ask (j !== i) push += p - places[j];
+    pushes[i] = push;
+  }
+}
+```
+
+- `around(place)` works with any place, and also with `map`, `filter`, `some` and the like. It includes the place itself if that is one of them.
+- The order of what it finds is not always the same on the card, so sums can differ in their last digits.
+- 100,000 places with 10 neighbours each, looked at anew, pushed and moved: 18 ms on the card, 556 ms on one core.
 
 ### Pictures
 
@@ -793,14 +884,94 @@ draw();
 
 - **Dots** are soft at the edge and add their light to what is there, so the order does not matter. `(0, 0)` is the upper left corner, and `wide` is
   at least 2 pixels. What is outside of the picture is left out.
+- **Shapes** have smooth edges, and cover what is there as much as the last number of the color says:
+
+  ```ts
+  sky.line(float2(10, 10), float2(90, 40), 3, gold);      // from, to, how wide, color
+  sky.circle(float2(50, 50), 20, gold);                   // with a number at the end only the edge, that wide
+  sky.rectangle(float2(10, 60), float2(80, 30), gold, 2); // the upper left corner and the size
+  sky.text(float2(20, 20), 24, "Moon: 12%\nStars: 9", gold);
+  sky.stamp(photo, float2(0, 0), float2(64, 64));         // another vision, as large as you like
+  sky.circle(float2(50, 50), 20, gold, "add");            // or "multiply", "lighten" or "cover"
+  ```
+- **Text** has the letters of ASCII, drawn as strokes, so that they fit every size. `sky.textWide("Moon", 24)` tells how wide it will be. For
+  other letters or fonts, draw them on a canvas in JavaScript and `stamp` that.
+- **Many shapes:** each one drawn on the card is a job of its own there. In a chant with `@gpu`, all lines, circles, rectangles and dots together
+  are only a few jobs, and look as if they were drawn one after the other: 300 big circles take 4 ms instead of 340 ms. `text`, `stamp`, `clear` and pixels
+  that get a color, as in `sky[y, x] *= 0.5`, can be among them. Chants inside may draw as many shapes as they like; if that number is not fixed, the card
+  counts them first.
+- **The processor does such a chant** if a round looks at the picture that the chant draws on, stamps more than 3 different pictures, or draws words that are more than
+  written ones, whole numbers and those from variables, lists and fields: `Math.round(x)` can be in a text, but `x / 3` cannot. There is a warning then.
+- **Smooth reading:** `photo.at(x, y)` is the color at any place, mixed from the 4 pixels around it. That is a texture: chants on the card can use it, for example
+  `@gpu chant (immortal y := range(sky.high)) chant (immortal x := range(sky.wide)) sky[y, x] = photo.at(x / 2, y / 2);`.
+- **Photos:** wherever a program expects a `vision`, JavaScript may give an `ImageBitmap`, `ImageData`, a canvas, `<img>` or `<video>`: `use(await createImageBitmap(file))`.
+  In Go it is any `image.Image`, and `host.Picture(value)` makes one of a vision. With files, `summon ritual read(path: words): vision falters words;` reads a
+  PNG, JPEG or GIF, and `write("sky.png", sky)` saves one, also as `.jpg`.
 - **Pixels:** `sky[y, x]` reads and changes one, as a `float4`. For effects over all of them, `chant (immortal i, c of sky.pixels)` has a round for each,
-  and `chant (immortal y := range(sky.high))` one for each row. A chant that adds dots cannot do anything else with the same picture.
+  and so do `chant (immortal y := range(sky.high)) chant (immortal x := range(sky.wide))` together. A chant that adds dots cannot do anything else with the same picture.
 - `sky.wide` and `sky.high` are its size. For another size, make another vision.
 - **`behold`** needs nothing on the other side: until there is a canvas, only the last picture is kept. `showOn` sets the size of the canvas,
   which must not be in use for something else. If pictures come faster than the page can show them, some are left out.
 - **In Go**, `host.Options{Behold: func(picture *image.RGBA) { }}` gets them, and `ritual run sky.rit -picture sky.png` saves the last one.
 - Looking at a pixel in between, or changing one without `@gpu`, brings the picture back from the card, which takes a few milliseconds.
-- There are no triangles or textures.
+
+#### Triangles
+
+`witness` finds which triangle is in front in every pixel. With a card, its own hardware for triangles does that, all of them in one go. The colors
+are up to you: a chant with `@gpu` looks at what was seen, with any lights and pictures you like.
+
+```ts
+immortal seen = vision(800, 600);
+immortal corners: float4[] = places.map(_ => float4(0)); // three after another are a triangle
+
+immortal camera = perspective(1, 800 / 600, 0.1, 100) @ lookAt(float3(0, 2, 8), float3(0), float3(0, 1, 0));
+@gpu chant (immortal i, p of places) corners[i] = camera @ float4(p, 1);
+seen.witness(corners);
+
+@gpu chant (immortal y := range(sky.high)) chant (immortal x := range(sky.wide)) {
+  immortal s = seen[y, x];
+  ask (s.x < 0) sky[y, x] = night;             // no triangle here
+  else {
+    immortal light = Math.max(normalize(share(normals, s)) @ sun, 0.1);
+    immortal at = share(textures, s);          // one float2 for each corner
+    sky[y, x] = photo.at(at.x * photo.wide, at.y * photo.high) * light;
+  }
+}
+```
+
+- **A pixel of `seen`** has the number of its triangle or -1, how much it has of the second and of the third corner, and how far away it is, from 0 to 1.
+  `share(list, s)` mixes what the three corners have in a list of numbers or small vectors.
+- Both sides of a triangle can be seen, and corners may be behind the camera. Each `witness` starts anew, so all triangles go into one list.
+- **Shadows:** witness the same triangles from the sun into another vision, and compare how far away they are.
+- At the edges, a few pixels may differ between the card and the processor. A picture can be up to 8192 pixels wide and high on the card.
+- 16,000 triangles in 640 × 480 pixels, moved, found and colored, took 4 ms on the card and 24 ms on one core.
+
+#### Rays
+
+`scene` sorts triangles so that rays find them quickly. That is for shadows, mirrors, light that comes from everywhere, or what is under the mouse:
+
+```ts
+immortal world = scene(corners);               // float3[], three after another are a triangle
+
+@gpu chant (immortal y := range(sky.high)) chant (immortal x := range(sky.wide)) {
+  immortal way = normalize(float3((x - 400) / 500, (300 - y) / 500, -1));
+  immortal s = world.trace(eye, way);          // like a pixel of witness(): triangle or -1, shares of two corners, how far
+  ask (s.x < 0) sky[y, x] = night;
+  else {
+    immortal at = eye + way * s.w;
+    immortal up = normalize(share(normals, s));
+    immortal light = world.blocked(at + up * 0.001, sun, 1000) ? 0.1 : Math.max(up @ sun, 0.1);
+    sky[y, x] = float4(light, light, light, 1);
+  }
+}
+```
+
+- `blocked(from, way, far)` only tells whether something is in between, which is faster. Start a bit above the triangle, or it is in its own way.
+- `world.move(corners)` moves the triangles, which takes 8 ms for 80,000 of them. `scene` itself takes about half a second for that many, on one core.
+- This does not use special hardware for rays, which WebGPU does not have. 640 × 480 pixels with a ray each and one more for the shadow, in a scene of 80,000 triangles:
+  8.5 ms on the card, 335 ms on one core.
+
+#### How fast
 
 Milliseconds in the browser for a picture of 1280 × 720 pixels: clearing it, dots that are 5 pixels wide, and showing it.
 
@@ -811,6 +982,30 @@ Milliseconds in the browser for a picture of 1280 × 720 pixels: clearing it, do
 | 500,000 | 195 | 28 |
 
 `examples/galaxy` draws its stars like that.
+
+### Mouse and keyboard
+
+They belong to the page, so a program summons them like anything else from JavaScript. Copy `examples/candles/page.js` next to your program:
+
+```ts
+summon ritual pressed(key: words): thuth from "./page.js";  // "w", "1", "up", "space", "shift"
+summon ritual mouse(): float2 from "./page.js";             // in pixels of the picture
+summon ritual dragged(): float2 from "./page.js";           // how far since the last time
+summon ritual clicked(): thuth from "./page.js";            // since the last time, without dragging
+summon ritual size(): float2 from "./page.js";              // how large the picture should be
+
+reveal ritual draw(seconds: float) { /* … */ behold(sky); }
+```
+
+The page starts it with `play(canvas, draw)`, which calls `draw` for every picture with the time since the last one:
+
+```js
+import { play } from "./page.js";
+import * as game from "./game.js";
+
+game.showOn(canvas);
+play(canvas, game.draw, 800); // at most 800 pixels wide; the browser stretches it
+```
 
 ## Go
 
@@ -828,7 +1023,7 @@ defer program.Close()
 result, err := program.Call(ctx, "fib", 20) // 6765.0
 ```
 
-- **Values:** numbers are `float64`, words and runes `string`, arrays `[]any` and archetypes `map[string]any`. Parameters of your
+- **Values:** numbers are `float64`, words and glyphs `string`, arrays `[]any` and archetypes `map[string]any`. Parameters of your
   functions, and arguments, can also have more precise types: `int`, `[]string`, or a struct for an archetype. `host.Convert`
   does the same for a result.
 - **Matrices:** a `float[]` or `half[]` is a `[]float32`, an `int[]` an `[]int32`, a `byte[]` a `[]byte`, a `tiny[]` an `[]int8`, and a matrix a `*host.Grid` or, if you ask for it, `[][]float32`. A `float3` is a `[]float32` or `[3]float32`, and a `float4x4` a `*host.Grid`.
@@ -908,7 +1103,7 @@ reveal ritual post(r: Join): Found falters Problem {
 - **Artifacts:** a `body: artifact` is a file. Its name comes from the header `Content-Disposition`, or else from the end of the path. An answer
   gets both headers, so the browser shows or saves it under its name. The type is what the sender says, so check it before you show uploads to others.
 - **Forms with files** (`multipart/form-data`): `archetype Form { title: words, cover: artifact, more: artifact[] }` as the body.
-- **Query:** `number`, `words`, `thuth`, runes and arrays of them. A `thuth` that is not there is `no`, and an array may be empty;
+- **Query:** `number`, `words`, `thuth`, glyphs and arrays of them. A `thuth` that is not there is `no`, and an array may be empty;
   everything else has to be there, once. Arrays take repeated names, and `ns=1,2` too unless they hold words. More names are ignored.
 - **Body:** read by its media type: `application/json` (also if there is none), `application/toml`, `text/csv` for arrays of archetypes,
   `application/x-www-form-urlencoded` like a query. Status 400 means that it does not fit, 415 that this type cannot be read.
@@ -920,7 +1115,7 @@ reveal ritual post(r: Join): Found falters Problem {
 
 | It may summon | if it was given |
 | --- | --- |
-| `ritual read(path: words): words falters words`, `write(path: words, text: words)` (or `byte[]` or `artifact` in both), `erase(path: words)`, `list(folder: words): words[]` | `files`: `"memory"`, or a folder; `readOnly` |
+| `ritual read(path: words): words falters words`, `write(path: words, text: words)` (or `byte[]`, `artifact` or `vision` in both), `erase(path: words)`, `list(folder: words): words[]` | `files`: `"memory"`, or a folder; `readOnly` |
 | `distant ritual send(to: words, r: Request): Response falters words` | `calls`: services, and real servers such as `https://example.com` |
 
 - **Nothing is there by default.** A service that summons something it was not given does not start.
@@ -954,7 +1149,7 @@ WebAssembly components, so `editors/zed/setup/component.go` wraps the compiled p
 
 The extension also has two themes, **Ritual Night** (dark) and **Ritual Dawn** (light), in `editors/zed/themes/ritual.json`.
 Pick one with `theme selector: toggle`. They work for every language, and color ritual's own words by meaning: `immortal`
-is gold, `mortal` is ash, `ritual`, `archetype` and `runes` are blood red.
+is gold, `mortal` is ash, `ritual`, `archetype`, `glyph` and `runes` are blood red.
 
 After changing `grammar.js`, run `npx tree-sitter-cli generate --abi 14` in its folder, repeat step 1 and rebuild the
 extension in Zed. After changing `extension.rit`, do the same.
@@ -1009,6 +1204,10 @@ IntelliJ start it by themselves.
 | `compiler/counters.go` | loops that only count: their index is an integer too, so `list[i]` is quick |
 | `compiler/gpu.go` | which chants with `@gpu` can run on the graphics card |
 | `compiler/shaders.go` | writes their shaders |
+| `compiler/backward.go`, `wayback.go` | gradients through them: the shader for the way back, and the program's part |
+| `compiler/redo.go`, `owed.go` | doing a chant again that the program did not wait for, and waiting for totals as late as possible |
+| `compiler/shapes.go` | shapes and text in order in chants with `@gpu` |
+| `compiler/floats.go` | `Math.sin`, `Math.exp` and others with 32 bits |
 | `compiler/cards.go` | when a program needs lists back from the graphics card |
 | `compiler/flows.go` | `range`, `map`, `filter`, `reduce` and their functions |
 | `realm/artifacts.go`, `host/artifact.go` | files in messages and forms |
@@ -1031,6 +1230,8 @@ IntelliJ start it by themselves.
 | `host/cores.go` | big multiplications on several cores |
 | `host/chants.go` | chants with `@gpu`: what the graphics card needs, and when it is faster |
 | `host/pictures.go` | what a program beholds |
+| `host/sent.go`, `gpu/sent.go` | chants that the program does not wait for |
+| `host/olds.go` | lists as they were before a chant, for gradients |
 | `host/cards.go` | the lists that are on the graphics card, and getting them back |
 | `gpu/`, `gpu/shader` | the graphics card for Go, and the shaders for both |
 | `compiler/webgpu.js` | the graphics card for JavaScript |

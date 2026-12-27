@@ -1,6 +1,7 @@
 package compiler
 
 import (
+	"fmt"
 	"math"
 	"slices"
 	"strconv"
@@ -33,15 +34,24 @@ import (
 
 type (
 	script struct {
-		code   string
-		words  int
-		inputs []*input
-		lists  []*listing
-		totals []*tally
-		alone  []int // words with the address of an archetype that must not be in a list
-		over   *Held // the list that the chant goes over, or nil if it counts
-		count  *For  // or this
-		step   int
+		code    string
+		words   int
+		inputs  []*input
+		lists   []*listing
+		totals  []*tally
+		columns []column
+		draw    string   // tells the host to draw triangles first
+		corners *listing // of those
+		alone   []int    // words with the address of an archetype that must not be in a list
+		over    *Held    // the list that the chant goes over, or nil if it counts
+		count   *For     // or this
+		step    int
+		starts  *listing  // where the notes of each round start, if their number is not fixed; see shapes.go
+		counts  *script   // counts them; there, "starts" is for the numbers
+		font    *listing  // the letters
+		stamps  []term    // the pictures
+		learns  *script   // for the way back of a gradient, or nil; see backward.go
+		back    *backward // if it is such a script itself
 	}
 	input struct {
 		x    Expr
@@ -49,6 +59,8 @@ type (
 		kind string // in WGSL, or "address"
 		word int
 		sure bool // no need to look whether it is a whole number
+
+		on, first int // on the way back: the word that says whether it has cells, and where its gradient goes
 	}
 	listing struct {
 		x      Expr
@@ -61,12 +73,20 @@ type (
 		write  bool
 		adds   bool        // rounds add to places that others add to as well
 		plain  bool        // it is used in other ways too
+		enters bool        // floats go into it, on the way back
+		moves  bool        // others may get into it before the way back, which then needs a copy
+		old    int         // on the way back, the word that says which copy of the host this is, or 0
+		vision Expr        // it has notes of shapes for this one, see shapes.go
+		room   int         // elements for each round, then
+		picks  Expr        // words from a field of the archetypes in this list
+		picked *Member     // which one
 		fields []*fieldUse // of archetypes
 	}
 	fieldUse struct {
 		index, at int
 		code      string // for the host
 		write     bool
+		reads     bool
 	}
 	tally struct {
 		x    Expr
@@ -84,7 +104,9 @@ type (
 		num   *float64
 		x     Expr // from outside
 		key   string
-		list  *listing // for one of its elements
+		list  *listing  // for one of its elements
+		cell  string    // on the way back
+		words []letters // see shapes.go
 	}
 	place struct {
 		term
@@ -97,60 +119,99 @@ type (
 		name  string
 		kind  string
 		gives *term
+		room  map[string]int // see shapes.go
 	}
 	shading struct {
-		c      *checker
-		r      *rounds
-		out    *script
-		depth  int
-		why    string
-		whyAt  Pos
-		lines  []string
-		names  int
-		vars   map[string]term
-		before map[string]Expr // values of hidden variables
-		self   string          // of the ritual
-		broken map[string]bool // numbers that are not always whole
-		again  bool
-		known  map[string]*routine
-		funcs  []string
-		kinds  []Type // archetypes that rounds make
-		held   map[*Held]term
-		loops  int
-		single map[string]Expr // archetypes from outside
-		shared map[string]bool // lists to which rounds add at the same time
+		c        *checker
+		r        *rounds
+		out      *script
+		depth    int
+		why      string
+		whyAt    Pos
+		lines    []string
+		names    int
+		vars     map[string]term
+		before   map[string]Expr // values of hidden variables
+		self     string          // of the ritual
+		broken   map[string]bool // numbers that are not always whole
+		again    bool
+		known    map[string]*routine
+		funcs    []string
+		kinds    []Type // archetypes that rounds make
+		held     map[*Held]term
+		loops    int
+		times    int             // how often this place comes up in a round, or 0 if that is not fixed
+		room     map[string]int  // elements for the notes of shapes, see shapes.go
+		single   map[string]Expr // archetypes from outside
+		shared   map[string]bool // lists to which rounds add at the same time
+		sets     map[string]bool // visions with pixels that get a color, and with shapes; see pixel
+		counting *script         // this only counts the shapes for that one
+		shadows  []string        // then, variables instead of places in lists
+
+		alone  bool              // chants in the chant stay as they are
+		inside map[localVar]bool // the variables of those
+
+		back    *backward // see backward.go
+		library string    // for that
 	}
 )
+
+// drawShader draws triangles for $hit: each pixel gets which one is in front, the shares of its
+// second and third corner, and how far away it is.
+const drawShader = `struct Corner { @builtin(position) at: vec4f, @location(0) @interpolate(flat) which: u32, @location(1) part: vec2f }
+@vertex fn corner(@builtin(vertex_index) i: u32) -> Corner {
+return Corner(corners[i], i / 3u, vec2f(select(0f, 1f, i % 3u == 1u), select(0f, 1f, i % 3u == 2u)));
+}
+@fragment fn pixel(c: Corner) -> @location(0) vec4f { return vec4f(f32(c.which), c.part, c.at.z); }
+`
 
 const (
 	elsewhere = "outside" // an archetype or list from outside
 	inList    = "part"    // an archetype in a list from outside; the code is its index
+	lettered  = "words"
 )
 
 // shade writes the shader for a chant. It gives nil if that is not possible.
 func (r *rounds) shade(loop Stmt, before []Stmt) *script {
-	broken, shared := map[string]bool{}, map[string]bool{}
+	broken, shared, alone := map[string]bool{}, map[string]bool{}, len(r.nests) == 0
 	for {
-		s := &shading{c: r.c, r: r, out: &script{words: 2}, vars: map[string]term{}, before: map[string]Expr{}, broken: broken, shared: shared,
-			known: map[string]*routine{}, held: map[*Held]term{}, single: map[string]Expr{}}
+		s := r.shading(broken, shared, alone)
 		s.chant(loop, before)
 		for _, l := range s.out.lists {
-			if l.adds && l.plain {
+			if l.adds && l.plain && !s.again {
 				s.cannot("a list to which rounds add and that they use in other ways" + toCard)
 			}
 			if l.adds && !shared[l.key] {
 				shared[l.key], s.again = true, true
 			}
 		}
+		if len(s.out.totals) > 0 && len(s.out.columns) > 0 { // those take memory for every round
+			alone = true
+			continue
+		}
 		if s.why != "" {
 			r.say(s.whyAt, s.why)
 			return nil
 		}
-		if !s.again {
+		if s.again {
+			continue
+		}
+		if broken[open] {
+			s.out.starts = s.own("$starts", Int+"[]", nil)
 			s.finish()
+			if s.out.counts = r.shapeCounter(loop, before, s.out, alone); s.out.counts == nil {
+				return nil
+			}
 			return s.out
 		}
+		s.finish()
+		return s.out
 	}
+}
+
+func (r *rounds) shading(broken, shared map[string]bool, alone bool) *shading {
+	return &shading{c: r.c, r: r, out: &script{words: 2}, vars: map[string]term{}, before: map[string]Expr{}, broken: broken, shared: shared, alone: alone,
+		known: map[string]*routine{}, held: map[*Held]term{}, single: map[string]Expr{}, times: 1, room: map[string]int{}, sets: map[string]bool{}}
 }
 
 func (s *shading) chant(loop Stmt, before []Stmt) {
@@ -171,7 +232,7 @@ func (s *shading) chant(loop Stmt, before []Stmt) {
 		s.out.over = &Held{exprBase: exprBase{T: l.X.typ()}}
 		list := s.list(term{kind: elsewhere, x: s.out.over, key: s.pathOf(l.X)}, l.X.typ())
 		list.plain = true
-		s.declare(l.Decl.Var, s.element(list, "n"))
+		s.declare(l.Decl.Var, s.read(list, "n"))
 		if l.Index != nil {
 			s.declare(l.Index.Var, term{code: "n", kind: "i32", fixed: true})
 		}
@@ -204,7 +265,14 @@ func (s *shading) chant(loop Stmt, before []Stmt) {
 		} else {
 			start = s.input(useVar(d.Var), "start", s.isWhole(d.Init))
 		}
-		i := term{code: "n", kind: "i32", fixed: true}
+		round := "n"
+		if !s.alone {
+			round = s.columns(d.Var, s.r.nests)
+			if round == "" {
+				s.alone, round = true, "n"
+			}
+		}
+		i := term{code: round, kind: "i32", fixed: true}
 		if by != 1 {
 			i = arith("*", i, number(float64(by)), true)
 		}
@@ -212,7 +280,24 @@ func (s *shading) chant(loop Stmt, before []Stmt) {
 			i = arith("+", start, i, true)
 		}
 		s.declare(d.Var, i)
-		s.stmt(l.Body)
+		body := l.Body
+		if !s.alone {
+			for i, n := range s.r.nests {
+				s.stmts(n.vars)
+				first := n.loop.Init.(*VarDecl).Decls[0]
+				from := s.expr(first.Init)
+				at := term{code: "p" + itoa(i), kind: "i32", fixed: true}
+				if n.step != 1 {
+					at = arith("*", at, number(float64(n.step)), true)
+				}
+				if from.num == nil || *from.num != 0 {
+					at = arith("+", from, at, true)
+				}
+				s.declare(first.Var, at)
+				body = n.loop.Body
+			}
+		}
+		s.stmt(body)
 	}
 }
 
@@ -277,22 +362,57 @@ func (s *shading) finish() {
 	for _, t := range s.kinds {
 		b.WriteString("struct " + s.kindOf(t) + " { ")
 		for i, f := range s.c.archetypes[string(t)].Fields {
-			b.WriteString("f" + itoa(i) + ": " + s.kindOf(f.Type) + ", ")
+			b.WriteString("m" + itoa(i) + ": " + s.kindOf(f.Type) + ", ")
+			if s.back != nil && isFloaty(s.kindOf(f.Type)) {
+				b.WriteString("k" + itoa(i) + ": " + cellKind(s.kindOf(f.Type)) + ", ")
+			}
 		}
 		b.WriteString("}\n")
+	}
+	if o.corners != nil {
+		b.WriteString("@group(0) @binding(" + itoa(2+len(o.lists)) + ") var drawn: texture_2d<f32>;\n" + strings.ReplaceAll(drawShader, "corners", o.corners.name))
 	}
 	for _, t := range o.totals {
 		b.WriteString("var<private> " + t.name + ": " + t.kind + ";\n")
 	}
+	notes := s.startNotes()
+	for _, l := range o.lists {
+		if l.vision != nil {
+			b.WriteString("var<private> " + l.name + "at: i32;\n")
+		}
+	}
+	if s.counting != nil {
+		for i, l := range s.counting.lists {
+			if l.vision != nil {
+				b.WriteString("var<private> m" + itoa(i) + "at: i32;\n")
+			}
+		}
+		b.WriteString(strings.Join(s.shadows, ""))
+	}
+	if s.back != nil {
+		b.WriteString("@group(0) @binding(" + itoa(2+len(o.lists)) + ") var<storage, read_write> tape: array<vec4u>;\n" + s.library)
+	}
 	for _, f := range s.funcs {
 		b.WriteString(f)
 	}
-	b.WriteString("fn turn(n: i32) {\n" + strings.Join(s.lines, "\n") + "\n}\n" +
-		"@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3u) {\n")
+	b.WriteString("fn turn(n: i32) {\n" + notes + strings.Join(s.lines, "\n") + "\n}\n" +
+		"@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3u")
+	if s.back != nil {
+		b.WriteString(", @builtin(num_workgroups) groups: vec3u")
+	}
+	b.WriteString(") {\n")
 	for _, l := range o.lists { // a layout only has the lists that something mentions
 		b.WriteString("_ = arrayLength(&" + l.name + ");\n")
 	}
-	b.WriteString("let n = u.first + id.x;\nif (n >= u.count || atomicLoad(&out.bad) != 0u) { return; }\nturn(i32(n));\n")
+	b.WriteString("let n = u.first + id.x;\nif (n >= u.count || atomicLoad(&out.bad) != 0u) { return; }\n")
+	if s.back != nil {
+		b.WriteString("slot = id.x;\nlots = groups.x * 64u;\nroom = arrayLength(&tape) / lots * 4u / 5u;\nbegin();\nturn(i32(n));\nif (atomicLoad(&out.bad) != 0u) { return; }\nsweep();\n")
+	} else {
+		b.WriteString("turn(i32(n));\n")
+	}
+	if s.counting != nil {
+		o.totals = nil
+	}
 	size, at := 0, 0
 	for _, t := range o.totals {
 		_, n := laneKind(t.kind)
@@ -310,7 +430,7 @@ func (s *shading) finish() {
 		}
 	}
 	b.WriteString("}\n")
-	o.code = b.String()
+	o.code = o.draw + b.String()
 
 	// An archetype that rounds read must not be one that they change.
 	for _, key := range slices.Sorted(mapsKeys(s.single)) {
@@ -377,7 +497,7 @@ func (s *shading) kindOf(t Type) string {
 		}
 		return "S" + itoa(i)
 	}
-	return "i32" // also runes
+	return "i32" // also glyphs
 }
 
 // codeOf says how the program stores a t.
@@ -455,7 +575,11 @@ func (p term) to(kind string) term {
 	if p.kind == kind {
 		return p
 	}
-	return term{code: p.as(kind), kind: kind, fixed: p.fixed, num: p.num}
+	out := term{code: p.as(kind), kind: kind, fixed: p.fixed, num: p.num}
+	if p.cell != "" && isFloaty(kind) {
+		out.cell = p.cellAs(kind)
+	}
+	return out
 }
 
 // narrow makes what a t can hold.
@@ -464,7 +588,7 @@ func (p term) narrow(t Type) term {
 	case Float:
 		return p.to("f32")
 	case Half:
-		return term{code: "quantizeToF16(" + p.as("f32") + ")", kind: "f32"}
+		return term{code: "quantizeToF16(" + p.as("f32") + ")", kind: "f32", cell: p.cell}
 	case Int:
 		return p.to("i32")
 	case Byte:
@@ -503,6 +627,7 @@ func (s *shading) at(pos Pos) {
 
 func (s *shading) emit(line string) { s.lines = append(s.lines, line) }
 
+// name makes a new name. The letter must not make one of a type with a number, such as f32.
 func (s *shading) name(letter string) string {
 	s.names++
 	return letter + itoa(s.names)
@@ -516,6 +641,11 @@ func (s *shading) keep(p term) term {
 	name := s.name("t")
 	s.emit("let " + name + " = " + p.code + ";")
 	p.code, p.fixed = name, true
+	if p.cell != "" {
+		name := s.name("c")
+		s.emit("let " + name + " = " + p.cell + ";")
+		p.cell = name
+	}
 	return p
 }
 
@@ -646,7 +776,7 @@ func (s *shading) input(x Expr, key string, whole bool) term {
 	} else if n > 1 {
 		code = kind + "(" + strings.Join(words, ", ") + ")"
 	}
-	return term{code: code, kind: kind, fixed: true}
+	return term{code: code, kind: kind, fixed: true, cell: s.cellOfInput(in)}
 }
 
 // list is a list from outside whose elements the card needs.
@@ -669,16 +799,25 @@ func (l *listing) sizeWord(i int) string { return "u.a" + itoa(l.word+i) }
 
 // element reads an element of a list.
 func (s *shading) element(l *listing, index string) term {
-	switch s.codeOf(l.elem) {
-	case "":
+	code := s.codeOf(l.elem)
+	if code == "" {
 		return term{code: index, kind: inList, list: l, fixed: true}
-	case "3":
-		return term{code: l.name + "[" + index + "].xyz", kind: "vec3f"}
+	}
+	at := l.name + "[" + index + "]"
+	if s.changes(l, -1) {
+		kind := map[string]string{"f": "f32", "h": "f32", "2": "vec2f", "3": "vec4f", "4": "vec4f"}[code]
+		if kind == "" {
+			kind = "i32"
+		}
+		at = s.shadow(l, "s", kind, at)
+	}
+	if code == "3" {
+		return term{code: at + ".xyz", kind: "vec3f"}
 	}
 	if l.elem == Boolean {
-		return term{code: "(" + l.name + "[" + index + "] != 0)", kind: "bool"}
+		return term{code: "(" + at + " != 0)", kind: "bool"}
 	}
-	return term{code: l.name + "[" + index + "]", kind: s.kindOf(l.elem)}
+	return term{code: at, kind: s.kindOf(l.elem)}
 }
 
 // fieldOf notes that the card needs a field of the archetypes in a list.
@@ -701,30 +840,40 @@ func (s *shading) fieldOf(l *listing, index int) *fieldUse {
 }
 
 // wordOf is part of a field. The layout comes later, when all chants are known; see layoutOf.
-func (l *listing) wordOf(index string, f *fieldUse, lane int) string {
+func (s *shading) wordOf(l *listing, index string, f *fieldUse, lane int) string {
 	at := l.name + "[" + index + " * " + l.name + "s + " + l.name + "f" + itoa(f.index)
 	if lane > 0 {
 		at += " + " + itoa(lane)
 	}
-	return at + "]"
+	at += "]"
+	if s.changes(l, f.index) {
+		return s.shadow(l, "f"+itoa(f.index)+"l"+itoa(lane), "u32", at)
+	}
+	return at
 }
 
 // fieldRead reads a field of an archetype in a list.
 func (s *shading) fieldRead(p term, index int) term {
 	f := s.fieldOf(p.list, index)
-	kind := s.kindOf(s.c.archetypes[string(p.list.elem)].Fields[index].Type)
+	f.reads = true
+	t := s.c.archetypes[string(p.list.elem)].Fields[index].Type
+	kind, cell := s.kindOf(t), ""
+	if s.back != nil && (t == Float || t.isFixed()) {
+		p.code = s.keep(term{code: p.code, kind: "i32"}).code
+		cell = s.fieldCells(p, index, kind)
+	}
 	if kind == "bool" {
-		return term{code: "(" + p.list.wordOf(p.code, f, 0) + " != 0u)", kind: kind}
+		return term{code: "(" + s.wordOf(p.list, p.code, f, 0) + " != 0u)", kind: kind}
 	}
 	scalar, n := laneKind(kind)
 	var words []string
 	for i := range n {
-		words = append(words, "bitcast<"+scalar+">("+p.list.wordOf(p.code, f, i)+")")
+		words = append(words, "bitcast<"+scalar+">("+s.wordOf(p.list, p.code, f, i)+")")
 	}
 	if n == 1 {
-		return term{code: words[0], kind: kind}
+		return term{code: words[0], kind: kind, cell: cell}
 	}
-	return term{code: kind + "(" + strings.Join(words, ", ") + ")", kind: kind}
+	return term{code: kind + "(" + strings.Join(words, ", ") + ")", kind: kind, cell: cell}
 }
 
 // total is something from outside to which every round adds.
@@ -735,6 +884,9 @@ func (s *shading) total(x Expr, key string) place {
 		if !s.broken[number] {
 			kind = "i32"
 		}
+	}
+	if s.back != nil { // see addBack
+		return place{term: term{kind: kind, x: x, key: key}, total: true}
 	}
 	for _, t := range s.out.totals {
 		if t.key == key {
@@ -787,6 +939,10 @@ func (s *shading) stmt(x Stmt) {
 		s.stmts(x.Body)
 		s.emit("}")
 	case *If:
+		if by, ok := x.Cond.(*Call); ok && by.Builtin == "$onCard" {
+			s.stmt(x.Then)
+			return
+		}
 		s.emit("if (" + s.expr(x.Cond).truth() + ") {")
 		s.stmt(x.Then)
 		if x.Else != nil {
@@ -795,11 +951,14 @@ func (s *shading) stmt(x Stmt) {
 		}
 		s.emit("}")
 	case *While:
-		s.loop(x.Cond, nil, x.Body)
+		s.loop(x.Cond, nil, x.Body, 0)
 	case *DoWhile:
 		s.emit("loop {")
 		s.loops++
+		times := s.times
+		s.times = 0
 		s.block(x.Body)
+		s.times = times
 		s.loops--
 		s.emit("continuing {")
 		s.emit("break if !" + s.keep(term{code: s.expr(x.Cond).truth(), kind: "bool"}).code + ";")
@@ -814,7 +973,7 @@ func (s *shading) stmt(x Stmt) {
 			if x.Post != nil {
 				s.stmt(&ExprStmt{x.Post})
 			}
-		}, x.Body)
+		}, x.Body, turnsOf(x))
 		s.emit("}")
 	case *ForOf:
 		if x.As != nil {
@@ -828,14 +987,17 @@ func (s *shading) stmt(x Stmt) {
 		}
 		l := s.list(p, x.X.typ())
 		l.plain = true
-		i := s.name("i")
+		i := s.name("n")
 		s.emit("for (var " + i + " = 0; " + i + " < " + l.sizeWord(0) + "; " + i + "++) {")
-		s.declare(x.Decl.Var, s.keep(s.element(l, i)))
+		s.declare(x.Decl.Var, s.keep(s.read(l, i)))
 		if x.Index != nil {
 			s.declare(x.Index.Var, term{code: i, kind: "i32"})
 		}
 		s.loops++
+		times := s.times
+		s.times = 0
 		s.stmt(x.Body)
+		s.times = times
 		s.loops--
 		s.emit("}")
 	case *Return:
@@ -854,13 +1016,16 @@ func (s *shading) stmt(x Stmt) {
 	}
 }
 
-func (s *shading) loop(cond Expr, after func(), body Stmt) {
+func (s *shading) loop(cond Expr, after func(), body Stmt, turns int) {
 	s.emit("loop {")
 	if cond != nil {
 		s.emit("if (!" + s.keep(term{code: s.expr(cond).truth(), kind: "bool"}).code + ") { break; }")
 	}
 	s.loops++
+	times := s.times
+	s.times = min(times*turns, mostNotes)
 	s.block(body)
+	s.times = times
 	s.loops--
 	if after != nil {
 		s.emit("continuing {")
@@ -877,7 +1042,7 @@ func (s *shading) declare(v *Var, p term) {
 	}
 	k := s.key(v)
 	switch {
-	case p.kind == elsewhere, p.kind == inList, strings.HasPrefix(p.kind, "S"):
+	case p.kind == elsewhere, p.kind == inList, p.kind == lettered, strings.HasPrefix(p.kind, "S"):
 		if p.kind == inList {
 			p = s.keep(p)
 		}
@@ -891,7 +1056,12 @@ func (s *shading) declare(v *Var, p term) {
 	}
 	name := s.name("v")
 	s.emit("var " + name + ": " + kind + " = " + p.as(kind) + ";")
-	s.vars[k] = term{code: name, kind: kind}
+	made := term{code: name, kind: kind}
+	if s.back != nil && isFloaty(kind) {
+		made.cell = "k" + name
+		s.emit("var k" + name + ": " + cellKind(kind) + " = " + p.cellAs(kind) + ";")
+	}
+	s.vars[k] = made
 }
 
 // numberKind returns the kind of a number that gets the value p.
@@ -931,9 +1101,12 @@ func (s *shading) give(x *Return) {
 		return
 	}
 	if r.kind == "number" {
-		s.emit("return " + p.as(s.numberKind("gives "+s.self, p)) + ";")
+		kind := s.numberKind("gives "+s.self, p)
+		s.cellsOf(p, kind)
+		s.emit("return " + p.as(kind) + ";")
 		return
 	}
+	s.cellsOf(p, r.kind)
 	s.emit("return " + p.as(r.kind) + ";")
 }
 
@@ -956,6 +1129,9 @@ func (s *shading) value(e Expr) term {
 	}
 	if h, ok := e.(*Held); ok {
 		return s.held[h]
+	}
+	if e.typ() == String {
+		return term{kind: lettered, words: s.wording(e), fixed: true}
 	}
 	if call := sigilOf(e); call != nil {
 		if b, ok := e.(*Binary); ok && b.Op == ">" {
@@ -984,7 +1160,10 @@ func (s *shading) value(e Expr) term {
 		case e.Op == "~":
 			return term{code: "(~" + x.as("i32") + ")", kind: "i32"}
 		case e.Op == "-" && x.kind == "mat4x4f":
-			return term{code: "(" + x.code + " * -1f)", kind: x.kind}
+			return s.arith("*", x, number(-1), false)
+		case e.Op == "-" && x.cell != "":
+			x = s.keep(x)
+			return term{code: "(-" + x.code + ")", kind: x.kind, cell: s.link(x.kind, x, "-1f", term{}, "")}
 		case e.Op == "-":
 			return term{code: "(-" + x.code + ")", kind: x.kind}
 		}
@@ -1007,6 +1186,9 @@ func (s *shading) value(e Expr) term {
 		p := s.placeOf(e)
 		if p.list != nil {
 			p.list.plain = true
+			if p.kind != inList {
+				return s.read(p.list, p.key)
+			}
 		}
 		return s.load(p)
 	case *Member:
@@ -1020,7 +1202,11 @@ func (s *shading) value(e Expr) term {
 		fields := s.c.archetypes[string(e.T)].Fields
 		sorted := make([]string, len(fields))
 		for i, f := range e.Fields {
-			sorted[f.Index] = got[i].as(s.kindOf(fields[f.Index].Type))
+			kind := s.kindOf(fields[f.Index].Type)
+			sorted[f.Index] = got[i].as(kind)
+			if s.back != nil && isFloaty(kind) {
+				sorted[f.Index] += ", " + got[i].cellAs(kind)
+			}
 		}
 		kind, name := s.kindOf(e.T), s.name("v")
 		s.emit("var " + name + " = " + kind + "(" + strings.Join(sorted, ", ") + ");")
@@ -1076,21 +1262,36 @@ func (s *shading) either(cond string, a, b term, first, second []string) term {
 	if a.kind != b.kind {
 		l, r = a.as(kind), b.as(kind)
 	}
+	cells := a.cell+b.cell != "" && isFloaty(kind)
 	if len(first)+len(second) == 0 && !strings.Contains(l+r, "(") && !strings.Contains(l+r, "[") {
-		return term{code: "select(" + r + ", " + l + ", " + cond + ")", kind: a.kindWith(kind), list: a.list}
+		out := term{code: "select(" + r + ", " + l + ", " + cond + ")", kind: a.kindWith(kind), list: a.list}
+		if cells {
+			out.cell = "select(" + b.cellAs(kind) + ", " + a.cellAs(kind) + ", " + cond + ")"
+		}
+		return out
 	}
-	name := s.name("t")
+	name, cell := s.name("t"), ""
 	s.emit("var " + name + ": " + kind + ";")
+	if cells {
+		cell = s.name("c")
+		s.emit("var " + cell + ": " + cellKind(kind) + ";")
+	}
 	s.emit("if (" + cond + ") {")
 	s.lines = append(s.lines, first...)
 	s.emit(name + " = " + l + ";")
+	if cells {
+		s.emit(cell + " = " + a.cellAs(kind) + ";")
+	}
 	if len(second) > 0 || r != "" {
 		s.emit("} else {")
 		s.lines = append(s.lines, second...)
 		s.emit(name + " = " + r + ";")
+		if cells {
+			s.emit(cell + " = " + b.cellAs(kind) + ";")
+		}
 	}
 	s.emit("}")
-	return term{code: name, kind: a.kindWith(kind), list: a.list, fixed: true, temp: a.temp}
+	return term{code: name, kind: a.kindWith(kind), list: a.list, fixed: true, temp: a.temp, cell: cell}
 }
 
 func (p term) kindWith(kind string) string {
@@ -1137,7 +1338,7 @@ func (s *shading) binary(e *Binary) term {
 		return q
 	}
 	sides := s.all([]Expr{e.L, e.R})
-	return arith(op, sides[0], sides[1], e.From == Int)
+	return s.arith(op, sides[0], sides[1], e.From == Int)
 }
 
 // quotient divides whole numbers without a fraction, if e is a division of two.
@@ -1268,9 +1469,9 @@ func (s *shading) member(e *Member) term {
 	switch {
 	case e.Flow != nil:
 		return s.flow(e.Flow)
-	case e.Rune >= 0:
-		v := float64(e.Rune)
-		return term{code: itoa(e.Rune), kind: "i32", fixed: true, num: &v}
+	case e.Glyph >= 0:
+		v := float64(e.Glyph)
+		return term{code: itoa(e.Glyph), kind: "i32", fixed: true, num: &v}
 	}
 	x := s.expr(e.X)
 	if e.Lanes != nil {
@@ -1282,7 +1483,15 @@ func (s *shading) member(e *Member) term {
 		if len(lanes) > 1 {
 			kind = "vec" + itoa(len(lanes)) + "f"
 		}
-		return term{code: x.code + "." + lanes, kind: kind}
+		out := term{code: x.code + "." + lanes, kind: kind}
+		if x.cell != "" {
+			if strings.HasSuffix(x.cell, ")") { // of an input or a choice
+				x = s.keep(x)
+				out.code = x.code + "." + lanes
+			}
+			out.cell = x.cell + "." + lanes
+		}
+		return out
 	}
 	if x.kind == "mat4x4f" {
 		if e.Name == "length" {
@@ -1294,7 +1503,7 @@ func (s *shading) member(e *Member) term {
 		return s.fieldRead(x, e.Field)
 	}
 	if e.Field >= 0 && x.kind != elsewhere {
-		return term{code: x.code + ".f" + itoa(e.Field), kind: s.kindOf(s.c.archetypes[string(e.X.typ())].Fields[e.Field].Type)}
+		return s.part(x, e)
 	}
 	own := *e
 	own.X, own.As = x.x, ""
@@ -1312,13 +1521,27 @@ func (s *shading) member(e *Member) term {
 	return s.input(&own, key, s.isWhole(&own))
 }
 
+// part is a field of an archetype that a round made.
+func (s *shading) part(x term, e *Member) term {
+	i := itoa(e.Field)
+	out := term{code: x.code + ".m" + i, kind: s.kindOf(s.c.archetypes[string(e.X.typ())].Fields[e.Field].Type)}
+	if s.back != nil && isFloaty(out.kind) {
+		out.cell = x.code + ".k" + i
+	}
+	return out
+}
+
 // placeOf works out where an element is, or a lane.
 func (s *shading) placeOf(e *Index) place {
 	t := e.X.typ()
 	indices := append([]Expr{e.I}, e.More...)
 	if t.isFixed() { // a float4x4, which nothing can change
 		all := s.all(append([]Expr{e.X}, indices...))
-		return place{term: term{code: all[0].code + "[" + checked(all[1], "4") + "][" + checked(all[2], "4") + "]", kind: "f32"}}
+		row, column, cell := checked(all[1], "4"), checked(all[2], "4"), ""
+		if all[0].cell != "" {
+			cell = "spotOf(" + all[0].cell + ", " + row + ", " + column + ")"
+		}
+		return place{term: term{code: all[0].code + "[" + row + "][" + column + "]", kind: "f32", cell: cell}}
 	}
 	x := s.expr(e.X)
 	if x.kind != elsewhere {
@@ -1369,11 +1592,15 @@ func (s *shading) load(p place) term {
 	case p.field != nil:
 		return s.fieldRead(p.term, p.field.index)
 	case p.lane != "":
-		return term{code: p.code + "." + p.lane, kind: "f32"}
+		out := term{code: p.code + "." + p.lane, kind: "f32"}
+		if p.cell != "" {
+			out.cell = p.cell + "." + p.lane
+		}
+		return out
 	case p.kind == inList:
 		return term{code: p.code, kind: inList, list: p.list}
 	}
-	return term{code: p.code, kind: p.kind, fixed: p.fixed}
+	return term{code: p.code, kind: p.kind, fixed: p.fixed, cell: p.cell}
 }
 
 // ---- Changes ----
@@ -1412,7 +1639,7 @@ func (s *shading) target(e Expr) place {
 			s.single[x.key] = x.x
 			return s.total(&own, x.key+"."+e.Name)
 		}
-		return place{term: term{code: x.code + ".f" + itoa(e.Field), kind: s.kindOf(s.c.archetypes[string(e.X.typ())].Fields[e.Field].Type)}}
+		return place{term: s.part(x, e)}
 	case *Index:
 		p := s.placeOf(e)
 		if p.list == nil {
@@ -1427,6 +1654,14 @@ func (s *shading) target(e Expr) place {
 	return place{term: s.cannot("this change" + onCard)}
 }
 
+// spot is a place in a list.
+func (s *shading) spot(to place) string {
+	if s.changes(to.list, -1) { // element made that
+		return to.list.name + "s"
+	}
+	return to.list.name + "[" + to.key + "]"
+}
+
 // store puts a value where target said.
 func (s *shading) store(to place, p term) {
 	if to.number != "" {
@@ -1436,7 +1671,7 @@ func (s *shading) store(to place, p term) {
 	case to.field != nil:
 		kind := s.kindOf(s.c.archetypes[string(to.list.elem)].Fields[to.field.index].Type)
 		_, n := laneKind(kind)
-		word := func(i int, code string) { s.emit(to.list.wordOf(to.code, to.field, i) + " = " + code + ";") }
+		word := func(i int, code string) { s.emit(s.wordOf(to.list, to.code, to.field, i) + " = " + code + ";") }
 		switch {
 		case kind == "mat4x4f":
 			s.cannot("changing a float4x4 inside of an archetype" + onCard)
@@ -1453,9 +1688,12 @@ func (s *shading) store(to place, p term) {
 			}
 		}
 	case to.lane != "" && to.list != nil:
-		s.emit(to.list.name + "[" + to.key + "]." + to.lane + " = " + p.as("f32") + ";")
+		s.emit(s.spot(to) + "." + to.lane + " = " + p.as("f32") + ";")
 	case to.lane != "":
 		s.emit(to.code + "." + to.lane + " = " + p.as("f32") + ";")
+		if to.cell != "" {
+			s.emit(to.cell + "." + to.lane + " = " + p.cellAs("f32") + ";")
+		}
 	case to.list != nil:
 		code := p.as(to.kind)
 		switch {
@@ -1466,9 +1704,12 @@ func (s *shading) store(to place, p term) {
 		case to.kind == "vec3f":
 			code = "vec4f(" + code + ", 0f)"
 		}
-		s.emit(to.list.name + "[" + to.key + "] = " + code + ";")
+		s.emit(s.spot(to) + " = " + code + ";")
 	default:
 		s.emit(to.code + " = " + p.as(to.kind) + ";")
+		if to.cell != "" {
+			s.emit(to.cell + " = " + p.cellAs(to.kind) + ";")
+		}
 	}
 }
 
@@ -1504,6 +1745,10 @@ func (s *shading) scatter(to place, target Expr, op string, alone bool, get func
 	}
 	if at, ok := target.(*Index); ok && at.adds {
 		l.adds = true
+	}
+	if s.counting != nil && !s.changes(l, -1) { // nobody reads it
+		get()
+		return true
 	}
 	if !s.shared[l.key] {
 		return false
@@ -1546,12 +1791,22 @@ func (s *shading) assign(e *Assign, want bool) term {
 	if e.Swap != nil {
 		return s.flow(e.Swap)
 	}
+	if s.pixel(e.Target, e.Op, want || e.Call != nil, func() term { return s.expr(e.Value) }) {
+		return term{}
+	}
 	to := s.target(e.Target)
 	if to.total {
+		if s.back != nil {
+			s.addBack(to.x, to.key, to.lane, e.Op, s.expr(e.Value))
+			return term{}
+		}
 		s.add(to, e.Op, s.expr(e.Value))
 		return term{}
 	}
-	if s.scatter(to, e.Target, e.Op, !want && e.Call == nil, func() term { return s.expr(e.Value) }) {
+	if s.enters(to, e.Op, e.Call != nil || want) {
+		return s.enterList(to, e.Op, s.expr(e.Value))
+	}
+	if s.back == nil && s.scatter(to, e.Target, e.Op, !want && e.Call == nil, func() term { return s.expr(e.Value) }) {
 		return term{}
 	}
 	var p term
@@ -1559,17 +1814,20 @@ func (s *shading) assign(e *Assign, want bool) term {
 	case e.Op == "":
 		p = s.expr(e.Value)
 	case e.Call != nil:
-		s.held[e.Call.Args[0].(*Held)] = s.keep(s.load(to))
+		s.held[e.Call.Args[0].(*Held)] = s.keep(s.there(to))
 		p = s.expr(e.Call)
 	default:
-		sides := s.several(func() term { return s.load(to) }, func() term { return s.expr(e.Value) })
-		p = arith(e.Op, sides[0], sides[1], e.Target.as() == Int)
+		sides := s.several(func() term { return s.there(to) }, func() term { return s.expr(e.Value) })
+		p = s.arith(e.Op, sides[0], sides[1], e.Target.as() == Int)
 	}
 	p = p.narrow(e.Target.as())
-	if want {
+	if want || s.back != nil && to.list != nil {
 		p = s.keep(p)
 	}
 	s.store(to, p)
+	if s.back != nil && to.list != nil {
+		s.enterList(to, "", p)
+	}
 	return p
 }
 
@@ -1577,22 +1835,32 @@ func (s *shading) update(e *Update, want bool) term {
 	if e.Swap != nil {
 		return s.flow(e.Swap)
 	}
+	if s.pixel(e.Target, e.Op, want, func() term { return number(1) }) {
+		return term{}
+	}
 	to := s.target(e.Target)
+	if s.back != nil && to.total || s.enters(to, e.Op, want) { // one more changes nothing
+		return term{}
+	}
 	if to.total {
 		s.add(to, e.Op, number(1))
 		return term{}
 	}
-	if s.scatter(to, e.Target, e.Op, !want, func() term { return number(1) }) {
+	if s.back == nil && s.scatter(to, e.Target, e.Op, !want, func() term { return number(1) }) {
 		return term{}
 	}
-	old := s.load(to)
+	old := s.there(to)
 	if want {
 		old = s.keep(old)
 	}
-	p := arith(e.Op, old, number(1), e.Target.as() == Int).narrow(e.Target.as())
+	p := s.arith(e.Op, old, number(1), e.Target.as() == Int).narrow(e.Target.as())
 	if want && e.Prefix {
 		p = s.keep(p)
 		old = p
+	}
+	if s.back != nil && to.list != nil {
+		p = s.keep(p)
+		s.enterList(to, "", p)
 	}
 	s.store(to, p)
 	return old
@@ -1619,6 +1887,28 @@ func (s *shading) call(e *Call) term {
 			return s.cannot("making a float4x4 of a matrix" + onCard)
 		}
 		return s.pack(e.T, e.Args)
+	case "$swap":
+		if s.back != nil {
+			return s.cannot(noWay)
+		}
+		if s.counting != nil {
+			return s.cannot("this" + onCard)
+		}
+		args := s.all(e.Args)
+		l := s.list(args[0], e.Args[0].typ())
+		l.write, l.adds = true, true
+		return s.keep(term{code: "bitcast<i32>(atomicExchange(&" + l.name + "[" + args[1].to("i32").code + "], bitcast<u32>(" + args[2].to("i32").code + ")))", kind: "i32"})
+	case "$hit":
+		if s.back != nil {
+			return s.cannot(noWay)
+		}
+		args := s.all(e.Args)
+		l := s.list(args[0], e.Args[0].typ())
+		l.plain = true
+		// The host draws before the rounds: it needs the words with the size, and where the corners are.
+		s.out.draw = fmt.Sprintf("// draw %s %s %d\n", strings.TrimPrefix(args[3].code, "u.a"), strings.TrimPrefix(args[4].code, "u.a"), slices.Index(s.out.lists, l))
+		s.out.corners = l
+		return term{code: "textureLoad(drawn, vec2i(" + args[1].to("i32").code + ", " + args[2].to("i32").code + "), 0)", kind: "vec4f"}
 	case "isNaN":
 		return term{code: "isNone(" + s.expr(e.Args[0]).as("f32") + ")", kind: "bool"}
 	}
@@ -1628,28 +1918,53 @@ func (s *shading) call(e *Call) term {
 // pack makes a small vector or a float4x4 of its parts.
 func (s *shading) pack(t Type, parts []Expr) term {
 	kind := s.kindOf(t)
-	var code []string
+	var code, cells []string
+	some := false
 	for _, p := range s.all(parts) {
+
 		if !isVector(p.kind) && p.kind != kind {
 			p = p.to("f32")
 		}
 		code = append(code, p.code)
+		cells = append(cells, p.cellAs(p.kind))
+		some = some || p.cell != ""
 	}
-	return term{code: kind + "(" + strings.Join(code, ", ") + ")", kind: kind}
+	out := term{code: kind + "(" + strings.Join(code, ", ") + ")", kind: kind}
+	switch {
+	case some && len(cells) == 1 && kind == "mat4x4f":
+		out.cell = cells[0]
+	case some && kind == "mat4x4f":
+		if len(cells) == 16 {
+			for i := range 4 {
+				cells[i] = "vec4u(" + strings.Join(cells[4*i:4*i+4], ", ") + ")"
+			}
+		}
+		out = s.keep(out)
+		out.cell = s.name("c")
+		s.emit("let " + out.cell + " = four(" + strings.Join(cells[:4], ", ") + ");")
+	case some:
+		out.cell = cellKind(kind) + "(" + strings.Join(cells, ", ") + ")"
+	}
+	return out
 }
 
 func (s *shading) math(e *Call, name string) term {
+	if name == "floor" || name == "trunc" {
+		if out, ok := s.divided(e, name); ok {
+			return out
+		}
+	}
+	return s.through(name, s.all(e.Args), func(args []term) term { return mathTerm(name, args) })
+}
+
+func (s *shading) divided(e *Call, name string) (term, bool) {
 	if name == "floor" {
-		if q, ok := s.quotient(e.Args[0], "below"); ok {
-			return q
-		}
+		return s.quotient(e.Args[0], "below")
 	}
-	if name == "trunc" {
-		if q, ok := s.quotient(e.Args[0], "over"); ok {
-			return q
-		}
-	}
-	args := s.all(e.Args)
+	return s.quotient(e.Args[0], "over")
+}
+
+func mathTerm(name string, args []term) term {
 	whole := !slices.ContainsFunc(args, func(p term) bool { return p.kind != "i32" })
 	switch name {
 	case "floor", "ceil", "trunc", "round":
@@ -1695,6 +2010,15 @@ func (s *shading) lanes(e *Call, name string) term {
 	if e.T != Number {
 		kind = s.kindOf(e.T)
 	}
+	get := func(args []term) term { return laneTerm(name, kind, args) }
+	if name == "clamp" && args[0].cell+args[1].cell+args[2].cell != "" {
+		low := s.through("max", args[:2], func(args []term) term { return laneTerm("max", kind, args) })
+		return s.through("min", []term{low, args[2]}, func(args []term) term { return laneTerm("min", kind, args) })
+	}
+	return s.through(name, args, get)
+}
+
+func laneTerm(name, kind string, args []term) term {
 	switch {
 	case name == "clamp":
 		return term{code: "min(max(" + args[0].as(kind) + ", " + args[1].as(kind) + "), " + args[2].as(kind) + ")", kind: kind}
@@ -1711,6 +2035,9 @@ func (s *shading) lanes(e *Call, name string) term {
 
 // enter calls a ritual, and writes it if there is none yet for such arguments.
 func (s *shading) enter(f *Func, args []term) term {
+	if s.drawn(f, args) {
+		return term{}
+	}
 	id := f.Name + " " + itoa(f.Pos.File) + ":" + itoa(f.Pos.Line) + ":" + itoa(f.Pos.Col) + f.charm
 	var given []string
 	for _, p := range args {
@@ -1729,11 +2056,20 @@ func (s *shading) enter(f *Func, args []term) term {
 			}
 		default:
 			given = append(given, p.code)
+			if s.back != nil && isFloaty(p.kind) {
+				given = append(given, p.cellAs(p.kind))
+			}
 		}
 	}
 	r := s.known[id]
 	if r == nil {
 		r = s.routine(id, f, args)
+	}
+	for name, n := range r.room {
+		if s.times == 0 {
+			s.opens()
+		}
+		s.room[name] = min(s.room[name]+n*s.times, mostNotes)
 	}
 	call := r.name + "(" + strings.Join(given, ", ") + ")"
 	if r.kind == "" || r.gives == nil || r.gives.kind == elsewhere {
@@ -1760,19 +2096,19 @@ func (s *shading) enter(f *Func, args []term) term {
 	if r.gives.kind == inList {
 		return term{code: name, kind: inList, list: r.gives.list, fixed: true}
 	}
-	return term{code: name, kind: kind, fixed: true}
+	return term{code: name, kind: kind, fixed: true, cell: s.cellOfResult(kind)}
 }
 
 func (s *shading) routine(id string, f *Func, args []term) *routine {
-	r := &routine{name: s.name("f"), kind: ""}
+	r := &routine{name: s.name("r"), kind: ""}
 	if f.Result == Number {
 		r.kind = "number"
 	} else if f.Result != Void {
 		r.kind = s.kindOf(f.Result)
 	}
 	s.known[id] = r
-	self, loops := s.self, s.loops
-	s.self, s.loops = id, 0
+	self, loops, times, room := s.self, s.loops, s.times, s.room
+	s.self, s.loops, s.times, s.room = id, 0, 1, map[string]int{}
 	s.depth++
 	var params []string
 	lines := s.aside(func() {
@@ -1792,12 +2128,18 @@ func (s *shading) routine(id string, f *Func, args []term) *routine {
 				continue
 			}
 			params = append(params, name+": "+p.kind)
-			s.declare(v, term{code: name, kind: p.kind, fixed: true})
+			given := term{code: name, kind: p.kind, fixed: true}
+			if s.back != nil && isFloaty(p.kind) {
+				given.cell = "c" + name
+				params = append(params, "c"+name+": "+cellKind(p.kind))
+			}
+			s.declare(v, given)
 		}
 		s.stmts(f.Body)
 	})
 	s.depth--
-	s.self, s.loops = self, loops
+	r.room = s.room
+	s.self, s.loops, s.times, s.room = self, loops, times, room
 	head := "fn " + r.name + "(" + strings.Join(params, ", ") + ")"
 	if kind := r.kind; kind != "" && r.gives != nil && r.gives.kind != elsewhere {
 		if kind == "number" {
@@ -1828,12 +2170,18 @@ type (
 		Lists  []listJSON `json:"lists"`
 		Alone  []int      `json:"alone,omitempty"`
 		Totals []string   `json:"totals,omitempty"`
+		Save   int        `json:"save,omitempty"`  // where the program puts what it needs to do the chant later, see redo.go
+		Saved  int        `json:"saved,omitempty"` // how many bytes
+		Back   int        `json:"back,omitempty"`  // the number of the chant for the way back, see backward.go
+		Tape   bool       `json:"tape,omitempty"`  // it is one
+		Along  bool       `json:"along,omitempty"` // it draws what a chant on the card has noted, see shapes.go
 	}
 	listJSON struct {
 		Word   int      `json:"word"` // which has the address of the list, and gets its length and then its sizes
 		Rank   int      `json:"rank"`
 		Kind   string   `json:"kind"`
 		Write  bool     `json:"write,omitempty"`
+		Old    int      `json:"old,omitempty"`    // the word with the number of a copy from before the chant, on the way back
 		Uses   uint32   `json:"uses"`             // the kinds of what the card has then; see cards.go
 		Writes uint32   `json:"writes,omitempty"` // those that change
 		Fields [][3]any `json:"fields,omitempty"` // of archetypes: offset in bytes, kind, and whether they change
@@ -1842,28 +2190,138 @@ type (
 
 // onCard does a chant on the graphics card, or runs the loop if that is not possible.
 func (g *generator) onCard(s Stmt, sh *script, loop func()) {
-	if sh == nil || g.taping {
+	owing := g.owing == s
+	if !g.isCarded(sh) {
 		loop()
 		return
 	}
-	for len(g.mod.data)%16 != 0 {
-		g.mod.data = append(g.mod.data, 0)
-	}
-	totals := len(g.mod.data)
-	at := totals + 16*len(sh.totals)
-	g.mod.data = append(g.mod.data, make([]byte, at-totals+4*sh.words)...)
-	id := len(g.chants)
-	g.chants = append(g.chants, g.describe(sh, at))
+	id, totals, at := g.blockFor(sh, 0)
 	need := needed{}
 	for _, in := range sh.inputs {
 		need = need.with(g.needs(in.x))
+	}
+	for _, c := range sh.columns {
+		need = need.with(g.needs(c.from)).with(g.needs(c.to))
 	}
 	for _, t := range sh.totals {
 		need = need.with(g.needs(&Assign{Target: t.x, Value: &NumLit{}}))
 	}
 	g.ask(need)
+	g.chants[id].Along = g.fn.Pos.File == g.prog.ready && slices.Contains([]string{"$near", "$paint", "$paintAll"}, g.fn.Name)
 
-	ready, x := g.temp(Boolean), g.temp(Number)
+	ready := g.temp(Boolean)
+	paint := paintingOf(s)
+	var notes []int // locals with the lists of shapes
+	if sh.font != nil {
+		sh.font.x.(*Held).get = func() { g.expr(paint.font) }
+	}
+	g.fillBlock(sh, at, ready, nil, false)
+	first, starts, count := id, -1, -1 // which chant goes to the card first
+	if sh.counts != nil {
+		first, starts = g.count(sh, paint, at, ready)
+		count = g.temp(Boolean)
+		g.chants[id].Along = true
+	}
+	many := 0
+	for _, l := range sh.lists {
+		many += b2i(l.vision != nil)
+	}
+	for _, l := range sh.lists {
+		if l.vision != nil {
+			if count >= 0 {
+				g.countOf(starts, at, ready, len(notes), many, count)
+			}
+			g.makeNotes(l, paint, at, ready, count)
+			notes = append(notes, g.temp(Boolean))
+			g.op("i32.const", 0)
+			g.op("i32.load", at+4*l.word)
+			g.op("local.set", notes[len(notes)-1])
+		}
+	}
+	if count >= 0 {
+		g.release(Boolean, count)
+		g.release(Boolean, starts)
+	}
+	var way *wayBack
+	if g.taping {
+		way = g.goBack(sh, ready)
+		g.chants[id].Back = way.id
+	}
+	owing = g.saveForRedo(id, s, sh, totals, owing) && owing
+	g.op("local.get", ready)
+	g.release(Boolean, ready)
+	g.op("if", valI32)
+	g.op("i32.const", id)
+	g.op("i32.const", 0)
+	g.call("gpu")
+	g.op("else")
+	g.op("i32.const", 0)
+	g.op("end")
+	var debt *owed
+	if owing {
+		debt = &owed{sh: sh, id: id, totals: totals, number: g.temp(Boolean), vars: totalVars(sh)}
+		g.op("local.tee", debt.number)
+	}
+	g.ran()
+	g.op("if")
+	g.either(func() {
+		if way != nil {
+			g.record(way)
+		}
+		if debt != nil {
+			g.op("local.get", debt.number)
+			g.op("i32.const", 1)
+			g.op("i32.eq")
+			g.op("if")
+			g.addTotals(sh, totals, way)
+			g.op("end")
+		} else {
+			g.addTotals(sh, totals, way)
+		}
+		g.paint(sh, paint, at, notes)
+	}, func() {
+		g.op("else")
+		for _, o := range g.debts { // others may run during the loop, and look at a global variable
+			if slices.ContainsFunc(o.vars, func(v *Var) bool { return v.Global }) {
+				g.collect(o)
+			}
+		}
+		g.guardLoop(s)
+		loop()
+		g.op("i32.const", first) // so that the host knows how long it took
+		g.op("i32.const", 1)
+		g.call("gpu")
+		g.op("drop")
+	})
+	g.op("end")
+	if debt != nil {
+		g.debt = debt
+	}
+	if way != nil {
+		g.stay(way)
+	}
+}
+
+// isCarded reports whether a chant with this shader may go to the card here.
+func (g *generator) isCarded(sh *script) bool { return sh != nil && (!g.taping || sh.learns != nil) }
+
+// blockFor makes room for the totals and words of a shader, and more bytes.
+func (g *generator) blockFor(sh *script, more int) (id, totals, at int) {
+	for len(g.mod.data)%16 != 0 {
+		g.mod.data = append(g.mod.data, 0)
+	}
+	totals = len(g.mod.data)
+	at = totals + 16*len(sh.totals)
+	g.mod.data = append(g.mod.data, make([]byte, at-totals+4*sh.words+more)...)
+	id = len(g.chants)
+	g.chants = append(g.chants, g.describe(sh, at))
+	return id, totals, at
+}
+
+// fillBlock gives a shader its words. The local gets whether they are fine; for the way back and
+// others that come along, that is about both shaders.
+func (g *generator) fillBlock(sh *script, at, ready int, way *wayBack, also bool) {
+	x := g.temp(Number)
 	g.op("i32.const", 0)
 	if sh.over != nil {
 		sh.over.get()
@@ -1874,15 +2332,19 @@ func (g *generator) onCard(s Stmt, sh *script, loop func()) {
 		cond := sh.count.Cond.(*Binary)
 		g.expr(cond.R)
 		g.getVar(sh.count.Init.(*VarDecl).Decls[0].Var)
-		g.op("f64.sub")
-		g.f64(float64(sh.step))
-		g.op("f64.div")
-		if len(cond.Op) == 1 {
-			g.op("f64.ceil")
-		} else {
-			g.op("f64.floor")
-			g.f64(1)
-			g.op("f64.add")
+		g.roundsOf(cond.Op, sh.step)
+		for _, c := range sh.columns {
+			g.op("i32.const", 0)
+			g.expr(c.to)
+			g.expr(c.from)
+			g.roundsOf(c.op, c.step)
+			g.f64(0) // so that two negative numbers do not make a positive one
+			g.op("f64.max")
+			g.op("local.tee", x)
+			g.op("i32.trunc_sat_f64_s")
+			g.op("i32.store", at+4*c.word)
+			g.op("local.get", x)
+			g.op("f64.mul")
 		}
 		g.op("local.tee", x)
 		g.op("i32.trunc_sat_f64_s")
@@ -1895,15 +2357,32 @@ func (g *generator) onCard(s Stmt, sh *script, loop func()) {
 		g.op("f64.lt")
 		g.op("i32.and")
 	}
+	if also {
+		g.op("local.get", ready)
+		g.op("i32.and")
+	}
 	g.op("local.set", ready)
-	for _, in := range sh.inputs {
+	for i, in := range sh.inputs {
 		to := at + 4*in.word
+
 		if in.kind == "mat4x4f" {
 			g.op("i32.const", to)
 			g.expr(in.x)
 			g.op("i32.load", 8)
 			g.op("i32.const", 64)
 			g.op("memory.copy")
+			if way != nil && in.on != 0 { // the matrix itself stands for its cells
+				g.op("i32.const", 0)
+				g.expr(in.x)
+				g.callKernel("ad_held")
+				g.op("i32.store", way.cells[i])
+				g.op("i32.const", 0)
+				g.op("i32.const", 0)
+				g.op("i32.load", way.cells[i])
+				g.op("i32.const", 0)
+				g.op("i32.ne")
+				g.op("i32.store", at+4*in.on)
+			}
 			continue
 		}
 		g.op("i32.const", 0)
@@ -1929,55 +2408,78 @@ func (g *generator) onCard(s Stmt, sh *script, loop func()) {
 			g.op("i32.and")
 			g.op("local.set", ready)
 		}
+		if way != nil && in.on != 0 {
+			g.op("i32.const", 0)
+			g.cell()
+			g.op("i32.store", way.cells[i])
+			g.op("i32.const", 0)
+			g.cell()
+			g.op("i32.const", 0)
+			g.op("i32.ne")
+			g.op("i32.store", at+4*in.on)
+		}
 	}
 	for _, l := range sh.lists {
+		if h, ok := l.x.(*Held); ok && h.get == nil { // see backChant and makeNotes
+			continue
+		}
+		if l.picks != nil { // the words in a field of each archetype
+			call := l.x.(*Call)
+			call.Args[0].(*Held).get = func() {
+				g.expr(l.picks)
+				g.callKernel("picked:%d", g.fieldAt(l.picked.X.typ(), l.picked.Field))
+			}
+		}
 		g.op("i32.const", 0)
 		g.expr(l.x)
 		g.op("i32.store", at+4*l.word)
 	}
 	g.release(Number, x)
-	g.op("local.get", ready)
-	g.release(Boolean, ready)
-	g.op("if", valI32)
-	g.op("i32.const", id)
-	g.op("i32.const", 0)
-	g.call("gpu")
-	g.op("else")
-	g.op("i32.const", 0)
-	g.op("end")
-	g.ran()
-	g.op("if")
-	g.either(func() { g.addTotals(sh, totals) }, func() {
-		g.op("else")
-		g.guardLoop(s)
-		loop()
-		g.op("i32.const", id) // so that the host knows how long it took
-		g.op("i32.const", 1)
-		g.call("gpu")
-		g.op("drop")
-	})
-	g.op("end")
 }
 
-func (g *generator) addTotals(sh *script, totals int) {
+// roundsOf works out how many rounds there are from the difference between two numbers.
+func (g *generator) roundsOf(op string, step int) {
+	g.op("f64.sub")
+	g.f64(float64(step))
+	g.op("f64.div")
+	if len(op) == 1 {
+		g.op("f64.ceil")
+	} else {
+		g.op("f64.floor")
+		g.f64(1)
+		g.op("f64.add")
+	}
+}
+
+func (g *generator) addTotals(sh *script, totals int, way *wayBack) {
 	for i, t := range sh.totals {
 		kind := t.x.typ()
 		sum := g.temp(kind)
 		g.op("i32.const", 0)
 		g.load(kind, totals+16*i)
 		g.op("local.set", sum)
-		more := &Held{exprBase: exprBase{T: kind}, get: func() { g.op("local.get", sum) }}
+		more := &Held{exprBase: exprBase{T: kind}, get: func() {
+			g.op("local.get", sum)
+			if way != nil && way.sums[i] != 0 {
+				g.op("i32.const", 0)
+				g.op("i32.const", 0)
+				g.op("i32.load", way.sums[i])
+				g.op("i32.store", adCell)
+			} else if way != nil {
+				g.noCell()
+			}
+		}}
 		g.assign(&Assign{exprBase: exprBase{T: kind}, Op: "+", Target: t.x, Value: more}, false)
 		g.release(kind, sum)
 	}
 }
 
 func (g *generator) describe(sh *script, at int) chantJSON {
-	out := chantJSON{Code: sh.code, At: at, Words: sh.words, Lists: []listJSON{}, Alone: sh.alone}
+	out := chantJSON{Code: sh.code, At: at, Words: sh.words, Lists: []listJSON{}, Alone: sh.alone, Tape: sh.back != nil}
 	for _, l := range sh.lists {
 		out.Code += g.cards.layoutOf(l)
 		t := g.usesOf(l)
-		j := listJSON{Word: l.word, Rank: l.rank, Kind: l.code, Write: l.write, Uses: t.reads, Writes: t.writes}
+		j := listJSON{Word: l.word, Rank: l.rank, Kind: l.code, Write: l.write, Old: l.old, Uses: t.reads, Writes: t.writes}
 		for _, f := range g.cards.layouts[l.elem] {
 			j.Fields = append(j.Fields, [3]any{g.fieldAt(l.elem, f.index), f.code, l.writesField(f.index)})
 		}

@@ -81,7 +81,7 @@ func SummonedAs(ctx context.Context) Signature {
 var ErrFormat = errors.New("this type does not fit the format")
 
 func (t Type) isPlain() bool {
-	return isNumber(t.name) || t.name == "string" || t.name == "boolean" || t.p.types.Runes[t.name] != nil
+	return isNumber(t.name) || t.name == "string" || t.name == "boolean" || t.p.types.Glyphs[t.name] != nil
 }
 
 // Fits reports whether values of this type can be "json", "toml", "csv" or
@@ -228,9 +228,9 @@ func (p *Program) queryValue(text, t, name string) (any, error) {
 		}
 		return nil, fmt.Errorf("%s: expected true or false", name)
 	}
-	names := p.types.Runes[t]
+	names := p.types.Glyphs[t]
 	if !slices.Contains(names, text) {
-		return nil, fmt.Errorf("%s: expected one of the %s runes (%s)", name, t, strings.Join(names, ", "))
+		return nil, fmt.Errorf("%s: expected one of the %s values (%s)", name, t, strings.Join(names, ", "))
 	}
 	return text, nil
 }

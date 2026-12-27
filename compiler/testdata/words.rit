@@ -1,4 +1,4 @@
-runes Mood { Calm, Wild }
+glyph Mood { Calm, Wild }
 archetype Tag { t: words }
 archetype Box { w }
 archetype Ball { r }

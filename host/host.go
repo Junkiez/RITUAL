@@ -106,11 +106,13 @@ type Program struct {
 	team      team
 	chants    []chantState
 	cards     cards
+	works     works
 	warn      func(string)
 	behold    func(*image.RGBA)
-	maxMemory int             // in bytes
-	unusable  error           // why nothing can run anymore
-	running   context.Context // of the innermost call into the module; its end kills that
+	maxMemory int   // in bytes
+	unusable  error // why nothing can run anymore
+
+	running context.Context // of the innermost call into the module; its end kills that
 }
 
 // Error is a mistake that ended a call: Name is "Doom" for a doom in the
@@ -204,6 +206,15 @@ func (p *Program) Close() error {
 	defer p.mu.Unlock()
 	p.timers.stop()
 	p.fail(errors.New("the program was closed"))
+	if len(p.cards.sent) > 0 {
+		var jobs []*Chant
+		for _, s := range p.cards.sent {
+			jobs = append(jobs, s.job)
+		}
+		p.team.card.(Chanter).Settle(jobs)
+		p.cards.sent = nil
+	}
+	p.forgiveAll()
 	for len(p.cards.lists) > 0 {
 		p.dropCard(p.cards.lists[0])
 	}
@@ -361,6 +372,16 @@ func (p *Program) enter(ctx context.Context, fn func() error) error {
 	p.depth++
 	p.since = p.now()
 	err = fn()
+	outer := p.running
+	p.running = ctx
+	if late := p.catchUp(); late != nil { // it was wrong before whatever came after it
+		err = late
+	}
+	p.running = outer
+	if p.depth == 1 {
+		p.needed()
+		p.forgiveAll()
+	}
 	if p.depth > 1 { // the ritual underneath may be in the middle of using a list
 		err = cmp.Or(p.fetch(0, everything), err)
 	}
@@ -396,7 +417,7 @@ const (
 func (p *Program) turn() {
 	p.stopIfKilled()
 	now := p.now()
-	if now-p.since < slice || p.depth >= maxTurns || !p.timers.isDue(now) {
+	if now-p.since < slice || p.depth >= maxTurns || p.cards.redoing || !p.timers.isDue(now) {
 		return
 	}
 	active := p.active
@@ -650,16 +671,40 @@ func (p *Program) env(name string) api.GoModuleFunc {
 		}
 	case "gpu":
 		return func(_ context.Context, _ api.Module, stack []uint64) {
-			done := p.chant(int(uint32(stack[0])), uint32(stack[1]) != 0)
-			stack[0] = 0
-			if done {
-				stack[0] = 1
+			if uint32(stack[1]) == 2 {
+				if err := p.payUp(uint32(stack[0])); err != nil {
+					stop(err)
+				}
+				return
 			}
+			stack[0] = uint64(p.chant(int(uint32(stack[0])), uint32(stack[1]) != 0))
 		}
 	case "settle":
 		return func(_ context.Context, _ api.Module, stack []uint64) {
 			if err := p.fetch(uint32(stack[0]), uint32(stack[1])); err != nil {
 				stop(err)
+			}
+		}
+	case "look":
+		return func(_ context.Context, _ api.Module, stack []uint64) {
+			if stack[1]&4 != 0 {
+				p.unneeded(uint32(stack[0]))
+			} else if err := p.current(uint32(stack[0]), stack[1]&2 != 0); err != nil {
+				stop(err)
+			}
+		}
+	case "moved":
+		return func(_ context.Context, _ api.Module, stack []uint64) {
+			if err := p.moved(uint32(stack[0]), uint32(stack[1])); err != nil {
+				stop(err)
+			}
+		}
+	case "work":
+		return func(_ context.Context, _ api.Module, stack []uint64) {
+			done := p.work(int(uint32(stack[0])), uint32(stack[1]))
+			stack[0] = 0
+			if done {
+				stack[0] = 1
 			}
 		}
 	case "behold":

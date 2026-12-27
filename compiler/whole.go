@@ -73,7 +73,7 @@ func isWholeNumber(v float64) bool {
 // isLength recognizes x.length, m.rows and m.columns.
 func isLength(e Expr) bool {
 	m, ok := e.(*Member)
-	return ok && m.T == Number && m.Flow == nil && m.Swap == nil && m.Rune < 0 && m.Field < 0 && m.Lanes == nil &&
+	return ok && m.T == Number && m.Flow == nil && m.Swap == nil && m.Glyph < 0 && m.Field < 0 && m.Lanes == nil &&
 		(m.Name == "length" || m.Name == "rows" || m.Name == "columns")
 }
 
@@ -127,7 +127,7 @@ func result32(op string, l, r Expr) Type {
 	switch op {
 	case "+", "-", "*", "%":
 		return t
-	case "/":
+	case "/", "**":
 		if t == Float {
 			return t
 		}
@@ -203,6 +203,10 @@ func (g *generator) single(e Expr) {
 // binary32 emits an operator for t, which is Int or Float. The left side is on the stack as a
 // number.
 func (g *generator) binary32(op string, t Type, r Expr) {
+	if t == Float && op == "**" {
+		g.power32(r)
+		return
+	}
 	if t == Float {
 		g.demote()
 		g.single(r)
@@ -249,6 +253,14 @@ func (g *generator) push32(e Expr, t Type) {
 
 // math32 emits a function of Math whose arguments and result are ints or floats.
 func (g *generator) math32(e *Call, name string) {
+	if e.From == Float && floatMath[name] {
+		for _, a := range e.Args {
+			g.single(a)
+			g.op("f64.promote_f32")
+		}
+		g.floatCall(name)
+		return
+	}
 	if e.From == Float {
 		for i, a := range e.Args {
 			g.single(a)

@@ -46,7 +46,7 @@ reveal ritual isWholeNumber(v): thuth { give v >= -2147483648 && v < 2147483648 
 // Recognizes x.length, m.rows and m.columns.
 reveal ritual isLength(e: Expr): thuth {
   ask (!(e is Member)) give no;
-  give e.t === "number" && e.flow === void && e.swap === void && e.rune < 0 && e.field < 0 && e.lanes.length === 0 &&
+  give e.t === "number" && e.flow === void && e.swap === void && e.glyph < 0 && e.field < 0 && e.lanes.length === 0 &&
     (e.name === "length" || e.name === "rows" || e.name === "columns");
 }
 
@@ -75,7 +75,30 @@ reveal ritual round32(parts: Expr[]): words {
 reveal ritual result32(op: words, l: Expr, r: Expr): words {
   immortal t = round32([l, r]);
   ask (op === "+" || op === "-" || op === "*" || op === "%") give t;
-  ask (op === "/" && t === "float") give t;
+  ask ((op === "/" || op === "**") && t === "float") give t;
   ask (t === "int" && (op === "&" || op === "|" || op === "^" || op === "<<" || op === ">>")) give t;
   give "";
+}
+
+// How far i++ or i += 4 goes, or "" if that is not a written whole number.
+reveal ritual stepOf(e: Expr): words {
+  ask (e is Update) give "1";
+  ask (e is Assign && (e.op === "+" || e.op === "-")) {
+    immortal by = constantOf(e.value);
+    ask (isWholeNumber(by) && by !== 0) give `${Math.abs(by)}`;
+  }
+  give "";
+}
+
+// What a loop adds to its counter, or 0 if that is not written.
+reveal ritual signedStep(e: Expr): number {
+  immortal step = stepOf(e);
+  ask (step === "") give 0;
+  mortal n = Number(step);
+  ask (e is Assign) {
+    ask (constantOf(e.value) < 0) n = -n;
+    ask (e.op === "-") n = -n;
+  }
+  ask (e is Update && e.op === "-") n = -n;
+  give n;
 }

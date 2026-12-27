@@ -224,7 +224,7 @@ func (c *checker) gridIndex(e *Index) Type {
 			fail(e.Pos, "put the vision in a variable first")
 		}
 		i := c.ask("$spot", e.Pos, e.X, e.I, e.More[0])
-		e.X = done(&Member{exprBase: exprBase{Pos: e.Pos, T: "float4[]"}, X: e.X, Name: "pixels", Rune: -1, Field: 2})
+		e.X = done(&Member{exprBase: exprBase{Pos: e.Pos, T: "float4[]"}, X: e.X, Name: "pixels", Glyph: -1, Field: 2})
 		e.I, e.More = done(i), nil
 		return "float4"
 	}
@@ -365,6 +365,15 @@ func (c *checker) gridCall(e *Call, name string) (t Type) {
 	case "clamp", "dropout":
 		count(3, 3)
 		number(1)
+		if name == "clamp" && literal(e.Args[0]) == "" && c.expr(e.Args[0], "") == Number {
+			call := c.ask("$clamp", e.Pos, e.Args...)
+			e.Builtin, e.Flow = "$clamp", &Flow{Out: call}
+			return Number
+		}
+		return floatsAt(0)
+	case "cumsum":
+		count(1, 2)
+		number(1)
 		return floatsAt(0)
 	case "sum", "mean", "max", "min":
 		count(1, 2)
@@ -405,6 +414,11 @@ func (c *checker) gridCall(e *Call, name string) (t Type) {
 	case "take":
 		count(2, 2)
 		c.need(e.Args[1], "number[]")
+		if literal(e.Args[0]) == "" && c.expr(e.Args[0], "") == packed {
+			call := c.ask("$takePacked", e.Pos, e.Args...)
+			e.Builtin, e.Flow = "$takePacked", &Flow{Out: call}
+			return call.T
+		}
 		return floatsAt(0)
 	case "permute":
 		count(1, 1+maxRank)
@@ -619,7 +633,7 @@ func (g *generator) gridOp(op string, l, r Type, reuse int) {
 	case op == "@" && a == 1:
 		g.callKernel("vecmat")
 	case op == "@":
-		g.callKernel("matmul:%d:%d", a, b)
+		g.callLoose(reuse, "matmul:%d:%d", a, b)
 	case op == "**":
 		g.op("i32.const", reuse&1)
 		g.callKernel("pow:%d", a)
@@ -735,12 +749,17 @@ func (g *generator) gridCall(e *Call) {
 		t := m.X.typ()
 		shift, rank := t.elem().shift(), t.rank()
 		g.expr(m.X)
+		loose := b2i(isFresh(m.X))
+		floats := "" // those can stay on the graphics card
+		if g.cards != nil && t.isFloats() {
+			floats = "f"
+		}
 		switch name {
 		case "copy":
-			g.callKernel("copy:%d:%d", shift, rank)
+			g.callLoose(loose, "copy%s:%d:%d", floats, shift, rank)
 		case "reshape":
 			g.sizes(e.Args...)
-			g.callKernel("reshape:%d:%d:%d", shift, rank, len(e.Args))
+			g.callLoose(loose, "reshape%s:%d:%d:%d", floats, shift, rank, len(e.Args))
 		case "fill":
 			if e.Args[0].typ() == Number && t.elem() != Float {
 				g.setting(e.Args[0]) // no gradient goes through these
@@ -758,28 +777,42 @@ func (g *generator) gridCall(e *Call) {
 			if t == Mat4 {
 				g.callKernel("row4")
 			} else {
-				g.callKernel("row:%d:%d", shift, rank)
+				g.callLoose(loose, "row%s:%d:%d", floats, shift, rank)
 			}
 		case "slice":
 			g.expr(e.Args[0])
 			g.expr(e.Args[1])
-			g.callKernel("slice:%d:%d", shift, rank)
+			g.callLoose(loose, "slice%s:%d:%d", floats, shift, rank)
 		}
 		return
 	}
 	x := e.Args[0]
 	t := x.typ()
+	loose := b2i(isFresh(x))
 	g.expr(x)
 	switch name {
 	case "sum", "mean", "max", "min":
 		if len(e.Args) == 1 {
-			g.callKernel("%s:%d", name, t.rank())
+			g.callLoose(loose, "%s:%d", name, t.rank())
 			return
 		}
 		g.expr(e.Args[1])
-		g.callKernel("reduce:%s:%d", name, t.rank())
+		g.callLoose(loose, "reduce:%s:%d", name, t.rank())
 	case "transpose":
-		g.callKernel("transpose:%d", t.rank())
+		g.callLoose(loose, "transpose:%d", t.rank())
+	case "cumsum":
+		if len(e.Args) > 1 {
+			g.expr(e.Args[1])
+		} else {
+			g.f64(-1)
+		}
+		g.f64(0)
+		g.callLoose(loose, "cumsum:%d", t.rank())
+	case "patches", "packed", "unpacked":
+		for _, a := range e.Args[1:] {
+			g.expr(a)
+		}
+		g.callLoose(loose, "%s", name)
 	case "equal", "join", "take", "permute", "crossEntropy":
 		for _, a := range e.Args[1:] {
 			g.expr(a)
@@ -796,11 +829,11 @@ func (g *generator) gridCall(e *Call) {
 			if len(e.Args) == 2 {
 				g.f64(0)
 			}
-			g.callKernel("join:%d", t.rank())
+			g.callLoose(loose|b2i(isFresh(e.Args[1]))<<1, "join:%d", t.rank())
 		case "crossEntropy":
-			g.callKernel("cross_entropy")
+			g.callLoose(loose, "cross_entropy")
 		default:
-			g.callKernel("%s:%d", name, t.rank())
+			g.callLoose(loose, "%s:%d", name, t.rank())
 		}
 	case "where":
 		ranks := []int{t.rank(), 1, 1}
@@ -808,11 +841,13 @@ func (g *generator) gridCall(e *Call) {
 			g.expr(a)
 			if a.typ() == Number {
 				g.callKernel("one")
+				loose |= 2 << i
 			} else {
 				ranks[i+1] = a.typ().rank()
+				loose |= b2i(isFresh(a)) << (i + 1)
 			}
 		}
-		g.callKernel("where:%d:%d:%d", ranks[0], ranks[1], ranks[2])
+		g.callLoose(loose, "where:%d:%d:%d", ranks[0], ranks[1], ranks[2])
 	case "uniform", "normal":
 		seed := g.temp(Number)
 		g.op("local.set", seed)
@@ -836,7 +871,7 @@ func (g *generator) gridCall(e *Call) {
 		g.callKernel("bin:mul:%d:%d", t.rank(), t.rank())
 		g.release(Boolean, x)
 	case "argmax":
-		g.callKernel("argmax:%d", t.rank())
+		g.callLoose(loose, "argmax:%d", t.rank())
 	case "floats", "halves", "ints", "bytes", "tinies", "numbers":
 		if t == e.T {
 			g.callKernel("copy:%d:%d", t.elem().shift(), t.rank())

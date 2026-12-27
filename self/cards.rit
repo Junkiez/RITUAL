@@ -1,21 +1,37 @@
 // When the program needs lists back from the graphics card, like compiler/cards.go, which
 // explains it.
 
-summon { Call, Expr, FieldUse, ForOf, Func, Listing, Member, Node, Shader, Stmt, assign as assignOf } from "./tree.rit";
-summon { base, elem, isArray, isGrid, js, mat4 } from "./types.rit";
-summon { nowhere, number as numberOf } from "./scope.rit";
-summon { fieldSources } from "./sources.rit";
-summon { nodesIn } from "./walk.rit";
+summon { Call, Expr, FieldUse, ForOf, Func, Ident, Listing, Member, Node, Shader, Stmt, Var, VarDecl, assign as assignOf } from "./tree.rit";
+summon { base, elem, isArray, isGrid, js, mat4, rankOf } from "./types.rit";
+summon { changedIn, changesOf, isFloats, nowhere, number as numberOf } from "./scope.rit";
+summon { changesList, fieldSources } from "./sources.rit";
+summon { instead, nodesIn } from "./walk.rit";
 summon { mayWait } from "./effects.rit";
-summon { Cards, Generator, callOf, constant, op, opWith, reserve } from "./emit.rit";
+summon { Cards, Generator, NeedVar, callKernel, callOf, constant, freed, getVar, isCarded, isMovable, kernel, op, opWith, pointer, reserve } from "./emit.rit";
+summon { carded, withoutCard } from "./works.rit";
+summon { hasRule } from "./rules.rit";
+summon { placeOf } from "./lanes.rit";
 
-// What something reads and changes: bits of kinds.
-reveal archetype Needed { reads: number, writes: number }
+// What something reads and changes: bits of kinds, and variables.
+reveal archetype Needed { reads: number, writes: number, vars: NeedVar[] }
+
+ritual isSame(a: NeedVar, b: NeedVar): thuth { give a.v === b.v && a.path === b.path; }
+ritual hasVar(all: NeedVar[], o: NeedVar): thuth { give all.some(x => isSame(x, o) && (x.writes || !o.writes)); }
+ritual inBoth(a: NeedVar[], b: NeedVar[]): NeedVar[] { give a.filter(x => hasVar(b, x)); }
+ritual inFirst(a: NeedVar[], b: NeedVar[]): NeedVar[] { give a.filter(x => !hasVar(b, x)); }
+ritual inAny(a: NeedVar[], b: NeedVar[]): NeedVar[] {
+  mortal out = a;
+  chant (immortal x of b) ask (!hasVar(out, x)) {
+    out = out.filter(y => !isSame(y, x));
+    out.push(x);
+  }
+  give out;
+}
 
 immortal everything = -1;
 
 ritual isList(t: words): thuth { give isArray(t) || isGrid(t) || t === mat4; }
-ritual elemKind(t: words): words { give t === mat4 ? "[]float" : "[]" + elem(t); }
+ritual elemKind(t: words): words { give t === mat4 ? mat4 : "[]" + elem(t); }
 ritual fieldKind(g: Generator, t: words, f: FieldUse): words { give `${t}.${g.c.archetypes[t].fields[f.index].name}`; }
 ritual sizeOf(f: FieldUse): number { give f.code === "m" ? 16 : ["2", "3", "4"].includes(f.code) ? Number(f.code) : 1; }
 
@@ -25,17 +41,33 @@ ritual addKind(cs: Cards, kind: words) {
   cs.kinds.push(kind.startsWith("[]") ? "[]" + js(kind.substring(2)) : kind);
 }
 
-// Finds out what chants use, if any can go to the card.
-reveal ritual startCards(g: Generator, scripts: Shader[], funcs: Func[]) {
-  ask (scripts.length === 0) give;
-  immortal cs = evoke Cards { at: reserve(g, 8), kinds: [], bits: {}, layouts: {}, runs: {}, curses: no, sureReads: 0, sureWrites: 0, afterReads: 0, afterWrites: 0 };
+ritual changedField(g: Generator, cs: Cards, to: Expr) {
+  ask (to is Member) ask (to.field >= 0 && to.lanes.length === 0) chant (immortal s of fieldSources(g.prog, to.x.t, to.name)) cs.changes[s] = yes;
+}
+
+// Finds out what chants use, if any can go to the card. In a program that multiplies
+// matrices, that can as well.
+reveal ritual startCards(g: Generator, there: Shader[], funcs: Func[], matmul: thuth) {
+  ask (there.length === 0 && !matmul) give;
+  immortal scripts = there.slice(0, there.length);
+  chant (immortal sh of there) ask (immortal back := sh.learns) scripts.push(back);
+  immortal cs = evoke Cards {
+    at: reserve(g, 8), kinds: [], bits: {}, layouts: {}, runs: {}, changes: {}, curses: no, sureReads: 0, sureWrites: 0, sureVars: [], afterReads: 0, afterWrites: 0, afterVars: [],
+    known: [], loop: void
+  };
   g.cards = cs;
+  chant (immortal f of funcs) chant (immortal s of f.body) chant (immortal n of nodesIn(s)) divine (n) {
+    Assign x => changedField(g, cs, x.target);
+    Update x => changedField(g, cs, x.target);
+    else => { }
+  }
+  addKind(cs, "[]float");
   chant (immortal sh of scripts) chant (immortal l of sh.lists) {
     addKind(cs, elemKind(l.x.t));
     ask (l.code === "m") addKind(cs, elemKind(mat4));
     ask (!cs.layouts.has(l.elem_)) cs.layouts[l.elem_] = [];
     immortal all = cs.layouts[l.elem_];
-    chant (immortal f of l.fields) ask (!all.some(o => o.index === f.index)) all.push(evoke FieldUse { index: f.index, at: 0, code: f.code, write: no });
+    chant (immortal f of l.fields) ask (!all.some(o => o.index === f.index)) all.push(evoke FieldUse { index: f.index, at: 0, code: f.code, write: no, reads: no });
   }
   chant (immortal sh of scripts) chant (immortal l of sh.lists) {
     mortal at = 0;
@@ -76,7 +108,7 @@ reveal ritual writesField(l: Listing, index): thuth { give l.fields.some(f => f.
 
 // What the card has of a list, and what a chant changes there.
 reveal ritual usesOf(g: Generator, cs: Cards, l: Listing): Needed {
-  immortal out = evoke Needed { reads: cs.bits[elemKind(l.x.t)], writes: 0 };
+  immortal out = evoke Needed { reads: cs.bits[elemKind(l.x.t)], writes: 0, vars: [] };
   immortal inside = cs.bits.get(elemKind(mat4), 0);
   ask (l.code === "m") out.reads |= inside;
   ask (l.write && l.code !== "") out.writes = out.reads;
@@ -91,26 +123,129 @@ reveal ritual usesOf(g: Generator, cs: Cards, l: Listing): Needed {
 
 // ---- What a statement needs ----
 
-ritual changesList(builtin: words): thuth { give ["array.push", "array.pop", "grid.fill", "descend", "adam"].includes(builtin); }
 
 // Whether a chant may go to the card while n runs.
 ritual runs(g: Generator, cs: Cards, n: Node): thuth {
   chant (immortal one of nodesIn(n)) divine (one) {
-    For x => { ask (x.card !== void && !g.taping) give yes; }
-    ForOf x => { ask (x.card !== void && !g.taping) give yes; }
+    For x => { ask (isCarded(g, x.card)) give yes; }
+    ForOf x => { ask (isCarded(g, x.card)) give yes; }
     Pass x => { ask (cs.runs.has(x.fn.user)) give yes; }
+    Binary, Unary => { ask (cardedNode(g, one)) give yes; }
     Call x => {
-      ask (cs.curses && changesList(x.builtin)) give yes;
+      ask (cs.curses && changesList(x.builtin) || cardedNode(g, one) || learnsOnCard(x.builtin)) give yes;
       ask (immortal f := x.fn) ask (cs.runs.has(f.user)) give yes;
     }
     Coven x => { ask (x.arms.some(a => cs.runs.has(a.fn.user))) give yes; }
-    Assign, Update, VarDecl, Curse => { ask (cs.curses) give yes; }
+    Assign => { ask (cs.curses || cardedNode(g, one)) give yes; }
+    Update, VarDecl, Curse => { ask (cs.curses) give yes; }
     else => { }
   }
   give no;
 }
 
-archetype Look { g: Generator, cs: Cards, out: Needed, seen: tome<words, thuth> }
+immortal uncarded = ["fill", "uniform", "normal", "dropout", "floats", "halves", "ints", "bytes", "tinies", "numbers", "matrix", "toHex", "fromHex"];
+immortal cardedOwn = ["copy", "reshape", "row", "slice"];
+
+// Whether n is an operation that sees to its operands itself.
+// For calls that see to vectors and matrices themselves.
+ritual learnsOnCard(builtin: words): thuth { give builtin === "gradient" || builtin === "descend" || builtin === "adam"; }
+ritual cardedNode(g: Generator, n: Node): thuth {
+  divine (n) {
+    Binary x => give x.call === void && isFloats(x.t) && (x.op !== "@" || rankOf(x.l.t) > 1 && rankOf(x.r.t) > 1);
+    Unary x => give x.call === void && x.op === "-" && isFloats(x.t);
+    Assign x => give x.op !== "" && x.op !== "@" && x.call === void && isFloats(x.t);
+    Call x => {
+      ask (!x.builtin.startsWith("grid.") || x.flow !== void) give no;
+      immortal name = x.builtin.substring(5);
+      immortal callee = x.callee;
+      ask (callee is Member) give isFloats(callee.x.t) && cardedOwn.includes(name);
+      give x.args.length > 0 && isFloats(x.args[0].t) && !uncarded.includes(name);
+    }
+    else => give no;
+  }
+}
+
+archetype Look { g: Generator, cs: Cards, out: Needed, seen: tome<words, thuth>, parts: Node[], changes: tome<words, thuth>?, found: NeedVar[], own: Var[]?, learning: thuth }
+
+ritual changesIn(k: Look): tome<words, thuth> {
+  ask (immortal known := k.changes) give known;
+  immortal out: tome<words, thuth> = {};
+  ask (immortal s := k.cs.loop) chant (immortal name of changesOf(nodesIn(s)).keys()) out[name] = yes;
+  chant (immortal n of k.parts) chant (immortal name of changesOf(nodesIn(n)).keys()) out[name] = yes;
+  k.changes = out;
+  give out;
+}
+// Whether statements in the parts declare v, and no value of a flow uses it. Those ask for
+// themselves.
+ritual isOwn(k: Look, v: Var): thuth {
+  ask (immortal known := k.own) give known.some(o => o === v);
+  immortal own: Var[] = [];
+  immortal out: Var[] = [];
+  chant (immortal n of k.parts) chant (immortal one of nodesIn(n)) {
+    ask (one is VarDecl) { chant (immortal d of one.decls) ask (immortal o := d.v) own.push(o); }
+    else ask (immortal f := instead(one)) ask (immortal x := f.out) ask (!(x is Ident)) {
+      chant (immortal i of nodesIn(x)) ask (i is Ident) ask (immortal o := i.v) out.push(o);
+    }
+  }
+  immortal all = own.filter(o => !out.some(u => u === o));
+  k.own = all;
+  give all.some(o => o === v);
+}
+ritual isParam(g: Generator, v: Var): thuth { give !v.global && v.index < g.fn.params.length; }
+
+// Whether the program can ask for the list x itself, instead of all that are like it.
+ritual listed(k: Look, x: Expr, writes: thuth): thuth {
+  ask (x.t === "words" || x.t === mat4 || !isMovable(x.t)) give no;
+  ask (immortal root := steady(k, x)) give ofVar(k, root, x, writes);
+  divine (x) {
+    Binary b => { ask (writes || b.swap !== void) give no; b.now = yes; }
+    Unary u => { ask (writes || u.swap !== void) give no; u.now = yes; }
+    Call c => { ask (writes || c.swap !== void) give no; c.now = yes; }
+    else => give no;
+  }
+  give yes;
+}
+// Whether the parts assign to v. Hidden variables all have the same name.
+ritual isTarget(k: Look, v: Var): thuth {
+  ask (immortal s := k.cs.loop) ask (nodesIn(s).some(n => isSet(n, v))) give yes;
+  give k.parts.some(p => nodesIn(p).some(n => isSet(n, v)));
+}
+ritual isSet(n: Node, v: Var): thuth {
+  divine (n) {
+    Assign x => { immortal to = x.target; give to is Ident && to.v === v; }
+    Update x => { immortal to = x.target; give to is Ident && to.v === v; }
+    else => give no;
+  }
+}
+// The variable at the start of x, if the fields after it are always the same as long as the
+// variable is.
+ritual steady(k: Look, x: Expr): Ident? {
+  ask (x is Ident) give x;
+  ask (x is Member) {
+    immortal t = x.x.t;
+    ask (x.swap !== void || x.flow !== void || x.field < 0 || !k.g.c.archetypes.has(t) || k.cs.changes.has(`${t}.${x.name}`)) give void;
+    give steady(k, x.x);
+  }
+  give void;
+}
+ritual pathOf(x: Expr): words { give x is Member ? `${pathOf(x.x)}.${x.name}` : ""; }
+ritual ofVar(k: Look, i: Ident, list: Expr, writes: thuth): thuth {
+  immortal v = i.v;
+  immortal path = pathOf(list);
+  ask (v === void || k.g.w !== void || i.swap !== void || v.global && path !== "") give no;
+  ask (!v.global && !isParam(k.g, v) && !k.cs.known.some(o => o === v)) give isOwn(k, v);
+  ask (!v.fixed && (v.global || changesIn(k).has(i.name) && (i.name !== " " || isTarget(k, v)))) give no;
+  ask (k.cs.bits.has(elemKind(list.t))) k.found = inAny(k.found, [evoke NeedVar { v, path, x: list, writes }]);
+  give yes; // without a bit, no chant has any of these
+}
+reveal ritual isNow(e: Expr): thuth {
+  divine (e) {
+    Binary x => give x.now;
+    Unary x => give x.now;
+    Call x => give x.now;
+    else => give no;
+  }
+}
 
 ritual add(k: Look, kind: words, writes: thuth) {
   immortal bit = k.cs.bits.get(kind, 0);
@@ -123,6 +258,7 @@ ritual deep(k: Look, given: words, writes: thuth) {
   immortal c = k.g.c;
   ask (c.spirits.has(t)) chant (immortal o of c.spirits[t].of) deep(k, o.t, writes);
   else ask (isList(t)) {
+    ask (k.learning && isFloats(t)) give;
     add(k, elemKind(t), writes);
     ask (t !== mat4) deep(k, elem(t), writes);
   } else ask (c.archetypes.has(t) && !k.seen.has(t)) {
@@ -133,58 +269,66 @@ ritual deep(k: Look, given: words, writes: thuth) {
     }
   }
 }
-ritual all(k: Look, t: words, writes: thuth) {
+ritual all(k: Look, x: Expr, writes: thuth) {
+  ask (k.learning && isFloats(x.t) || listed(k, x, writes)) give;
   k.seen = {};
-  deep(k, t, writes);
+  deep(k, x.t, writes);
 }
 // Something that changes.
 ritual target(k: Look, e: Expr) {
   ask (e is Member && e.lanes.length > 0) { target(k, e.x); give; }
   ask (e is Member) { ask (e.flow === void && e.field >= 0) ofField(k, e, yes); }
-  else ask (e is Index) ask (isList(e.x.t)) add(k, elemKind(e.x.t), yes);
+  else ask (e is Index) ask (isList(e.x.t) && !listed(k, e.x, yes)) add(k, elemKind(e.x.t), yes);
 }
 ritual ofField(k: Look, m: Member, writes: thuth) { chant (immortal s of fieldSources(k.g.prog, m.x.t, m.name)) add(k, s, writes); }
 
 ritual lookAt(k: Look, n: Node) {
+  ask (cardedNode(k.g, n)) {
+    ask (n is Call) ask (n.swap === void) chant (immortal i, a of n.args) ask (i > 0 && !isFloats(a.t)) all(k, a, no);
+    give;
+  }
   divine (n) {
     Member x => {
       ask (x.flow !== void) give;
       ask (x.field >= 0) ofField(k, x, no);
-      else ask (isList(x.x.t) && x.name !== "length" && x.name !== "shape") add(k, elemKind(x.x.t), no);
+      else ask (isList(x.x.t) && x.name !== "length" && x.name !== "shape" && !listed(k, x.x, no)) add(k, elemKind(x.x.t), no);
     }
-    Index x => { ask (x.swap === void && isList(x.x.t)) add(k, elemKind(x.x.t), no); }
-    ForOf x => { ask (x.to === void && isList(x.x.t)) add(k, elemKind(x.x.t), no); }
+    Index x => { ask (x.swap === void && isList(x.x.t) && !listed(k, x.x, no)) add(k, elemKind(x.x.t), no); }
+    ForOf x => { ask (x.to === void && isList(x.x.t) && !listed(k, x.x, no)) add(k, elemKind(x.x.t), no); }
     Assign x => {
       ask (x.swap !== void) give;
       target(k, x.target);
-      ask (x.call !== void || !isList(x.t)) give;
-      ask (x.op !== "") all(k, x.t, yes);
-      all(k, x.value.t, no);
+      ask (x.call !== void || !isList(x.t) || x.op === "" && x.t !== mat4) give;
+      ask (x.op !== "") all(k, x.target, yes);
+      all(k, x.value, no);
     }
     Update x => { ask (x.swap === void) target(k, x.target); }
-    TemplateLit x => chant (immortal part of x.parts) all(k, part.t, no);
+    TemplateLit x => chant (immortal part of x.parts) all(k, part, no);
     Binary x => {
       ask (x.call !== void || x.op === "===" || x.op === "!==") give;
-      all(k, x.l.t, no);
-      all(k, x.r.t, no);
+      all(k, x.l, no);
+      all(k, x.r, no);
     }
-    Unary x => { ask (x.call === void) all(k, x.x.t, no); }
-    Doom x => all(k, x.x.t, no);
+    Unary x => { ask (x.call === void) all(k, x.x, no); }
+    Doom x => all(k, x.x, no);
     Call x => ofCall(k, x);
     else => { }
   }
 }
 ritual ofCall(k: Look, e: Call) {
   ask (e.flow !== void || e.fn !== void || e.builtin === "$behold") give;
-  ask (e.builtin === "gradient") k.out.reads = everything; // it goes back over all that the ritual has used
+  ask (e.builtin === "gradient") k.out.reads = everything & ~k.cs.bits["[]float"]; // it goes back over all that the ritual has used
+  k.learning = learnsOnCard(e.builtin);
   immortal callee = e.callee;
-  ask (callee is Member) all(k, callee.x.t, changesList(e.builtin));
-  chant (immortal a of e.args) all(k, a.t, changesList(e.builtin));
+  ask (callee is Member) all(k, callee.x, changesList(e.builtin));
+  chant (immortal a of e.args) all(k, a, changesList(e.builtin));
+  k.learning = no;
 }
 
 ritual needs(g: Generator, cs: Cards, parts: Node[]): Needed {
-  immortal k = evoke Look { g, cs, out: evoke Needed { reads: 0, writes: 0 }, seen: {} };
+  immortal k = evoke Look { g, cs, out: evoke Needed { reads: 0, writes: 0, vars: [] }, seen: {}, parts, changes: void, found: [], own: void, learning: no };
   chant (immortal n of parts) chant (immortal one of nodesIn(n)) lookAt(k, one);
+  k.out.vars = k.found;
   give k.out;
 }
 
@@ -194,9 +338,61 @@ ritual askFor(g: Generator, cs: Cards, n: Needed) {
   immortal reads = n.reads | n.writes;
   cs.afterReads |= reads;
   cs.afterWrites |= n.writes;
+  cs.afterVars = inAny(cs.afterVars, n.vars);
+  lookAll(g, inFirst(n.vars, cs.sureVars));
   settle(g, cs, reads & ~cs.sureReads, n.writes & ~cs.sureWrites);
   cs.sureReads |= reads;
   cs.sureWrites |= n.writes;
+  cs.sureVars = inAny(cs.sureVars, n.vars);
+}
+ritual steadyList(g: Generator, x: Expr) {
+  ask (x is Member) { steadyList(g, x.x); opWith(g, "i32.load", placeOf(g, x)); }
+  else ask (x is Ident) ask (immortal v := x.v) getVar(g, v);
+}
+ritual lookAll(g: Generator, vars: NeedVar[]) { chant (immortal x of vars) lookFor(g, x.x.t, x.writes, x.x, 0); }
+// Makes sure that the program can read a list, or change it. It is x, or else in a local.
+ritual lookFor(g: Generator, t: words, writes: thuth, x: Expr?, at) {
+  immortal cs = g.cards;
+  ask (cs === void) give;
+  immortal bit = cs.bits.get(elemKind(t), 0);
+  ask (bit === 0) give;
+  constant(g, 0);
+  opWith(g, "i32.load", writes ? cs.at + 4 : cs.at);
+  constant(g, bit);
+  op(g, "i32.and");
+  op(g, "if");
+  ask (x !== void) steadyList(g, x);
+  else opWith(g, "local.get", at);
+  constant(g, writes ? 3 : 1);
+  callOf(g, "look");
+  op(g, "end");
+}
+// The same for a value on the stack.
+reveal ritual check(g: Generator, t: words) {
+  immortal at = pointer(g);
+  opWith(g, "local.set", at);
+  lookFor(g, t, no, void, at);
+  opWith(g, "local.get", at);
+  freed(g, at);
+}
+// Calls a kernel, or the one for the card. The bits of loose say which operands nobody else has.
+reveal ritual callLoose(g: Generator, loose, name: words) {
+  immortal cs = g.cards;
+  ask (cs === void || !carded(name)) { callKernel(g, name); give; }
+  immortal plain = withoutCard(name);
+  opWith(g, "call", kernel(g, g.taping && !g.quiet && hasRule(plain) ? "t:" + plain : `c${g.taping ? 0 : loose}:${name}`));
+  made(g);
+}
+// Only its result is new on the card.
+reveal ritual made(g: Generator) {
+  immortal cs = g.cards;
+  ask (cs === void) give;
+  immortal bit = cs.bits["[]float"];
+  immortal reads = cs.afterReads & bit;
+  immortal writes = cs.afterWrites & bit;
+  settle(g, cs, reads, writes);
+  cs.sureReads = cs.sureReads & ~bit | reads;
+  cs.sureWrites = cs.sureWrites & ~bit | writes;
 }
 
 ritual bitsAt(g: Generator, at, mask) {
@@ -220,17 +416,32 @@ ritual settle(g: Generator, cs: Cards, given, writes) {
   op(g, "end");
 }
 
-// For when lists move, and others may get their places.
-reveal ritual settleAll(g: Generator) { ask (immortal cs := g.cards) settle(g, cs, 0, everything); }
+// Tells the host about a sweep, if it has anything on the graphics card; see compiler/regions.go.
+reveal ritual movedOnCard(g: Generator, to) {
+  immortal cs = g.cards;
+  ask (cs === void) give;
+  immortal from = pointer(g);
+  opWith(g, "local.set", from);
+  constant(g, 0);
+  opWith(g, "i32.load", cs.at + 4);
+  op(g, "if");
+  opWith(g, "local.get", from);
+  constant(g, to);
+  callOf(g, "moved");
+  op(g, "end");
+  freed(g, from);
+}
 
 ritual sureAsAfter(cs: Cards) {
   cs.sureReads = cs.afterReads;
   cs.sureWrites = cs.afterWrites;
+  cs.sureVars = cs.afterVars;
 }
 
 // Follows everything during which a chant may have gone to the card.
 reveal ritual ran(g: Generator) {
   ask (immortal cs := g.cards) {
+    lookAll(g, cs.afterVars);
     settle(g, cs, cs.afterReads, cs.afterWrites);
     sureAsAfter(cs);
   }
@@ -258,9 +469,9 @@ ritual partsOf(s: Stmt): Node[] {
   give out;
 }
 ritual isLoop(s: Stmt): thuth { give s is While || s is DoWhile || s is For || s is ForOf && s.to === void; }
-ritual isCard(s: Stmt): thuth {
-  ask (s is For) give s.card !== void;
-  ask (s is ForOf) give s.card !== void;
+ritual isCard(g: Generator, s: Stmt): thuth {
+  ask (s is For) give isCarded(g, s.card);
+  ask (s is ForOf) give isCarded(g, s.card);
   give no;
 }
 ritual guardParts(g: Generator, cs: Cards, s: Stmt) {
@@ -270,23 +481,42 @@ ritual guardParts(g: Generator, cs: Cards, s: Stmt) {
 }
 
 // What holds around a statement.
-reveal archetype Around { sureReads, sureWrites, afterReads, afterWrites, loops: thuth }
+reveal archetype Around { sureReads, sureWrites, sureVars: NeedVar[], afterReads, afterWrites, afterVars: NeedVar[], known: Var[], loops: thuth }
 
-reveal ritual around(cs: Cards): Around { give evoke Around { sureReads: cs.sureReads, sureWrites: cs.sureWrites, afterReads: cs.afterReads, afterWrites: cs.afterWrites, loops: no }; }
+reveal ritual around(cs: Cards): Around {
+  give evoke Around {
+    sureReads: cs.sureReads, sureWrites: cs.sureWrites, sureVars: cs.sureVars, afterReads: cs.afterReads, afterWrites: cs.afterWrites, afterVars: cs.afterVars,
+    known: cs.known, loops: no
+  };
+}
 
 // Asks before a statement.
 reveal ritual startGuard(g: Generator, cs: Cards, s: Stmt): Around {
   immortal out = around(cs);
   immortal loop = isLoop(s);
+  cs.loop = void;
+  ask (loop) cs.loop = s;
   out.loops = loop && (runs(g, cs, s) || g.w !== void && mayWait(s));
-  ask (isCard(s) && !g.taping) askFor(g, cs, needs(g, cs, partsOf(s))); // it asks by itself if the processor does it
+  ask (isCard(g, s)) askFor(g, cs, needs(g, cs, partsOf(s))); // it asks by itself if the processor does it
   else ask (loop && !out.loops) askFor(g, cs, needs(g, cs, [s]));
   else guardParts(g, cs, s);
   ask (out.loops) sureAsAfter(cs);
+  cs.loop = void;
   give out;
 }
-reveal ritual endGuard(cs: Cards, a: Around) {
+reveal ritual endGuard(cs: Cards, a: Around, s: Stmt) {
   ask (a.loops) sureAsAfter(cs);
+  cs.known = a.known;
+  immortal changes = changedIn([s]);
+  ask (s is VarDecl) { // in a loop, it is another one each time
+    cs.known = cs.known.slice(0, cs.known.length);
+    chant (immortal d of s.decls) ask (immortal v := d.v) {
+      changes[v.name] = yes;
+      cs.known.push(v);
+    }
+  }
+  cs.sureVars = cs.sureVars.filter(x => !changes.has(x.v.name));
+  cs.afterVars = a.afterVars;
   cs.afterReads = a.afterReads;
   cs.afterWrites = a.afterWrites;
 }
@@ -297,16 +527,19 @@ reveal ritual guardExpr(g: Generator, e: Expr) { ask (immortal cs := g.cards) as
 reveal ritual guardLoop(g: Generator, s: Stmt, body: Stmt) {
   immortal cs = g.cards;
   ask (cs === void) give;
+  cs.loop = s;
   ask (runs(g, cs, body)) { guardParts(g, cs, s); sureAsAfter(cs); }
   else askFor(g, cs, needs(g, cs, [s]));
+  cs.loop = void;
 }
 // For what a shader gets, and the variables to which it adds.
 reveal ritual guardShader(g: Generator, sh: Shader) {
   immortal cs = g.cards;
   ask (cs === void) give;
-  immortal all = evoke Needed { reads: 0, writes: 0 };
-  chant (immortal one of sh.inputs) { immortal n = needs(g, cs, [one.x]); all.reads |= n.reads; all.writes |= n.writes; }
-  chant (immortal t of sh.totals) { immortal n = needs(g, cs, [assignOf(nowhere, "", t.x, numberOf(0))]); all.reads |= n.reads; all.writes |= n.writes; }
+  immortal all = evoke Needed { reads: 0, writes: 0, vars: [] };
+  chant (immortal one of sh.inputs) { immortal n = needs(g, cs, [one.x]); all.reads |= n.reads; all.writes |= n.writes; all.vars = inAny(all.vars, n.vars); }
+  chant (immortal c of sh.columns) { immortal n = needs(g, cs, [c.from, c.to]); all.reads |= n.reads; all.writes |= n.writes; all.vars = inAny(all.vars, n.vars); }
+  chant (immortal t of sh.totals) { immortal n = needs(g, cs, [assignOf(nowhere, "", t.x, numberOf(0))]); all.reads |= n.reads; all.writes |= n.writes; all.vars = inAny(all.vars, n.vars); }
   askFor(g, cs, all);
 }
 
@@ -316,20 +549,25 @@ reveal ritual otherWay(cs: Cards, before: Around): Around {
   immortal then = around(cs);
   cs.sureReads = before.sureReads;
   cs.sureWrites = before.sureWrites;
+  cs.sureVars = before.sureVars;
   cs.afterReads = before.afterReads;
   cs.afterWrites = before.afterWrites;
+  cs.afterVars = before.afterVars;
   give then;
 }
 reveal ritual bothWays(cs: Cards, before: Around, then: Around) {
   cs.sureReads &= then.sureReads;
   cs.sureWrites &= then.sureWrites;
+  cs.sureVars = inBoth(cs.sureVars, then.sureVars);
   cs.afterReads = before.afterReads;
   cs.afterWrites = before.afterWrites;
+  cs.afterVars = before.afterVars;
 }
 // Most of the time, what was buried is not on the way to what comes next.
 reveal ritual afterBuried(cs: Cards, before: Around) {
   cs.sureReads &= before.sureReads;
   cs.sureWrites &= before.sureWrites;
+  cs.sureVars = inBoth(cs.sureVars, before.sureVars);
 }
 
 // For the start of a ritual.
@@ -338,5 +576,7 @@ reveal ritual forget(g: Generator) {
   ask (cs === void) give;
   cs.afterReads = 0;
   cs.afterWrites = 0;
+  cs.afterVars = [];
+  cs.known = [];
   sureAsAfter(cs);
 }

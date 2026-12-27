@@ -1,0 +1,344 @@
+// What the writers of shaders share: values and their kinds, and the statements so far.
+// See compiler/shaders.go.
+
+summon { Pos } from "./lexer.rit";
+summon { Backward, Expr, FieldUse, Held, Listing, Painting, Shader } from "./tree.rit";
+summon { elem, isGrid, isSmall, isVec, lanes, mat4, rankOf } from "./types.rit";
+summon { Checker } from "./scope.rit";
+summon { Nest } from "./nests.rit";
+summon { isWholeNumber } from "./whole.rit";
+
+// A value, or a way to get at one. The kind is a type of WGSL, or one of those below.
+reveal archetype Term {
+  code: words, kind: words,
+  fixed: thuth,           // nothing can change it
+  temp: thuth,            // a new archetype that has no name yet
+  known: thuth, val,      // a written number
+  x: Expr?, key: words,   // from outside
+  list: Listing?,         // for one of its elements
+  cell: words,            // on the way back
+  letters: Letters[]      // words for a text, see shapes.rit
+}
+// A part of the words for a text: written ones, the code of a whole number, or a list of letters that
+// the program knows, perhaps with an index. With a condition, it is one of two.
+reveal archetype Letters { text: words, number: words, codes: Listing?, index: words, cond: words, first: words[], second: words[], yea: Letters[], nay: Letters[] }
+// Where a value is. The number is the variable, if its kind depends on what gets into it.
+reveal archetype Spot { p: Term, number: words, field: FieldUse?, lane: words, total: thuth }
+reveal archetype Routine { name: words, kind: words, gives: Term?, room: tome<words, number> } // room: see shapes.rit
+
+reveal archetype Shading {
+  c: Checker, out: Shader,
+  pos: Pos, depth, why: words, whyAt: Pos,
+  lines: words[], names,
+  vars: tome<words, Term>,
+  before: tome<words, Expr>,  // values of hidden variables
+  fn: words,                  // the ritual
+  broken: tome<words, thuth>, // numbers that are not always whole
+  again: thuth,
+  known: tome<words, Routine>,
+  funcs: words[],
+  kinds: words[],             // archetypes that rounds make
+  held: Held[], heldBy: Term[],
+  loops,
+  times,                      // how often this place comes up in a round, or 0 if that is not fixed
+  room: tome<words, number>,  // elements for the notes of shapes, see shapes.rit
+  single: tome<words, Expr>,  // archetypes from outside
+  shared: tome<words, thuth>, // lists to which rounds add at the same time
+  nests: Nest[],              // chants in the chant that become rounds
+  inside: tome<words, thuth>, // the variables of those
+  sets: tome<words, thuth>,   // visions with pixels that get a color, and with shapes; see pixel in shaders.rit
+  painting: Painting?,        // for shapes in order
+  counting: Shader?,          // this only counts the shapes for that one
+  shadows: words[],           // then, variables instead of places in lists
+  back: Backward?,            // see backward.rit
+  library: words              // for that
+}
+
+reveal immortal elsewhere = "outside"; // an archetype or list from outside
+reveal immortal inList = "part";       // an archetype in a list from outside; the code is its index
+reveal immortal toCard = " cannot go to the graphics card";
+reveal immortal onCard = " cannot run on the graphics card";
+reveal immortal lanesOf = "xyzw";
+
+// ---- Kinds ----
+
+reveal immortal cardKinds: tome<words, words> = { "": "u32", "f": "f32", "h": "f32", "2": "vec2f", "3": "vec4f", "4": "vec4f", "m": "mat4x4f" };
+
+// How many words a kind takes, and what they are.
+reveal ritual sizeOf(kind: words): number {
+  give kind === "vec2f" ? 2 : kind === "vec3f" ? 3 : kind === "vec4f" ? 4 : kind === "mat4x4f" ? 16 : 1;
+}
+reveal ritual scalarOf(kind: words): words { give sizeOf(kind) > 1 ? "f32" : kind === "bool" || kind === "address" ? "i32" : kind; }
+
+reveal ritual isVector(kind: words): thuth { give kind.startsWith("vec"); }
+reveal ritual isMade(kind: words): thuth { give kind.startsWith("S"); }
+
+// The kind that holds a t. A number may also be whole.
+reveal ritual kindOf(s: Shading, t: words): words {
+  ask (t === "number" || t === "float" || t === "half") give "f32";
+  ask (t === "thuth") give "bool";
+  ask (isVec(t)) give `vec${lanes(t)}f`;
+  ask (t === mat4) give "mat4x4f";
+  ask (s.c.archetypes.has(t)) {
+    mortal i = s.kinds.indexOf(t);
+    ask (i < 0) i = s.kinds.push(t) - 1;
+    give `S${i}`;
+  }
+  give "i32"; // also glyphs
+}
+
+// How the program stores a t.
+reveal ritual codeOf(s: Shading, t: words): words {
+  ask (isVec(t)) give `${lanes(t)}`;
+  ask (t === mat4) give "m";
+  ask (isSmall(t)) give t[0];
+  give s.c.archetypes.has(t) ? "" : "w";
+}
+
+// ---- Terms ----
+
+reveal ritual term(code: words, kind: words): Term { give evoke Term { code, kind, fixed: no, temp: no, known: no, val: 0, x: void, key: "", list: void, cell: "", letters: [] }; }
+reveal ritual sure(code: words, kind: words): Term { immortal p = term(code, kind); p.fixed = yes; give p; }
+reveal ritual part(code: words, list: Listing?): Term { immortal p = sure(code, inList); p.list = list; give p; }
+reveal ritual renamed(p: Term, code: words, fixed: thuth, temp: thuth): Term {
+  give evoke Term { code, kind: p.kind, fixed, temp, known: p.known, val: p.val, x: p.x, key: p.key, list: p.list, cell: p.cell, letters: p.letters };
+}
+
+reveal ritual number(v): Term {
+  immortal p = isWholeNumber(v) ? sure(wholeText(v), "i32") : sure(realText(v), "f32");
+  p.known = yes;
+  p.val = v;
+  give p;
+}
+reveal ritual wholeText(v): words { give v < 0 ? `(${v})` : `${Math.abs(v)}`; }
+
+reveal immortal most = 3.4028234663852886e38; // of 32 bits
+
+reveal ritual realText(v): words {
+  ask (isNaN(v)) give "bits(0x7fc00000u)";
+  ask (v > most) give "bits(0x7f800000u)";
+  ask (v < -most) give "bits(0xff800000u)";
+  give v < 0 ? `(-${-v}f)` : `${Math.abs(v)}f`;
+}
+
+// The code for a value of another kind.
+reveal ritual as_(p: Term, kind: words): words {
+  ask (p.kind === kind) give p.code;
+  ask (isVector(kind)) give `${kind}(${as_(p, "f32")})`;
+  ask (kind === "f32" && p.known) give realText(p.val);
+  ask (kind === "i32" && p.known && isWholeNumber(Math.trunc(p.val))) give wholeText(Math.trunc(p.val));
+  ask (kind === "i32" && p.kind === "f32") give `cut(${p.code})`;
+  give `${kind}(${p.code})`;
+}
+reveal ritual to(p: Term, kind: words): Term {
+  ask (p.kind === kind) give p;
+  immortal q = term(as_(p, kind), kind);
+  q.fixed = p.fixed;
+  q.known = p.known;
+  q.val = p.val;
+  ask (p.cell !== "" && isFloaty(kind)) q.cell = cellAs(p, kind);
+  give q;
+}
+
+// Makes what a t can hold.
+reveal ritual narrowed(p: Term, t: words): Term {
+  divine (t) {
+    "float" => give to(p, "f32");
+    "half" => give celledAs(term(`quantizeToF16(${as_(p, "f32")})`, "f32"), p.cell);
+    "int" => give to(p, "i32");
+    "byte" => give term(`(${as_(p, "i32")} & 255)`, "i32");
+    "tiny" => give term(`((${as_(p, "i32")} << 24u) >> 24u)`, "i32");
+    else => give p;
+  }
+}
+
+// ---- Cells; see backward.rit ----
+
+reveal ritual isFloaty(kind: words): thuth { give kind === "f32" || kind === "mat4x4f" || isVector(kind); }
+reveal ritual cellKind(kind: words): words { give isVector(kind) ? kind.substring(0, 4) + "u" : "u32"; }
+// The code for the cells of a value of another kind.
+reveal ritual cellAs(p: Term, kind: words): words {
+  ask (p.cell === "") give isVector(kind) ? cellKind(kind) + "()" : "0u";
+  give isVector(kind) && !isVector(p.kind) ? `${cellKind(kind)}(${p.cell})` : p.cell;
+}
+reveal ritual celledAs(p: Term, cell: words): Term { p.cell = cell; give p; }
+
+// The code for whether a value counts as yes.
+reveal ritual truth(p: Term): words {
+  divine (p.kind) {
+    "bool" => give p.code;
+    "i32" => give `(${p.code} != 0)`;
+    "f32" => give `(abs(${p.code}) > 0f)`;
+    else => give "true";
+  }
+}
+
+reveal ritual cannot(s: Shading, why: words): Term {
+  ask (s.why === "") { s.why = why; s.whyAt = s.pos; }
+  give term("0", "i32");
+}
+reveal ritual at(s: Shading, pos: Pos) { ask (s.depth === 0 && pos.line > 0) s.pos = pos; }
+reveal ritual emit(s: Shading, line: words) { s.lines.push(line); }
+reveal ritual emitAll(s: Shading, lines: words[]) { chant (immortal line of lines) s.lines.push(line); }
+// Makes a new name. The letter must not make one of a type with a number, such as f32.
+reveal ritual nameOf(s: Shading, letter: words): words { s.names++; give letter + s.names; }
+
+// Gives a value a name, so that nothing changes it anymore.
+reveal ritual keep(s: Shading, p: Term): Term {
+  ask (p.fixed || p.code === "" || p.kind === elsewhere || isMade(p.kind)) give p;
+  immortal name = nameOf(s, "t");
+  emit(s, `let ${name} = ${p.code};`);
+  immortal kept = renamed(p, name, yes, p.temp);
+  ask (p.cell !== "") {
+    kept.cell = nameOf(s, "c");
+    emit(s, `let ${kept.cell} = ${p.cell};`);
+  }
+  give kept;
+}
+
+// Works out values one after the other. If one of them needs statements, those before it
+// get names first.
+reveal ritual settle(s: Shading, out: Term[], mark) {
+  ask (s.lines.length === mark) give;
+  immortal later = s.lines.slice(mark, s.lines.length);
+  s.lines = s.lines.slice(0, mark);
+  chant (mortal i = 0; i < out.length; i++) out[i] = keep(s, out[i]);
+  emitAll(s, later);
+}
+
+// To collect the statements that something needs: start gives those so far, which end needs.
+reveal ritual aside(s: Shading): words[] { immortal lines = s.lines; s.lines = []; give lines; }
+reveal ritual back(s: Shading, lines: words[]): words[] { immortal own = s.lines; s.lines = lines; give own; }
+
+// ---- Lists ----
+
+reveal ritual newListing(x: Expr, key: words, name: words, elem_: words, rank, word): Listing {
+  give evoke Listing { x, key, name, elem_, code: "", rank, word, write: no, adds: no, plain: no, enters: no, moves: no, old: 0, vision: void, room: 0, picks: void, picked: void, fields: [] };
+}
+// A list whose elements the card needs.
+reveal ritual listFor(s: Shading, x: Expr, key: words, t: words): Listing {
+  immortal lists = s.out.lists;
+  chant (immortal l of lists) ask (l.key === key) give l;
+  immortal l = newListing(x, key, `l${lists.length}`, elem(t), rankOf(t), s.out.words_);
+  s.out.words_ += isGrid(t) ? 1 + l.rank : 1;
+  lists.push(l);
+  give l;
+}
+
+// Whether the rounds that are counted change a list, or a field of what is in it.
+reveal ritual changesIt(s: Shading, l: Listing, field): thuth {
+  immortal of_ = s.counting;
+  ask (of_ === void) give no;
+  give of_.lists.some(o => o.key === l.key && o.write && !o.adds && (field < 0 || o.fields.some(f => f.index === field && f.write)));
+}
+// What a round that counts has instead of its place in a list.
+reveal ritual shadow(s: Shading, l: Listing, part_: words, kind: words, first: words): words {
+  immortal name = l.name + part_;
+  immortal line = `var<private> ${name}: ${kind};\n`;
+  ask (!s.shadows.includes(line)) { s.shadows.push(line); s.shadows.push(`var<private> ${name}on: bool;\n`); }
+  emit(s, `if (!${name}on) { ${name}on = true; ${name} = ${first}; }`);
+  give name;
+}
+
+// Reads an element of a list.
+reveal ritual element(s: Shading, l: Listing, index: words): Term {
+  immortal code = codeOf(s, l.elem_);
+  ask (code === "") give part(index, l);
+  mortal at_ = `${l.name}[${index}]`;
+  ask (changesIt(s, l, -1)) at_ = shadow(s, l, "s", cardKinds.get(code, "i32"), at_);
+  ask (code === "3") give term(at_ + ".xyz", "vec3f");
+  ask (l.elem_ === "thuth") give term(`(${at_} != 0)`, "bool");
+  give term(at_, kindOf(s, l.elem_));
+}
+
+reveal ritual fieldType(s: Shading, t: words, index): words { give s.c.archetypes[t].fields[index].t; }
+
+reveal ritual infix(kind: words, a: words, op: words, b: words): Term { give term(`(${a} ${op} ${b})`, kind); }
+
+reveal immortal careful: tome<words, words> = { "+": "plus", "-": "minus", "*": "times" };
+
+// An operator on two values. With wraps, whole numbers may become too large.
+reveal ritual arith(op: words, l: Term, r: Term, wraps: thuth): Term {
+  ask (l.kind === "mat4x4f" || r.kind === "mat4x4f") give matrices(op, l, r);
+  ask (isVector(l.kind) || isVector(r.kind)) {
+    immortal a = isVector(l.kind) ? l.code : as_(l, "f32");
+    immortal b = isVector(r.kind) ? r.code : as_(r, "f32");
+    divine (op) {
+      "@" => give term(`dot(${a}, ${b})`, "f32");
+      "===" => give term(`all(${a} == ${b})`, "bool");
+      "!==" => give term(`any(${a} != ${b})`, "bool");
+      else => give infix(isVector(l.kind) ? l.kind : r.kind, a, op, b);
+    }
+  }
+  immortal whole = l.kind === "i32" && r.kind === "i32";
+  immortal a = as_(l, "f32");
+  immortal b = as_(r, "f32");
+  divine (op) {
+    "===", "!==", "<", "<=", ">", ">=" => {
+      immortal sign_ = op.length === 3 ? op.substring(0, 2) : op;
+      give l.kind === r.kind ? infix("bool", l.code, sign_, r.code) : infix("bool", a, sign_, b);
+    }
+    "+", "-", "*" => {
+      ask (!whole) give infix("f32", a, op, b);
+      ask (wraps || op !== "*" && (l.known || r.known)) give infix("i32", l.code, op, r.code);
+      give term(`${careful[op]}(${l.code}, ${r.code})`, "i32");
+    }
+    "/" => give whole ? term(`parts(${a}, ${b})`, "f32") : infix("f32", a, op, b);
+    "%" => give whole ? term(`left(${l.code}, ${r.code})`, "i32") : term(`leftf(${a}, ${b})`, "f32");
+    "**" => give term(`power(${a}, ${b})`, "f32");
+    "<<", ">>", ">>>" => {
+      immortal by = `(u32(${as_(r, "i32")}) & 31u)`;
+      ask (op !== ">>>") give infix("i32", as_(l, "i32"), op, by);
+      immortal code = `(bitcast<u32>(${as_(l, "i32")}) >> ${by})`;
+      give r.known && (r.val & 31) !== 0 ? term(`i32(${code})`, "i32") : term(`f32(${code})`, "f32");
+    }
+    else => give infix("i32", as_(l, "i32"), op, as_(r, "i32")); // & | ^
+  }
+}
+
+// An operator with a float4x4. Its rows are the columns of the card's, so everything is the
+// other way round.
+reveal ritual matrices(op: words, l: Term, r: Term): Term {
+  immortal m = "mat4x4f";
+  immortal a = l.kind === m ? l.code : as_(l, "f32");
+  immortal b = r.kind === m ? r.code : as_(r, "f32");
+  ask (op === "@") give l.kind === m && r.kind === m ? infix(m, r.code, "*", l.code) : infix("vec4f", r.code, "*", l.code);
+  ask (op === "*") give infix(m, a, "*", b);
+  ask (op === "/") give infix(m, a, "*", `(1f / ${b})`);
+  ask (l.kind === m && r.kind === m) give infix(m, a, op, b);
+  ask (l.kind === m) give term(`shifted(${a}, ${op === "-" ? "-" : ""}${b})`, m);
+  give term(`shifted(${b}${op === "-" ? " * -1f" : ""}, ${a})`, m);
+}
+
+// ---- Functions ----
+
+reveal ritual mathTerm(name: words, args: Term[]): Term {
+  mortal whole = args.every(p => p.kind === "i32");
+  ask (["floor", "ceil", "trunc", "round"].includes(name)) { ask (whole) give args[0]; }
+  else ask (!["abs", "min", "max", "sign"].includes(name)) whole = no;
+  immortal kind = whole ? "i32" : "f32";
+  immortal code = args.map(p => as_(p, kind));
+  immortal all = code.join(", ");
+  divine (name) {
+    "min", "max" => {
+      mortal out = code[0];
+      chant (immortal i, x of code) ask (i > 0) out = `${name}(${out}, ${x})`;
+      give term(out, kind);
+    }
+    "round" => give term(`floor(${all} + 0.5f)`, kind);
+    "pow" => give term(`power(${all})`, kind);
+    "log10" => give term(`(log(${all}) * 0.4342944819032518f)`, kind);
+    "hypot" => give term(`length(vec2f(${all}))`, kind);
+    else => give term(`${name}(${all})`, kind);
+  }
+}
+
+// A function that works lane by lane.
+reveal ritual laneTerm(name: words, kind: words, args: Term[]): Term {
+  immortal all = args.map(p => as_(p, kind));
+  ask (name === "clamp") give term(`min(max(${all[0]}, ${all[1]}), ${all[2]})`, kind);
+  ask (args.length === 2) give term(`${name}(${all.join(", ")})`, kind);
+  ask (name === "min" || name === "max") give term(`${name === "min" ? "low" : "high"}${sizeOf(kind)}(${args[0].code})`, "f32");
+  ask (name === "round") give term(`floor(${args[0].code} + 0.5f)`, kind);
+  give term(`${name}(${args[0].code})`, kind);
+}
