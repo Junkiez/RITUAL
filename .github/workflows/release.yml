@@ -101,7 +101,11 @@ jobs:
         env:
           NAME: ${{ matrix.name }}
         run: |
-          if [ -f "dist/$NAME.zip" ]; then unzip -q "dist/$NAME.zip"; else tar -xzf "dist/$NAME.tar.gz"; fi
+          if [ -f "dist/$NAME.zip" ]; then
+            "$SYSTEMROOT/System32/tar.exe" -xf "dist/$NAME.zip" # there is no unzip, and the tar of Git cannot do it
+          else
+            tar -xzf "dist/$NAME.tar.gz"
+          fi
           "./$NAME/ritual" build playground/programs/primes.rit -o primes.wasm
           test -s primes.wasm
           "./$NAME/ritual" run playground/programs/primes.rit | tee said.txt
