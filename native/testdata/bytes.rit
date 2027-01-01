@@ -1,0 +1,30 @@
+// Files as bytes and artifacts, and rituals that wait for them.
+
+summon ritual read(path: words): artifact falters words;
+summon distant ritual list(path: words): words[] falters words;
+summon distant ritual write(path: words, data: byte[]) falters words;
+
+ritual show(path: words): words {
+  immortal a = read(path) salvage (why) { give "! " + why; };
+  mortal sum = 0;
+  chant (immortal b: byte := a.bytes) sum += b;
+  give `${a} ${a.name} ${a.type} ${a.bytes.length} ${sum}`;
+}
+
+ritual later(path: words, size) {
+  immortal data = byte[size];
+  chant (immortal i := range(size)) data[i] = i;
+  write(path, data) salvage (why) { tell("! " + why); give; };
+  tell("wrote " + path, show(path));
+}
+
+chant (immortal p := ["a.txt", "latin.txt", "sub/b.txt", "pic.JPG", "none.png", "sub", "large.bin", "empty.txt"]) tell(show(p));
+later("w.bin", 1000);
+coven {
+  { chant (immortal i := range(5)) later("c" + i + ".png", i * 100); }
+  { later("sub", 5); }
+  { mortal waste = 0; chant (immortal i := range(200000)) waste += ("x" + i).length; tell(waste); }
+}
+tell((list(".") salvage (why) { doom why; }).join(" "));
+ritual missing() { immortal none = list("nowhere") salvage (why) { tell(why); give; }; tell(none); }
+missing();

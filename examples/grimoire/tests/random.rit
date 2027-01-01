@@ -1,0 +1,18 @@
+// Random numbers that are the same every time, so that a failure can be repeated.
+
+reveal archetype Dice { state: int }
+
+reveal ritual newDice(seed): Dice { give evoke Dice { state: seed * 7919 + 1 }; }
+
+// xorshift
+reveal ritual roll(d: Dice, sides): number {
+  mortal x: int = d.state;
+  x ^= x << 13;
+  x ^= x >>> 17;
+  x ^= x << 5;
+  d.state = x;
+  give (x >>> 0) % sides;
+}
+
+reveal ritual chance(d: Dice, percent): thuth { give roll(d, 100) < percent; }
+reveal ritual pick<T>(d: Dice, list: T[]): T { give list[roll(d, list.length)]; }

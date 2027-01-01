@@ -1,0 +1,208 @@
+// What SQL gives: values, functions, joins, groups, windows and the rest of SELECT.
+
+summon { Session } from "../engine.rit";
+summon { setClock } from "../query/functions.rit";
+summon { fails, fresh, gives, run } from "./ask.rit";
+summon { finish } from "./check.rit";
+
+ritual values(s: Session) {
+  gives(s, "SELECT 1 + 2 * 3, (1 + 2) * 3, 7 / 2, -7 / 2, 7 % 3, -7 % 3, 7.0 / 2", "7 9 3 -3 1 -1 3.5");
+  gives(s, "SELECT 1 = 1, 1 = 2, 1 <> 2, NULL = NULL, NULL IS NULL, 1 IS NOT NULL", "true false true NULL true true");
+  gives(s, "SELECT NULL AND FALSE, NULL AND TRUE, NULL OR TRUE, NULL OR FALSE, NOT NULL::BOOLEAN", "false NULL true NULL NULL");
+  gives(s, "SELECT 1 IS DISTINCT FROM NULL, NULL IS DISTINCT FROM NULL, 2 IS NOT DISTINCT FROM 2", "true false true");
+  gives(s, "SELECT 5 BETWEEN 1 AND 5, 5 NOT BETWEEN 1 AND 5, 5 BETWEEN 6 AND NULL, 5 BETWEEN 1 AND NULL", "true false false NULL");
+  gives(s, "SELECT 1 IN (1, 2), 3 IN (1, 2), 3 IN (1, NULL), 1 IN (1, NULL), 3 NOT IN (1, NULL), NULL IN (1), 1 IN ()", "true false NULL true NULL NULL false");
+  gives(s, "SELECT 'a' || 'b' || 1, 'a' || NULL", "ab1 NULL");
+  gives(s, "SELECT 'abc' LIKE 'a%', 'abc' LIKE '_b_', 'ABC' LIKE 'abc', 'ABC' ILIKE 'abc', 'a%' LIKE 'a!%' ESCAPE '!', 'abc' NOT LIKE 'x%'", "true true false true true true");
+  gives(s, "SELECT 'abc' REGEXP '^a.c$', 'abc' GLOB 'a*', NULL LIKE 'a'", "true true NULL");
+  gives(s, "SELECT CASE WHEN 1 > 2 THEN 'a' WHEN 2 > 1 THEN 'b' ELSE 'c' END, CASE 3 WHEN 1 THEN 'x' WHEN 3 THEN 'y' END, CASE 9 WHEN 1 THEN 2 END", "b y NULL");
+  gives(s, "SELECT CASE WHEN TRUE THEN 1 ELSE 2.5 END, coalesce(NULL, 1, 2.5)", "1.0 1.0");
+  gives(s, "SELECT CAST('12' AS INTEGER) + 1, CAST(3.9 AS INTEGER), '2.5'::REAL, 1::TEXT || 'x', CAST('yes' AS BOOLEAN)", "13 3 2.5 1x true");
+  gives(s, "SELECT coalesce(NULL, NULL, 3), nullif(1, 1), nullif(1, 2), iif(TRUE, 'a', 'b')", "3 NULL 1 a");
+  gives(s, "SELECT coalesce(5, 1 / 0)", "5");
+  gives(s, "SELECT DATE '2024-02-28' + 2, DATE '2024-03-01' - DATE '2024-02-01', DATE '2024-01-01' < '2024-01-02'", "2024-03-01 29 true");
+  gives(s, "SELECT TIMESTAMP '2024-02-28 12:00' + 0.5, DATE '2024-01-01' = TIMESTAMP '2024-01-01 00:00'", "2024-02-29 00:00:00 true");
+  fails(s, "SELECT 1 / 0", "Range: nothing can be divided by 0");
+  fails(s, "SELECT 'a' + 1", "is not a valid");
+  fails(s, "SELECT TRUE + 1", "+ needs numbers, and not a BOOLEAN");
+  fails(s, "SELECT 1 = TRUE", "INTEGER and BOOLEAN do not go together");
+  fails(s, "SELECT 9007199254740991 + 1", "too large");
+  fails(s, "SELECT NOT 1", "NOT needs TRUE or FALSE");
+}
+
+ritual functions(s: Session) {
+  gives(s, "SELECT length('héllo'), octet_length('héllo'), upper('aé'), lower('ÀB'), initcap('the old book'), reverse('abc')", "5 6 AÉ àb The Old Book cba");
+  gives(s, "SELECT trim('  x ') || '.', ltrim('xxa', 'x'), rtrim('axx', 'x'), lpad('7', 3, '0'), rpad('ab', 4, '-'), lpad('abc', 2)", "x. a a 007 ab-- ab");
+  gives(s, "SELECT substr('ritual', 2, 3), substr('ritual', 3), substring('ritual', -1, 4), left('abc', 2), left('abc', -1), right('abc', 2), right('abc', -1)", "itu tual ri ab ab bc bc");
+  gives(s, "SELECT replace('banana', 'an', 'o'), instr('hello', 'l'), instr('hello', 'z'), repeat('ab', 3), split_part('a,b,c', ',', 2), split_part('a,b,c', ',', -1)", "booa 3 0 ababab b c");
+  gives(s, "SELECT concat('a', NULL, 1, TRUE), concat_ws('-', 'a', NULL, 'b'), ascii('A'), chr(66), quote('it''s'), quote(NULL)", "a1true a-b 65 B 'it''s' NULL");
+  gives(s, "SELECT hex(255), hex('AZ'), translate('hello', 'el', 'ip'), levenshtein('kitten', 'sitting'), overlay('abcdef', 'XX', 3), overlay('abcdef', 'X', 2, 3)", "FF 415A hippo 3 abXXef aXef");
+  gives(s, "SELECT soundex('Robert'), soundex('Rupert'), soundex('Ashcraft'), soundex('Tymczak'), word('the old book', 2)", "R163 R163 A261 T522 old");
+  gives(s, "SELECT regexp_replace('a1b22', '[0-9]+', '#', 'g'), regexp_replace('John Smith', '(\\w+) (\\w+)', '\\2 \\1'), regexp_extract('x=42;', '=(\\d+)', 1), regexp_count('banana', 'an'), regexp_instr('abc', 'c')", "a#b# Smith John 42 2 3");
+  gives(s, "SELECT abs(-5), abs(-2.5), sign(-3), ceil(1.2), floor(-1.2), round(2.5), round(-2.5), round(1.005, 2), trunc(-1.99), trunc(1.987, 2)", "5 2.5 -1 2.0 -2.0 3.0 -3.0 1.01 -1.0 1.98");
+  gives(s, "SELECT round(17), sqrt(16), cbrt(27) BETWEEN 2.99 AND 3.01, power(2, 10), exp(0), ln(1), log10(1000), log2(8) BETWEEN 2.99 AND 3.01, log(100), pi() BETWEEN 3.14 AND 3.15", "17 4.0 true 1024.0 1.0 0.0 3.0 true 2.0 true");
+  gives(s, "SELECT mod(7, 3), mod(7.5, 2), div(7, 2), gcd(12, 18), lcm(4, 6), factorial(5), greatest(1, NULL, 3), least(2, 1.5), width_bucket(5, 0, 10, 5)", "1 1.5 3 6 12 120 3 1.5 3");
+  gives(s, "SELECT bit_and(12, 10), bit_or(12, 10), bit_xor(12, 10), shift_left(1, 4), shift_right(16, 2), bit_not(0)", "8 14 6 16 4 4294967295");
+  gives(s, "SELECT year(DATE '2024-03-09'), month(DATE '2024-03-09'), day(DATE '2024-03-09'), weekday(DATE '2024-03-09'), quarter(DATE '2024-03-09'), week(DATE '2021-01-03'), day_of_year(DATE '2024-03-01')", "2024 3 9 6 1 53 61");
+  gives(s, "SELECT EXTRACT(HOUR FROM TIMESTAMP '2024-01-01 13:45:30'), minute('2024-01-01 13:45:30'), date_part('second', TIMESTAMP '2024-01-01 13:45:30.5')", "13.0 45 30.5");
+  gives(s, "SELECT date_trunc('month', DATE '2024-03-09'), date_trunc('hour', TIMESTAMP '2024-01-01 13:45'), date_trunc('week', DATE '2024-03-09'), last_day(DATE '2023-02-03')", "2024-03-01 2024-01-01 13:00:00 2024-03-04 2023-02-28");
+  gives(s, "SELECT date_add(DATE '2024-01-31', 1, 'month'), date_add(DATE '2024-02-29', 1, 'year'), date_add(TIMESTAMP '2024-01-01 23:00', 2, 'hours'), date_diff('month', DATE '2024-01-31', DATE '2024-03-30'), date_diff('day', DATE '2024-03-01', DATE '2024-02-01')", "2024-02-29 2025-02-28 2024-01-02 01:00:00 1 -29");
+  gives(s, "SELECT to_char(TIMESTAMP '2024-03-09 15:04:05', 'DD Mon YYYY HH12:MI PM'), to_char(DATE '2024-03-09', 'Day, \"day\" DDD')", "09 Mar 2024 03:04 PM Saturday, day 069");
+  gives(s, "SELECT make_date(2024, 2, 29), make_timestamp(2024, 1, 2, 3, 4, 5.5), epoch(DATE '1970-01-02'), to_timestamp(86400)", "2024-02-29 2024-01-02 03:04:05.500 86400.0 1970-01-02 00:00:00");
+  setClock(1709994245000);
+  gives(s, "SELECT now(), today(), current_date() = today()", "2024-03-09 14:24:05 2024-03-09 true");
+  gives(s, "SELECT typeof(1), typeof(1.0), typeof('a'), typeof(NULL), typeof(DATE '2024-01-01'), typeof(1 = 1)", "INTEGER REAL TEXT NULL DATE BOOLEAN");
+  gives(s, "SELECT random() BETWEEN 0 AND 1, upper(NULL)", "true NULL");
+  fails(s, "SELECT lenght('a')", "there is no function \"lenght\"; did you mean \"length\"?");
+  fails(s, "SELECT upper(1)", "upper needs TEXT here, and not a INTEGER");
+  fails(s, "SELECT substr('a')", "substr takes 2 to 3 values, and here are 1");
+  fails(s, "SELECT sqrt(-1)", "no square root");
+  fails(s, "SELECT make_date(2023, 2, 29)", "there is no day 2023-2-29");
+}
+
+ritual library(s: Session) {
+  run(s, `CREATE TABLE authors (id INTEGER PRIMARY KEY, name TEXT NOT NULL, born INTEGER);
+    CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT NOT NULL, author INTEGER REFERENCES authors, year INTEGER, price REAL);
+    CREATE TABLE loans (book INTEGER REFERENCES books, who TEXT, since DATE, back DATE);
+    INSERT INTO authors VALUES (1, 'Ada', 1815), (2, 'Bram', 1847), (3, 'Cora', 1900), (4, 'Dov', NULL);
+    INSERT INTO books VALUES (1, 'Engines', 1, 1843, 10.5), (2, 'Notes', 1, 1840, 7), (3, 'Night', 2, 1897, 12), (4, 'Dust', 3, 1925, 9.5), (5, 'Nameless', NULL, NULL, NULL);
+    INSERT INTO loans VALUES (1, 'Kim', '2024-01-05', '2024-01-20'), (1, 'Lee', '2024-02-01', NULL), (3, 'Kim', '2024-01-10', '2024-03-01'), (4, 'Max', '2024-03-01', NULL)`);
+}
+
+ritual joins(s: Session) {
+  gives(s, "SELECT b.title, a.name FROM books b JOIN authors a ON a.id = b.author ORDER BY b.id", "Engines Ada|Notes Ada|Night Bram|Dust Cora");
+  gives(s, "SELECT a.name, b.title FROM authors a LEFT JOIN books b ON b.author = a.id ORDER BY a.id, b.id", "Ada Engines|Ada Notes|Bram Night|Cora Dust|Dov NULL");
+  gives(s, "SELECT a.name FROM authors a LEFT JOIN books b ON b.author = a.id WHERE b.id IS NULL", "Dov");
+  gives(s, "SELECT a.name, b.title FROM authors a RIGHT JOIN books b ON b.author = a.id ORDER BY b.id", "Ada Engines|Ada Notes|Bram Night|Cora Dust|NULL Nameless");
+  gives(s, "SELECT a.name, b.title FROM authors a FULL JOIN books b ON b.author = a.id ORDER BY a.id, b.id", "NULL Nameless|Ada Engines|Ada Notes|Bram Night|Cora Dust|Dov NULL");
+  gives(s, "SELECT a.name, b.title FROM authors a LEFT JOIN books b ON b.author = a.id AND b.price > 10 ORDER BY a.id", "Ada Engines|Bram Night|Cora NULL|Dov NULL");
+  gives(s, "SELECT a.name, b.title FROM authors a LEFT JOIN books b ON b.author = a.id AND a.born < 1840 ORDER BY a.id, b.id", "Ada Engines|Ada Notes|Bram NULL|Cora NULL|Dov NULL");
+  gives(s, "SELECT count(*) FROM authors, books", "20");
+  gives(s, "SELECT count(*) FROM authors CROSS JOIN books WHERE authors.id = 1", "5");
+  gives(s, "SELECT x.name, y.name FROM authors x JOIN authors y ON x.born < y.born ORDER BY x.id, y.id", "Ada Bram|Ada Cora|Bram Cora");
+  gives(s, "SELECT l.who, b.title, a.name FROM loans l JOIN books b ON b.id = l.book LEFT JOIN authors a ON a.id = b.author WHERE l.back IS NULL ORDER BY l.who", "Lee Engines Ada|Max Dust Cora");
+  gives(s, "SELECT * FROM (VALUES (1, 'a'), (2, 'b')) AS x (id, l) JOIN (VALUES (2, 'c'), (3, 'd')) AS y (id, r) USING (id)", "2 b c");
+  gives(s, "SELECT * FROM (VALUES (1, 'a'), (2, 'b')) AS x (id, l) FULL JOIN (VALUES (2, 'c'), (3, 'd')) AS y (id, r) USING (id) ORDER BY id", "1 a NULL|2 b c|3 NULL d");
+  gives(s, "SELECT id, l, r, x.id, y.id FROM (VALUES (1, 'a')) AS x (id, l) NATURAL LEFT JOIN (VALUES (2, 'c')) AS y (id, r)", "1 a NULL 1 NULL");
+  gives(s, "SELECT a.name, x.n FROM authors a JOIN (SELECT author, count(*) AS n FROM books GROUP BY author) x ON x.author = a.id ORDER BY 2 DESC, 1", "Ada 2|Bram 1|Cora 1");
+  gives(s, "SELECT a.id, b.id, l.who FROM authors a LEFT JOIN (books b JOIN loans l ON l.book = b.id) ON b.author = a.id ORDER BY 1, 3", "1 1 Kim|1 1 Lee|2 3 Kim|3 4 Max|4 NULL NULL");
+  gives(s, "SELECT count(*) FROM authors a LEFT JOIN books b ON b.author = a.id LEFT JOIN loans l ON l.book = b.id", "6");
+  gives(s, "SELECT count(*) FROM books b FULL JOIN loans l ON b.price > 1000", "9");
+  fails(s, "SELECT id FROM books, authors", "\"id\" could be from");
+  fails(s, "SELECT 1 FROM books, books", "\"books\" is there twice");
+  fails(s, "SELECT c.id FROM books b", "there is no table \"c\" in this query");
+  fails(s, "SELECT titl FROM books", "there is no column \"titl\"; did you mean \"title\"?");
+  fails(s, "SELECT 1 FROM boks", "there is no table \"boks\"; did you mean \"books\"?");
+}
+
+ritual subqueries(s: Session) {
+  gives(s, "SELECT title FROM books WHERE author IN (SELECT id FROM authors WHERE born < 1850) ORDER BY id", "Engines|Notes|Night");
+  gives(s, "SELECT title FROM books WHERE author NOT IN (SELECT id FROM authors WHERE born < 1850) ORDER BY id", "Dust");
+  gives(s, "SELECT name FROM authors WHERE id NOT IN (SELECT author FROM books)", "");
+  gives(s, "SELECT name FROM authors a WHERE EXISTS (SELECT 1 FROM books b WHERE b.author = a.id AND b.price > 10) ORDER BY 1", "Ada|Bram");
+  gives(s, "SELECT name FROM authors a WHERE NOT EXISTS (SELECT 1 FROM books b WHERE b.author = a.id)", "Dov");
+  gives(s, "SELECT name, (SELECT count(*) FROM books b WHERE b.author = a.id) FROM authors a ORDER BY a.id", "Ada 2|Bram 1|Cora 1|Dov 0");
+  gives(s, "SELECT name, (SELECT max(price) FROM books WHERE author = authors.id) AS m FROM authors ORDER BY m DESC NULLS LAST LIMIT 2", "Bram 12.0|Ada 10.5");
+  gives(s, "SELECT title FROM books b WHERE price > (SELECT avg(price) FROM books) ORDER BY 1", "Engines|Night");
+  gives(s, "SELECT title FROM books b WHERE price = (SELECT max(price) FROM books c WHERE c.author = b.author) ORDER BY 1", "Dust|Engines|Night");
+  gives(s, "SELECT EXISTS (SELECT 1 FROM books WHERE id = 99), (SELECT id FROM books WHERE id = 99)", "false NULL");
+  gives(s, "SELECT author, (SELECT name FROM authors a WHERE a.id = b.author), count(*) FROM books b WHERE author IS NOT NULL GROUP BY author ORDER BY 1", "1 Ada 2|2 Bram 1|3 Cora 1");
+  gives(s, "SELECT a.name FROM authors a WHERE EXISTS (SELECT 1 FROM books b WHERE b.author = a.id AND EXISTS (SELECT 1 FROM loans l WHERE l.book = b.id AND l.who = 'Max'))", "Cora");
+  gives(s, "SELECT a.name FROM authors a WHERE (SELECT count(*) FROM books b WHERE b.author = a.id AND b.year > (SELECT min(year) FROM books c WHERE c.author = a.id)) > 0", "Ada");
+  gives(s, "SELECT x.t FROM (SELECT title AS t, price * 2 AS p FROM books) x WHERE x.p > 20 ORDER BY 1", "Engines|Night");
+  gives(s, "SELECT p FROM (SELECT DISTINCT price > 9 AS p FROM books) q ORDER BY p", "NULL|false|true");
+  fails(s, "SELECT (SELECT id FROM books)", "more than one row");
+  fails(s, "SELECT 1 IN (SELECT 1, 2)", "this query has to give one column, and not 2");
+}
+
+ritual groups(s: Session) {
+  gives(s, "SELECT count(*), count(author), count(DISTINCT author), sum(price), avg(price), min(title), max(year) FROM books", "5 4 3 39.0 9.75 Dust 1925");
+  gives(s, "SELECT author, count(*) FROM books GROUP BY author ORDER BY author", "NULL 1|1 2|2 1|3 1");
+  gives(s, "SELECT author, count(*) AS n FROM books GROUP BY 1 HAVING count(*) > 1", "1 2");
+  gives(s, "SELECT year / 100 AS c, sum(price) FROM books GROUP BY year / 100 ORDER BY year / 100", "NULL NULL|18 29.5|19 9.5");
+  gives(s, "SELECT year / 100 + 1, count(*) FROM books WHERE year > 0 GROUP BY year / 100 ORDER BY 1", "19 3|20 1");
+  gives(s, "SELECT a.id, a.name, count(b.id) FROM authors a LEFT JOIN books b ON b.author = a.id GROUP BY a.id ORDER BY a.id", "1 Ada 2|2 Bram 1|3 Cora 1|4 Dov 0");
+  gives(s, "SELECT string_agg(title, '+') FROM books WHERE author = 1", "Engines+Notes");
+  gives(s, "SELECT count(*) FILTER (WHERE price > 9), sum(price) FILTER (WHERE FALSE) FROM books", "3 NULL");
+  gives(s, "SELECT count(*), sum(price), max(id) FROM books WHERE FALSE", "0 NULL NULL");
+  gives(s, "SELECT author, count(*) FROM books WHERE FALSE GROUP BY author", "");
+  gives(s, "SELECT every(price > 5), bool_or(price > 11) FROM books", "true true");
+  gives(s, "SELECT round(stddev(x), 3), round(variance(x), 3) FROM (VALUES (2), (4), (4), (4), (5), (5), (7), (9)) AS t (x)", "2.138 4.571");
+  gives(s, "SELECT sum(x) FROM (VALUES (1e16), (1.0), (-1e16)) AS t (x)", "1.0");
+  gives(s, "SELECT count(*) + 1, sum(id) * 2 FROM authors HAVING count(*) > 3", "5 20");
+  gives(s, "SELECT max(n) FROM (SELECT count(*) AS n FROM books GROUP BY author) x", "2");
+  fails(s, "SELECT author, title FROM books GROUP BY author", "title has to be behind GROUP BY");
+  fails(s, "SELECT title FROM books WHERE count(*) > 1", "the aggregate count cannot stand here");
+  fails(s, "SELECT sum(title) FROM books", "sum needs numbers");
+  fails(s, "SELECT sum(count(*)) FROM books", "cannot stand here");
+}
+
+ritual windows(s: Session) {
+  gives(s, "SELECT title, row_number() OVER (ORDER BY price DESC) AS n FROM books WHERE price IS NOT NULL ORDER BY n", "Night 1|Engines 2|Dust 3|Notes 4");
+  gives(s, "SELECT x, rank() OVER (ORDER BY x), dense_rank() OVER (ORDER BY x), ntile(2) OVER (ORDER BY x) FROM (VALUES (1), (2), (2), (3)) AS t (x)", "1 1 1 1|2 2 2 1|2 2 2 2|3 4 3 2");
+  gives(s, "SELECT x, sum(x) OVER (ORDER BY x), sum(x) OVER (ORDER BY x ROWS UNBOUNDED PRECEDING), sum(x) OVER () FROM (VALUES (1), (2), (2), (3)) AS t (x)", "1 1 1 8|2 5 3 8|2 5 5 8|3 8 8 8");
+  gives(s, "SELECT x, sum(x) OVER (ORDER BY x ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING), avg(x) OVER (ORDER BY x ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) FROM (VALUES (1), (2), (3), (6)) AS t (x)", "1 3 3.0|2 6 3.6666666666666665|3 11 4.5|6 9 6.0");
+  gives(s, "SELECT x, lag(x) OVER (ORDER BY x), lead(x, 2, -1) OVER (ORDER BY x) FROM (VALUES (1), (2), (3)) AS t (x)", "1 NULL 3|2 1 -1|3 2 -1");
+  gives(s, "SELECT x, first_value(x) OVER (ORDER BY x DESC), last_value(x) OVER (ORDER BY x), nth_value(x, 2) OVER (ORDER BY x) FROM (VALUES (1), (2), (3)) AS t (x) ORDER BY x", "1 3 1 NULL|2 3 2 2|3 3 3 2");
+  gives(s, "SELECT author, title, count(*) OVER (PARTITION BY author) FROM books WHERE author < 3 ORDER BY id", "1 Engines 2|1 Notes 2|2 Night 1");
+  gives(s, "SELECT author, sum(price), rank() OVER (ORDER BY sum(price) DESC) FROM books WHERE author > 0 GROUP BY author ORDER BY 3", "1 17.5 1|2 12.0 2|3 9.5 3");
+  gives(s, "SELECT * FROM (SELECT title, row_number() OVER (PARTITION BY author ORDER BY price) AS n FROM books WHERE author > 0) x WHERE n = 1 ORDER BY 1", "Dust 1|Night 1|Notes 1");
+  gives(s, "SELECT percent_rank() OVER (ORDER BY x), cume_dist() OVER (ORDER BY x) FROM (VALUES (1), (2), (2)) AS t (x)", "0.0 0.3333333333333333|0.5 1.0|0.5 1.0");
+  gives(s, "SELECT row_number() OVER () FROM books LIMIT 2", "1|2");
+  fails(s, "SELECT title FROM books WHERE row_number() OVER () = 1", "window functions can only be behind SELECT and ORDER BY");
+  fails(s, "SELECT rank() FROM books", "rank needs OVER");
+}
+
+ritual sets(s: Session) {
+  gives(s, "SELECT 1 UNION SELECT 2 UNION SELECT 1 ORDER BY 1", "1|2");
+  gives(s, "SELECT 1 UNION ALL SELECT 1", "1|1");
+  gives(s, "SELECT x FROM (VALUES (1), (2), (2), (3)) AS t (x) INTERSECT ALL SELECT x FROM (VALUES (2), (2), (4)) AS u (x)", "2|2");
+  gives(s, "SELECT x FROM (VALUES (1), (2), (2), (3)) AS t (x) INTERSECT SELECT 2", "2");
+  gives(s, "SELECT x FROM (VALUES (1), (2), (2), (3)) AS t (x) EXCEPT SELECT 2", "1|3");
+  gives(s, "SELECT x FROM (VALUES (1), (2), (2), (3)) AS t (x) EXCEPT ALL SELECT 2", "1|2|3");
+  gives(s, "SELECT 1 AS a UNION SELECT 2.5 ORDER BY a DESC LIMIT 1", "2.5");
+  gives(s, "SELECT 5 UNION SELECT 6 INTERSECT SELECT 6 ORDER BY 1", "5|6");
+  gives(s, "(SELECT 3 ORDER BY 1) UNION ALL (SELECT 1) ORDER BY 1 DESC", "3|1");
+  gives(s, "SELECT NULL UNION SELECT NULL", "NULL");
+  gives(s, "VALUES (1, 'a'), (2, NULL)", "1 a|2 NULL");
+  gives(s, "SELECT DISTINCT author FROM books ORDER BY author DESC", "3|2|1|NULL");
+  gives(s, "SELECT value FROM generate_series(1, 10, 4)", "1|5|9");
+  gives(s, "SELECT n FROM generate_series(3, 1, -1) AS g (n)", "3|2|1");
+  gives(s, "SELECT id FROM books ORDER BY price DESC NULLS LAST, id LIMIT 2 OFFSET 1", "1|4");
+  gives(s, "SELECT id FROM books ORDER BY id LIMIT 0", "");
+  gives(s, "SELECT title AS t FROM books ORDER BY length(title), t LIMIT 3", "Dust|Night|Notes");
+  gives(s, "SELECT id * -1 AS id FROM books ORDER BY id LIMIT 1", "-5");
+  fails(s, "SELECT 1 UNION SELECT 1, 2", "one side has 1 columns and the other one 2");
+  fails(s, "SELECT 1 UNION SELECT 'a'", "INTEGER and TEXT do not go together");
+  fails(s, "SELECT id FROM books ORDER BY 2", "there is no column 2 for ORDER BY");
+  fails(s, "SELECT DISTINCT title FROM books ORDER BY price", "with DISTINCT");
+  fails(s, "SELECT id FROM books LIMIT -1", "LIMIT cannot be negative");
+}
+
+ritual with_(s: Session) {
+  gives(s, "WITH x AS (SELECT 1 AS a), y AS (SELECT a + 1 AS b FROM x) SELECT a, b FROM x, y", "1 2");
+  gives(s, "WITH x (p, q) AS (VALUES (1, 2)) SELECT q, p FROM x", "2 1");
+  gives(s, "WITH RECURSIVE f (n, a, b) AS (SELECT 1, 0, 1 UNION ALL SELECT n + 1, b, a + b FROM f WHERE n < 10) SELECT string_agg(a::TEXT, ' ') FROM f", "0 1 1 2 3 5 8 13 21 34");
+  gives(s, "WITH RECURSIVE t (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM t) SELECT n FROM t LIMIT 3", "1|2|3");
+  gives(s, "WITH RECURSIVE g (a, b) AS (VALUES (1, 2), (2, 3), (3, 1), (3, 4)), r (x) AS (SELECT 1 UNION SELECT b FROM g JOIN r ON g.a = r.x) SELECT x FROM r ORDER BY x", "1|2|3|4");
+  gives(s, "WITH big AS (SELECT * FROM books WHERE price > 9) SELECT (SELECT count(*) FROM big), (SELECT min(title) FROM big WHERE id > 1)", "3 Dust");
+  gives(s, "SELECT a.id, (WITH x AS (SELECT * FROM books b WHERE b.author = a.id) SELECT count(*) FROM x) FROM authors a ORDER BY 1", "1 2|2 1|3 1|4 0");
+  gives(s, "SELECT a.id, (WITH RECURSIVE x (n) AS (SELECT a.id UNION ALL SELECT n - 1 FROM x WHERE n > 0) SELECT count(*) FROM x) FROM authors a ORDER BY 1", "1 2|2 3|3 4|4 5");
+  gives(s, "WITH books AS (SELECT 7 AS id) SELECT id FROM books", "7");
+  gives(s, "WITH x AS (SELECT 1 AS n) SELECT (SELECT n + a.id FROM x) FROM authors a ORDER BY 1", "2|3|4|5");
+}
+
+ritual main() {
+  immortal s = fresh();
+  values(s);
+  functions(s);
+  library(s);
+  joins(s);
+  subqueries(s);
+  groups(s);
+  windows(s);
+  sets(s);
+  with_(s);
+  finish("sql");
+}
+main();

@@ -1,0 +1,230 @@
+// Writes the tree as SQL again. The catalog keeps tables and views like this, and EXPLAIN shows
+// conditions with it.
+
+summon { isDigit, isLetter, lower, quoted, replaceAll } from "../base/text.rit";
+summon { Type, Value, show, typeName } from "../base/values.rit";
+summon {
+  Action, Apply, Body, Bound, Case, ColumnDef, CreateTable, CreateView, Cte, Edge, Expr, Frame, Item, JoinKind, JoinRef, Order, Query, Reference, Rule, Select,
+  SetKind, Source, Window
+} from "./tree.rit";
+
+immortal plain = "abcdefghijklmnopqrstuvwxyz";
+
+// Words that would not be read as a name.
+immortal keywords = ("all and as asc between by case cast check constraint create cross default delete desc distinct drop else end except exists "
+  + "false foreign from full glob group having ilike in inner insert intersect into is join left like limit natural not null offset on or order outer "
+  + "primary references regexp returning right select set table then true union unique update using values when where window with date timestamp").split(" ");
+
+reveal ritual showName(name: words): words {
+  mortal fine = name !== "" && !isDigit(name.charCodeAt(0)) && lower(name) === name && !keywords.includes(name);
+  chant (mortal i = 0; i < name.length && fine; i++) fine = isLetter(name.charCodeAt(i)) || isDigit(name.charCodeAt(i));
+  give fine ? name : `"${replaceAll(name, "\"", "\"\"")}"`;
+}
+
+reveal ritual showNames(names: words[]): words { give names.map(showName).join(", "); }
+
+reveal ritual showLiteral(v: Value): words {
+  divine (v.type) {
+    Type.Text => give quoted(v.text);
+    Type.Truth => give v.num !== 0 ? "TRUE" : "FALSE";
+    Type.Date => give `DATE '${show(v)}'`;
+    Type.Moment => give `TIMESTAMP '${show(v)}'`;
+    else => give show(v);
+  }
+}
+
+ritual list(xs: Expr[]): words { give xs.map(x => showExpr(x)).join(", "); }
+ritual not(b: thuth): words { give b ? "NOT " : ""; }
+
+// Everything inside gets parentheses, so nobody has to know what binds tighter.
+ritual inner(e: Expr): words {
+  divine (e) {
+    Literal x => give x.value.num < 0 ? `(${showLiteral(x.value)})` : showLiteral(x.value);
+    Column, Param, Apply, Cast, Case, Exists, Scalar => give showExpr(e);
+    else => give `(${showExpr(e)})`;
+  }
+}
+
+reveal ritual showExpr(e: Expr): words {
+  divine (e) {
+    Literal x => give showLiteral(x.value);
+    Column x => give x.table === "" ? showName(x.name) : `${showName(x.table)}.${showName(x.name)}`;
+    Param x => give x.name === "" ? `?${x.index}` : `:${x.name}`;
+    Unary x => give x.op === "NOT" ? `NOT ${inner(x.x)}` : `-${inner(x.x)}`;
+    Binary x => give `${inner(x.l)} ${x.op} ${inner(x.r)}`;
+    IsNull x => give `${inner(x.x)} IS ${not(x.not)}NULL`;
+    IsTruth x => give `${inner(x.x)} IS ${not(x.not)}${x.wanted ? "TRUE" : "FALSE"}`;
+    Differs x => give `${inner(x.l)} IS ${not(x.not)}DISTINCT FROM ${inner(x.r)}`;
+    Between x => give `${inner(x.x)} ${not(x.not)}BETWEEN ${inner(x.low)} AND ${inner(x.high)}`;
+    InList x => give `${inner(x.x)} ${not(x.not)}IN (${list(x.list)})`;
+    InQuery x => give `${inner(x.x)} ${not(x.not)}IN (${showQuery(x.query)})`;
+    Match x => {
+      immortal escape = x.escape;
+      give `${inner(x.x)} ${not(x.not)}${x.how} ${inner(x.pattern)}${escape === void ? "" : " ESCAPE " + inner(escape)}`;
+    }
+    Exists x => give `EXISTS (${showQuery(x.query)})`;
+    Scalar x => give `(${showQuery(x.query)})`;
+    Case x => give showCase(x);
+    Cast x => give `CAST(${showExpr(x.x)} AS ${typeName(x.to)})`;
+    Apply x => give showApply(x);
+  }
+}
+
+ritual showCase(x: Case): words {
+  mortal out = "CASE";
+  ask (immortal of_ := x.of_) out += " " + showExpr(of_);
+  chant (immortal w of x.whens) out += ` WHEN ${showExpr(w.cond)} THEN ${showExpr(w.then)}`;
+  ask (immortal other := x.other) out += " ELSE " + showExpr(other);
+  give out + " END";
+}
+
+ritual showApply(x: Apply): words {
+  mortal out = `${showName(x.name)}(${x.star ? "*" : (x.distinct ? "DISTINCT " : "") + list(x.args)})`;
+  ask (immortal f := x.filter) out += ` FILTER (WHERE ${showExpr(f)})`;
+  ask (immortal w := x.over) out += ` OVER (${showWindow(w)})`;
+  give out;
+}
+
+ritual showBound(b: Bound): words {
+  divine (b.edge) {
+    Edge.Start => give "UNBOUNDED PRECEDING";
+    Edge.Before => give `${b.by} PRECEDING`;
+    Edge.Current => give "CURRENT ROW";
+    Edge.After => give `${b.by} FOLLOWING`;
+    Edge.End => give "UNBOUNDED FOLLOWING";
+  }
+}
+
+ritual showWindow(w: Window): words {
+  immortal parts: words[] = [];
+  ask (w.partition.length > 0) parts.push(`PARTITION BY ${list(w.partition)}`);
+  ask (w.order.length > 0) parts.push(`ORDER BY ${showOrders(w.order)}`);
+  ask (immortal f := w.frame) parts.push(`${f.rows ? "ROWS" : "RANGE"} BETWEEN ${showBound(f.from)} AND ${showBound(f.to)}`);
+  give parts.join(" ");
+}
+
+ritual showOrder(o: Order): words {
+  give `${showExpr(o.x)}${o.down ? " DESC" : ""}${o.nullsFirst === !o.down ? "" : o.nullsFirst ? " NULLS FIRST" : " NULLS LAST"}`;
+}
+reveal ritual showOrders(list: Order[]): words { give list.map(o => showOrder(o)).join(", "); }
+
+// ---- Queries ----
+
+ritual showItem(i: Item): words {
+  immortal x = i.x;
+  ask (x === void) give i.table === "" ? "*" : `${showName(i.table)}.*`;
+  give i.name === "" ? showExpr(x) : `${showExpr(x)} AS ${showName(i.name)}`;
+}
+
+ritual joinWord(k: JoinKind): words {
+  divine (k) {
+    JoinKind.Inner => give "JOIN";
+    JoinKind.Left => give "LEFT JOIN";
+    JoinKind.Right => give "RIGHT JOIN";
+    JoinKind.Full => give "FULL JOIN";
+    JoinKind.Cross => give "CROSS JOIN";
+  }
+}
+
+ritual showSource(s: Source): words {
+  divine (s) {
+    TableRef x => give x.alias === x.name ? showName(x.name) : `${showName(x.name)} AS ${showName(x.alias)}`;
+    QueryRef x => {
+      immortal called = x.alias === "" ? "" : ` AS ${showName(x.alias)}`;
+      give `(${showQuery(x.query)})${called}${x.columns.length > 0 ? ` (${showNames(x.columns)})` : ""}`;
+    }
+    SeriesRef x => give `generate_series(${list(x.args)}) AS ${showName(x.alias)} (${showName(x.column)})`;
+    JoinRef x => {
+      mortal out = `${showSource(x.l)} ${x.natural ? "NATURAL " : ""}${joinWord(x.kind)} `;
+      out += x.r is JoinRef ? `(${showSource(x.r)})` : showSource(x.r);
+      ask (immortal on := x.on) out += ` ON ${showExpr(on)}`;
+      ask (x.using.length > 0) out += ` USING (${showNames(x.using)})`;
+      give out;
+    }
+  }
+}
+
+ritual showSelect(s: Select): words {
+  mortal out = `SELECT ${s.distinct ? "DISTINCT " : ""}${s.items.map(i => showItem(i)).join(", ")}`;
+  ask (immortal from := s.from) out += ` FROM ${showSource(from)}`;
+  ask (immortal where := s.where) out += ` WHERE ${showExpr(where)}`;
+  ask (s.group.length > 0) out += ` GROUP BY ${list(s.group)}`;
+  ask (immortal having := s.having) out += ` HAVING ${showExpr(having)}`;
+  give out;
+}
+
+ritual showBody(b: Body): words {
+  divine (b) {
+    Select s => give showSelect(s);
+    Rows r => give `VALUES ${r.rows.map(row => `(${list(row)})`).join(", ")}`;
+    Nested n => give `(${showQuery(n.query)})`;
+    SetOp s => {
+      immortal word = s.kind === SetKind.Union ? "UNION" : s.kind === SetKind.Except ? "EXCEPT" : "INTERSECT";
+      immortal r = s.r is SetOp ? `(${showBody(s.r)})` : showBody(s.r);
+      immortal l = s.l is SetOp ? `(${showBody(s.l)})` : showBody(s.l);
+      give `${l} ${word}${s.all ? " ALL" : ""} ${r}`;
+    }
+  }
+}
+
+ritual showCte(c: Cte): words {
+  give `${showName(c.name)}${c.columns.length > 0 ? ` (${showNames(c.columns)})` : ""} AS (${showQuery(c.query)})`;
+}
+
+reveal ritual showQuery(q: Query): words {
+  mortal out = "";
+  ask (q.ctes.length > 0) out = `WITH ${q.recursive ? "RECURSIVE " : ""}${q.ctes.map(c => showCte(c)).join(", ")} `;
+  out += showBody(q.body);
+  ask (q.order.length > 0) out += ` ORDER BY ${showOrders(q.order)}`;
+  ask (immortal n := q.limit) out += ` LIMIT ${showExpr(n)}`;
+  ask (immortal n := q.offset) out += ` OFFSET ${showExpr(n)}`;
+  give out;
+}
+
+// ---- Tables ----
+
+ritual showAction(when: words, a: Action): words {
+  divine (a) {
+    Action.Refuse => give "";
+    Action.Cascade => give ` ON ${when} CASCADE`;
+    Action.SetNull => give ` ON ${when} SET NULL`;
+    Action.SetDefault => give ` ON ${when} SET DEFAULT`;
+  }
+}
+
+ritual showReference(r: Reference): words {
+  immortal columns = r.columns.length > 0 ? ` (${showNames(r.columns)})` : "";
+  give `REFERENCES ${showName(r.table)}${columns}${showAction("DELETE", r.onDelete)}${showAction("UPDATE", r.onUpdate)}`;
+}
+
+ritual showColumn(c: ColumnDef): words {
+  mortal out = `${showName(c.name)} ${typeName(c.type)}`;
+  ask (c.primary) out += " PRIMARY KEY";
+  ask (c.counts) out += " AUTOINCREMENT";
+  ask (c.notNull) out += " NOT NULL";
+  ask (c.unique) out += " UNIQUE";
+  ask (immortal x := c.initial) out += ` DEFAULT ${inner(x)}`;
+  ask (immortal x := c.check) out += ` CHECK (${showExpr(x)})`;
+  ask (immortal r := c.refers) out += " " + showReference(r);
+  give out;
+}
+
+ritual showRule(r: Rule): words {
+  immortal called = r.name === "" ? "" : `CONSTRAINT ${showName(r.name)} `;
+  divine (r) {
+    PrimaryRule x => give `${called}PRIMARY KEY (${showNames(x.columns)})`;
+    UniqueRule x => give `${called}UNIQUE (${showNames(x.columns)})`;
+    CheckRule x => give `${called}CHECK (${showExpr(x.x)})`;
+    ForeignRule x => give `${called}FOREIGN KEY (${showNames(x.columns)}) ${showReference(x.refers)}`;
+  }
+}
+
+reveal ritual showTable(t: CreateTable): words {
+  immortal parts = t.columns.map(c => showColumn(c));
+  chant (immortal r of t.rules) parts.push(showRule(r));
+  give `CREATE TABLE ${showName(t.name)} (\n  ${parts.join(",\n  ")}\n)`;
+}
+
+reveal ritual showView(v: CreateView): words {
+  give `CREATE VIEW ${showName(v.name)}${v.columns.length > 0 ? ` (${showNames(v.columns)})` : ""} AS ${showQuery(v.query)}`;
+}

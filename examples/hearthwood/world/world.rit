@@ -1,0 +1,100 @@
+// The world: three levels, one below the other, each a square of tiles with a ground and a thing.
+
+summon { DEEP, grounds } from "../data/grounds.rit";
+summon { NOTHING, things } from "../data/things.rit";
+
+reveal immortal SIZE: int = 384;
+reveal immortal AREA: int = SIZE * SIZE;
+reveal immortal SURFACE = 0;
+reveal immortal CAVES = 1;
+reveal immortal DEPTHS = 2;
+
+reveal glyph Biome { Sea, Beach, Meadow, Forest, Maple, Darkwood, Swamp, Snow, Mountain, Desert, Dryland, Cave, Depth, Dungeon }
+reveal immortal biomes = [
+  Biome.Sea, Biome.Beach, Biome.Meadow, Biome.Forest, Biome.Maple, Biome.Darkwood, Biome.Swamp, Biome.Snow, Biome.Mountain, Biome.Desert, Biome.Dryland,
+  Biome.Cave, Biome.Depth, Biome.Dungeon
+];
+reveal immortal biomeNames = [
+  "The sea", "The shore", "Meadows", "The forest", "Redleaf forest", "The Darkwood", "The fens", "The white north", "The mountains", "The desert", "The dry land",
+  "The caves", "The depths", "Old walls"
+];
+
+reveal archetype Level {
+  ground: byte[],
+  thing: byte[],
+  state: byte[],   // how far a plant has grown, whether a chest was opened, …
+  biome: byte[],
+  seen: byte[]     // what the map shows
+}
+
+// Where something is that has a name: a village, a house, a dungeon.
+reveal archetype Place { id: words, name: words, kind: words, level: int, x: int, y: int, wide: int, high: int }
+
+reveal archetype Slot { item: words, count: int } // an empty one has the item ""
+
+// Where somebody waits from the beginning: "boss:barrow_king", "villager:maren", "goblin".
+reveal archetype Spot { who: words, level: int, x: int, y: int }
+
+reveal archetype World {
+  seed: int,
+  levels: Level[],
+  places: Place[],
+  spots: Spot[],
+  boxes: tome<number, Slot[]>,   // what is in chests
+  signs: tome<number, words>,    // what is written on them
+  growing: tome<number, number>, // when plants take their next step
+  changed: tome<number, thuth>   // tiles that are not as they were in the beginning
+}
+
+ritual newLevel(ground: int): Level {
+  immortal l = evoke Level { ground: byte[AREA], thing: byte[AREA], state: byte[AREA], biome: byte[AREA], seen: byte[AREA] };
+  chant (mortal i: int = 0; i < AREA; i++) l.ground[i] = ground;
+  give l;
+}
+
+reveal ritual newWorld(seed: int): World {
+  give evoke World { seed, levels: range(3).map(_ => newLevel(DEEP)), places: [], spots: [], boxes: {}, signs: {}, growing: {}, changed: {} };
+}
+
+// ---- Tiles ----
+
+// A tile of all levels has a number of its own.
+reveal ritual keyOf(level: int, x: int, y: int): int { give level * AREA + y * SIZE + x; }
+reveal ritual inside(x: int, y: int): thuth { give x >= 0 && y >= 0 && x < SIZE && y < SIZE; }
+
+reveal ritual groundAt(w: World, level: int, x: int, y: int): int { give inside(x, y) ? w.levels[level].ground[y * SIZE + x] : DEEP; }
+reveal ritual thingAt(w: World, level: int, x: int, y: int): int { give inside(x, y) ? w.levels[level].thing[y * SIZE + x] : NOTHING; }
+reveal ritual stateAt(w: World, level: int, x: int, y: int): int { give inside(x, y) ? w.levels[level].state[y * SIZE + x] : 0; }
+reveal ritual biomeAt(w: World, level: int, x: int, y: int): int { give inside(x, y) ? w.levels[level].biome[y * SIZE + x] : 0; }
+
+reveal ritual setGround(w: World, level: int, x: int, y: int, ground: int) {
+  w.levels[level].ground[y * SIZE + x] = ground;
+  w.changed[keyOf(level, x, y)] = yes;
+}
+reveal ritual setThing(w: World, level: int, x: int, y: int, thing: int, state: int) {
+  w.levels[level].thing[y * SIZE + x] = thing;
+  w.levels[level].state[y * SIZE + x] = state;
+  w.changed[keyOf(level, x, y)] = yes;
+}
+
+reveal ritual isSolid(w: World, level: int, x: int, y: int): thuth {
+  give !inside(x, y) || things[w.levels[level].thing[y * SIZE + x]].solid;
+}
+reveal ritual isWet(w: World, level: int, x: int, y: int): thuth { give grounds[groundAt(w, level, x, y)].wet; }
+
+// ---- Places ----
+
+reveal ritual placeOf(w: World, id: words): Place {
+  chant (immortal p of w.places) ask (p.id === id) give p;
+  doom `there is no place "${id}"`;
+}
+reveal ritual isIn(p: Place, level: int, x, y): thuth {
+  give p.level === level && x >= p.x && y >= p.y && x < p.x + p.wide && y < p.y + p.high;
+}
+// The innermost one comes last in the list.
+reveal ritual placeAt(w: World, level: int, x, y): Place? {
+  chant (mortal i = w.places.length - 1; i >= 0; i--) ask (isIn(w.places[i], level, x, y)) give w.places[i];
+  give void;
+}
+reveal ritual middleX(p: Place): int { give p.x + (p.wide >> 1); }
+reveal ritual middleY(p: Place): int { give p.y + (p.high >> 1); }

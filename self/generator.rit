@@ -8,7 +8,7 @@ summon {
   Logical, Member, Painting, Place, Return, Salvage, Shader, Stmt, Update, Var, VarDecl, assign as assignOf, binary as binaryOf, held, ident, makeFunc
 } from "./tree.rit";
 summon { base, elem, isArray, isFixed, isGrid, isMaybe, isVec, js, lanes, mat4, num, rankOf, shiftOf, slotOf, slots } from "./types.rit";
-summon { Checker, isFloats, isTensor, learns, nowhere, number as numberOf, readFrom } from "./scope.rit";
+summon { Checker, holdsFloat, isFloats, isTensor, learns, nowhere, number as numberOf, readFrom } from "./scope.rit";
 summon { derivatives, flatMath } from "./rules.rit";
 summon { quoted, whole } from "./notation.rit";
 summon { gridOps, mathHost, mathNative } from "./checker.rit";
@@ -3730,6 +3730,10 @@ ritual gradient(g: Generator, e: Call) {
   callKernel(g, "ad_run");
   opWith(g, "local.get", state);
   callKernel(g, "ad_close");
+  ask (holdsFloat(g.c, first, {})) {
+    opWith(g, "local.get", result);
+    callKernel(g, `narrow:${first}`);
+  }
   immortal cs = g.cards;
   ask (cs !== void && cs.runs.has(f.user)) ran(g);
   else made(g);

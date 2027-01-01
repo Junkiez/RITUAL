@@ -1,0 +1,375 @@
+// What a cell of a table can hold.
+
+summon { Trouble, Fault, fail } from "./fault.rit";
+summon { compareWords, isDigit, lower, padStart, trim } from "./text.rit";
+summon {
+  Reader, Writer, getByte, getNumber, getWhole, getWords, putByte, putNumber, putWhole, putWords, sizeOfWhole, sizeOfWords
+} from "./bytes.rit";
+
+reveal glyph Type {
+  Nothing,  // NULL, and what is not known yet
+  Whole,    // INTEGER
+  Real,
+  Text,
+  Truth,    // BOOLEAN
+  Date,     // days since 1970
+  Moment    // TIMESTAMP, milliseconds since 1970
+}
+
+// Values never change, so they can be shared. Numbers, dates and truths are in num.
+reveal archetype Value { type: Type, num, text: words }
+
+reveal immortal nothing = evoke Value { type: Type.Nothing, num: 0, text: "" };
+reveal immortal isTrue = evoke Value { type: Type.Truth, num: 1, text: "" };
+reveal immortal isFalse = evoke Value { type: Type.Truth, num: 0, text: "" };
+
+// Small numbers are so common that they exist only once.
+immortal small = range(-16, 256).map(n => evoke Value { type: Type.Whole, num: n, text: "" });
+
+reveal ritual whole(num): Value {
+  ask (num >= -16 && num < 256) give small[num + 16];
+  give evoke Value { type: Type.Whole, num, text: "" };
+}
+reveal ritual real(num): Value { give evoke Value { type: Type.Real, num, text: "" }; }
+reveal ritual text(s: words): Value { give evoke Value { type: Type.Text, num: 0, text: s }; }
+reveal ritual truth(b: thuth): Value { give b ? isTrue : isFalse; }
+reveal ritual date(days): Value { give evoke Value { type: Type.Date, num: days, text: "" }; }
+reveal ritual moment(ms): Value { give evoke Value { type: Type.Moment, num: ms, text: "" }; }
+
+reveal ritual isNothing(v: Value): thuth { give v.type === Type.Nothing; }
+reveal ritual holds(v: Value): thuth { give v.type === Type.Truth && v.num !== 0; }
+reveal ritual isNumeric(t: Type): thuth { give t === Type.Whole || t === Type.Real; }
+
+// ---- Names of types ----
+
+reveal ritual typeName(t: Type): words {
+  divine (t) {
+    Type.Nothing => give "NULL";
+    Type.Whole => give "INTEGER";
+    Type.Real => give "REAL";
+    Type.Text => give "TEXT";
+    Type.Truth => give "BOOLEAN";
+    Type.Date => give "DATE";
+    Type.Moment => give "TIMESTAMP";
+  }
+}
+
+immortal types: tome<words, Type> = {
+  "int": Type.Whole, "integer": Type.Whole, "bigint": Type.Whole, "smallint": Type.Whole, "serial": Type.Whole,
+  "real": Type.Real, "float": Type.Real, "double": Type.Real, "numeric": Type.Real, "decimal": Type.Real,
+  "text": Type.Text, "varchar": Type.Text, "char": Type.Text, "string": Type.Text,
+  "bool": Type.Truth, "boolean": Type.Truth,
+  "date": Type.Date,
+  "timestamp": Type.Moment, "datetime": Type.Moment,
+};
+reveal ritual isType(name: words): thuth { give types.has(lower(name)); }
+reveal ritual typeOf(name: words): Type { give types.get(lower(name), Type.Nothing); }
+
+// ---- Dates ----
+
+reveal archetype Day { year, month, day }
+
+// Counts in eras of 400 years that begin in March, so that leap days come last.
+reveal ritual daysOf(year, month, day): number {
+  immortal y = month <= 2 ? year - 1 : year;
+  immortal era = Math.floor(y / 400);
+  immortal inEra = y - era * 400;
+  immortal inYear = Math.floor((153 * (month + (month > 2 ? -3 : 9)) + 2) / 5) + day - 1;
+  give era * 146097 + inEra * 365 + Math.floor(inEra / 4) - Math.floor(inEra / 100) + inYear - 719468;
+}
+
+reveal ritual dayOf(days): Day {
+  immortal z = days + 719468;
+  immortal era = Math.floor(z / 146097);
+  immortal inEra = z - era * 146097;
+  immortal y = Math.floor((inEra - Math.floor(inEra / 1460) + Math.floor(inEra / 36524) - Math.floor(inEra / 146096)) / 365);
+  immortal inYear = inEra - (365 * y + Math.floor(y / 4) - Math.floor(y / 100));
+  immortal m = Math.floor((5 * inYear + 2) / 153);
+  immortal month = m < 10 ? m + 3 : m - 9;
+  give evoke Day {
+    year: y + era * 400 + (month <= 2 ? 1 : 0),
+    month,
+    day: inYear - Math.floor((153 * m + 2) / 5) + 1
+  };
+}
+
+reveal ritual isLeap(year): thuth { give year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0); }
+immortal lengths = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+reveal ritual daysIn(year, month): number { give month === 2 && isLeap(year) ? 29 : lengths[month - 1]; }
+
+reveal immortal DAY = 86400000;
+
+ritual two(n): words { give padStart(`${n}`, 2, "0"); }
+
+reveal ritual showDate(days): words {
+  immortal d = dayOf(days);
+  immortal year = padStart(`${Math.abs(d.year)}`, 4, "0");
+  give `${d.year < 0 ? "-" : ""}${year}-${two(d.month)}-${two(d.day)}`;
+}
+
+reveal ritual showTime(ms): words {
+  immortal s = Math.floor(ms / 1000);
+  immortal rest = ms - s * 1000;
+  immortal part = rest === 0 ? "" : "." + padStart(`${rest}`, 3, "0");
+  give `${two(Math.floor(s / 3600))}:${two(Math.floor(s / 60) % 60)}:${two(s % 60)}${part}`;
+}
+
+reveal ritual showMoment(ms): words {
+  immortal days = Math.floor(ms / DAY);
+  give `${showDate(days)} ${showTime(ms - days * DAY)}`;
+}
+
+ritual allDigits(s: words): thuth {
+  chant (mortal i = 0; i < s.length; i++) ask (!isDigit(s.charCodeAt(i))) give no;
+  give s !== "";
+}
+
+// Reads 2024-02-29, or gives nothing.
+reveal ritual readDate(s: words): Value? {
+  immortal parts = trim(s).split("-");
+  ask (parts.length !== 3 || !parts.every(p => allDigits(p) && p.length <= 4)) give void;
+  immortal year = Number(parts[0]);
+  immortal month = Number(parts[1]);
+  immortal day = Number(parts[2]);
+  ask (month < 1 || month > 12 || day < 1 || day > daysIn(year, month)) give void;
+  give date(daysOf(year, month, day));
+}
+
+// Reads 14:05, 14:05:30 or 14:05:30.250 as milliseconds, or gives -1.
+ritual readTime(s: words): number {
+  immortal parts = s.split(":");
+  ask (parts.length < 2 || parts.length > 3) give -1;
+  immortal last = (parts.length === 3 ? parts[2] : "0").split(".");
+  ask (last.length > 2 || !allDigits(parts[0]) || !allDigits(parts[1]) || !allDigits(last[0])) give -1;
+  mortal ms = 0;
+  ask (last.length === 2) {
+    ask (!allDigits(last[1])) give -1;
+    ms = Math.floor(Number("0." + last[1]) * 1000 + 0.0001);
+  }
+  immortal h = Number(parts[0]);
+  immortal m = Number(parts[1]);
+  immortal sec = Number(last[0]);
+  ask (h > 23 || m > 59 || sec > 59) give -1;
+  give ((h * 60 + m) * 60 + sec) * 1000 + ms;
+}
+
+reveal ritual readMoment(s: words): Value? {
+  immortal clean = trim(s);
+  mortal cut = clean.indexOf(" ");
+  ask (cut < 0) cut = clean.indexOf("T");
+  immortal day = readDate(cut < 0 ? clean : clean.substring(0, cut));
+  ask (day === void) give void;
+  ask (cut < 0) give moment(day.num * DAY);
+  mortal rest = clean.substring(cut + 1);
+  ask (rest.endsWith("Z")) rest = rest.substring(0, rest.length - 1);
+  immortal ms = readTime(rest);
+  ask (ms < 0) give void;
+  give moment(day.num * DAY + ms);
+}
+
+// ---- Words ----
+
+reveal ritual showReal(x): words {
+  ask (isNaN(x)) give "NaN";
+  immortal s = `${x}`;
+  give Math.floor(x) === x && !s.includes("e") && !s.includes("I") ? s + ".0" : s;
+}
+
+// How a value looks in a result.
+reveal ritual show(v: Value): words {
+  divine (v.type) {
+    Type.Nothing => give "NULL";
+    Type.Whole => give `${v.num}`;
+    Type.Real => give showReal(v.num);
+    Type.Text => give v.text;
+    Type.Truth => give v.num !== 0 ? "true" : "false";
+    Type.Date => give showDate(v.num);
+    Type.Moment => give showMoment(v.num);
+  }
+}
+
+// ---- Order ----
+
+// Values of different kinds have an order too, so that any list can be sorted: nothing comes first,
+// then truths, numbers, dates, moments and words.
+ritual rank(t: Type): number {
+  divine (t) {
+    Type.Nothing => give 0;
+    Type.Truth => give 1;
+    Type.Whole, Type.Real => give 2;
+    Type.Date => give 3;
+    Type.Moment => give 4;
+    Type.Text => give 5;
+  }
+}
+
+reveal ritual compare(a: Value, b: Value): number {
+  ask (a.type === b.type || isNumeric(a.type) && isNumeric(b.type)) {
+    ask (a.type === Type.Text) give compareWords(a.text, b.text);
+    ask (a.type === Type.Nothing) give 0;
+    give a.num < b.num ? -1 : a.num > b.num ? 1 : 0;
+  }
+  ask (a.type === Type.Date && b.type === Type.Moment) give compare(moment(a.num * DAY), b);
+  ask (a.type === Type.Moment && b.type === Type.Date) give compare(a, moment(b.num * DAY));
+  give rank(a.type) < rank(b.type) ? -1 : 1;
+}
+
+reveal ritual same(a: Value, b: Value): thuth { give compare(a, b) === 0; }
+
+// The shorter one comes first if it is the start of the other.
+reveal ritual compareRows(a: Value[], b: Value[]): number {
+  immortal n: int = Math.min(a.length, b.length);
+  chant (mortal i: int = 0; i < n; i++) {
+    immortal c = compare(a[i], b[i]);
+    ask (c !== 0) give c;
+  }
+  give a.length === b.length ? 0 : a.length < b.length ? -1 : 1;
+}
+
+// Words that are the same for the same values, for tomes. Whole and real numbers that are equal
+// have the same.
+reveal ritual keyOf(v: Value): words {
+  divine (v.type) {
+    Type.Nothing => give "0";
+    Type.Whole, Type.Real => give v.num === 0 ? "n0" : `n${v.num}`;
+    Type.Text => give `t${v.text.length}:${v.text}`;
+    Type.Truth => give v.num !== 0 ? "y" : "f";
+    Type.Date => give `m${v.num * DAY}`;
+    Type.Moment => give `m${v.num}`;
+  }
+}
+
+reveal ritual keyOfRow(row: Value[]): words {
+  ask (row.length === 1) give keyOf(row[0]);
+  mortal out = "";
+  chant (immortal v of row) out += keyOf(v) + ";";
+  give out;
+}
+
+// ---- Changing the type ----
+
+immortal LARGEST = 9007199254740991; // up to here, every whole number has its own bits
+
+reveal ritual checkedWhole(x): Value falters Fault {
+  ask (!(Math.abs(x) <= LARGEST)) fail(Trouble.Range, "the number is too large for an INTEGER");
+  give whole(x);
+}
+reveal ritual checkedReal(x): Value falters Fault {
+  ask (isNaN(x) || Math.abs(x) === Infinity) fail(Trouble.Range, "the result is not a number that REAL can hold");
+  give real(x);
+}
+
+ritual cannot(v: Value, to: Type) falters Fault {
+  immortal shown = show(v);
+  fail(Trouble.Mismatch, `"${shown.length > 40 ? shown.substring(0, 40) + "…" : shown}" is not a valid ${typeName(to)}`);
+}
+
+// Whether words are a number as SQL writes it, and nothing else such as "0x10" or "".
+ritual looksNumeric(s: words): thuth {
+  mortal digits = 0;
+  chant (mortal i = 0; i < s.length; i++) {
+    immortal c = s.charCodeAt(i);
+    ask (isDigit(c)) { digits++; continue; }
+    immortal afterPower = i > 0 && (s.charCodeAt(i - 1) | 32) === 101;
+    ask ((c === 43 || c === 45) && (i === 0 || afterPower)) continue;
+    ask (c === 46 || (c | 32) === 101 && digits > 0) continue;
+    give no;
+  }
+  give digits > 0 && !isNaN(Number(s));
+}
+
+// CAST, which may lose something.
+reveal ritual cast(v: Value, to: Type): Value falters Fault {
+  ask (v.type === to || v.type === Type.Nothing || to === Type.Nothing) give v;
+  divine (to) {
+    Type.Text => give text(show(v));
+    Type.Whole => {
+      ask (v.type === Type.Real) give checkedWhole(v.num < 0 ? Math.ceil(v.num) : Math.floor(v.num));
+      ask (v.type === Type.Truth) give whole(v.num);
+      ask (v.type === Type.Text) {
+        immortal s = trim(v.text);
+        ask (looksNumeric(s)) give cast(real(Number(s)), to);
+      }
+    }
+    Type.Real => {
+      ask (v.type === Type.Whole || v.type === Type.Truth) give real(v.num);
+      ask (v.type === Type.Text) {
+        immortal s = trim(v.text);
+        ask (looksNumeric(s)) give checkedReal(Number(s));
+      }
+    }
+    Type.Truth => {
+      ask (isNumeric(v.type)) give truth(v.num !== 0);
+      ask (v.type === Type.Text) {
+        immortal s = lower(trim(v.text));
+        ask (["true", "yes", "on", "t", "1"].includes(s)) give isTrue;
+        ask (["false", "no", "off", "f", "0"].includes(s)) give isFalse;
+      }
+    }
+    Type.Date => {
+      ask (v.type === Type.Moment) give date(Math.floor(v.num / DAY));
+      ask (v.type === Type.Text) {
+        ask (immortal d := readDate(v.text)) give d;
+        ask (immortal m := readMoment(v.text)) give date(Math.floor(m.num / DAY));
+      }
+    }
+    Type.Moment => {
+      ask (v.type === Type.Date) give moment(v.num * DAY);
+      ask (v.type === Type.Text) ask (immortal m := readMoment(v.text)) give m;
+    }
+    else => { }
+  }
+  cannot(v, to);
+  give nothing;
+}
+
+// What happens to a value that goes into a column: only what loses nothing.
+reveal ritual store(v: Value, to: Type): Value falters Fault {
+  ask (v.type === to || v.type === Type.Nothing) give v;
+  ask (to === Type.Real && v.type === Type.Whole) give real(v.num);
+  ask (to === Type.Whole && v.type === Type.Real && Math.floor(v.num) === v.num) give checkedWhole(v.num);
+  ask (to === Type.Moment && v.type === Type.Date) give moment(v.num * DAY);
+  ask (v.type === Type.Text && to !== Type.Text) give cast(v, to);
+  fail(Trouble.Mismatch, `a ${typeName(v.type)} cannot go into a ${typeName(to)}`);
+  give nothing;
+}
+
+// ---- Bytes ----
+
+reveal ritual putValue(w: Writer, v: Value) {
+  divine (v.type) {
+    Type.Nothing => putByte(w, 0);
+    Type.Whole => { putByte(w, 1); putWhole(w, v.num); }
+    Type.Real => { putByte(w, 2); putNumber(w, v.num); }
+    Type.Text => { putByte(w, 3); putWords(w, v.text); }
+    Type.Truth => putByte(w, v.num !== 0 ? 5 : 4);
+    Type.Date => { putByte(w, 6); putWhole(w, v.num); }
+    Type.Moment => { putByte(w, 7); putWhole(w, v.num); }
+  }
+}
+
+reveal ritual getValue(r: Reader): Value falters Fault {
+  immortal tag = getByte(r);
+  divine (tag) {
+    0 => give nothing;
+    1 => give whole(getWhole(r));
+    2 => give real(getNumber(r));
+    3 => give text(getWords(r));
+    4 => give isFalse;
+    5 => give isTrue;
+    6 => give date(getWhole(r));
+    7 => give moment(getWhole(r));
+    else => { }
+  }
+  fail(Trouble.Damaged, `there is no value with the tag ${tag}`);
+  give nothing;
+}
+
+reveal ritual sizeOfValue(v: Value): number {
+  divine (v.type) {
+    Type.Nothing, Type.Truth => give 1;
+    Type.Whole, Type.Date, Type.Moment => give 1 + sizeOfWhole(v.num);
+    Type.Real => give 9;
+    Type.Text => give 1 + sizeOfWords(v.text);
+  }
+}

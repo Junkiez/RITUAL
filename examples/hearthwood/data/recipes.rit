@@ -1,0 +1,174 @@
+// What can be made of what, and where.
+
+summon { Item, items, tiers } from "./items.rit";
+
+reveal archetype Need { item: words, count: int }
+reveal archetype Recipe { gives: words, count: int, needs: Need[], at: words, group: words } // at: a thing nearby, or ""
+
+reveal immortal recipes: Recipe[] = [];
+
+// "plank:4 stick:2"
+ritual recipe(gives: words, count: int, needs: words, at: words, group: words) {
+  ask (!items.has(gives)) doom `a recipe gives "${gives}", which does not exist`;
+  immortal list = needs.split(" ").map(n => evoke Need { item: n.split(":")[0], count: Number(n.split(":")[1]) });
+  chant (immortal n of list) ask (!items.has(n.item)) doom `the recipe for ${gives} needs "${n.item}", which does not exist`;
+  recipes.push(evoke Recipe { gives, count, needs: list, at, group });
+}
+
+// ---- With bare hands ----
+
+recipe("plank", 4, "log:1", "", "Materials");
+recipe("stick", 4, "plank:1", "", "Materials");
+recipe("string", 1, "fiber:3", "", "Materials");
+recipe("torch", 3, "stick:2 coal:1", "", "Building");
+recipe("torch", 2, "stick:2 fiber:2", "", "Building");
+recipe("torch", 4, "stick:2 gel:1", "", "Building");
+recipe("campfire", 1, "log:2 stone:4", "", "Building");
+recipe("workbench", 1, "plank:8", "", "Building");
+recipe("wood_axe", 1, "plank:2 stick:2", "", "Tools");
+recipe("wood_pick", 1, "plank:2 stick:2", "", "Tools");
+recipe("club", 1, "log:1 stick:1", "", "Weapons");
+recipe("potato_seed", 2, "potato:1", "", "Materials");
+recipe("pumpkin_seed", 4, "pumpkin:1", "", "Materials");
+recipe("corn_seed", 3, "corn:1", "", "Materials");
+recipe("cabbage_seed", 2, "cabbage:1", "", "Materials");
+recipe("carrot_seed", 2, "carrot:1", "", "Materials");
+
+// ---- At the campfire ----
+
+recipe("cooked_meat", 1, "raw_meat:1", "campfire", "Food");
+recipe("cooked_chicken", 1, "raw_chicken:1", "campfire", "Food");
+recipe("cooked_fish", 1, "fish:1", "campfire", "Food");
+recipe("cooked_fish", 2, "trout:1", "campfire", "Food");
+recipe("cooked_fish", 3, "ice_fish:1", "campfire", "Food");
+recipe("fried_egg", 1, "egg:1", "campfire", "Food");
+recipe("baked_potato", 1, "potato:1", "campfire", "Food");
+recipe("roast_corn", 1, "corn:1", "campfire", "Food");
+
+// ---- At the workbench ----
+
+ritual atBench(gives: words, count: int, needs: words, group: words) { recipe(gives, count, needs, "workbench", group); }
+atBench("wood_sword", 1, "plank:3 stick:1", "Weapons");
+atBench("wood_hoe", 1, "plank:2 stick:2", "Tools");
+atBench("wood_bow", 1, "stick:3 string:3", "Weapons");
+atBench("arrow", 6, "stick:2 flint:1 feather:1", "Weapons");
+atBench("arrow", 4, "stick:2 stone:1 feather:1", "Weapons");
+atBench("stone_axe", 1, "stone:4 stick:2 string:1", "Tools");
+atBench("stone_pick", 1, "stone:4 stick:2 string:1", "Tools");
+atBench("stone_hoe", 1, "stone:3 stick:2 string:1", "Tools");
+atBench("stone_sword", 1, "stone:5 stick:1 string:1", "Weapons");
+atBench("stone_spear", 1, "flint:2 stick:3 string:1", "Weapons");
+atBench("bone_dagger", 1, "bone:4 string:1", "Weapons");
+atBench("rod", 1, "stick:3 string:2", "Tools");
+atBench("wood_shield", 1, "plank:6 string:2", "Clothes");
+atBench("furnace", 1, "stone:16 coal:2", "Building");
+atBench("loom", 1, "plank:8 string:4", "Building");
+atBench("chest", 1, "plank:8", "Building");
+atBench("barrel", 1, "plank:8 copper_ingot:1", "Building");
+atBench("bed", 1, "plank:6 wool:4 red_flower:1", "Building");
+atBench("blue_bed", 1, "plank:6 wool:4 blue_flower:1", "Building");
+atBench("table", 1, "plank:4", "Building");
+atBench("chair", 1, "plank:3", "Building");
+atBench("crate", 1, "plank:5", "Building");
+atBench("shelf", 1, "plank:8 leather:2", "Building");
+atBench("door", 1, "plank:5", "Building");
+atBench("sign", 1, "plank:3 stick:1", "Building");
+atBench("fence", 4, "plank:2 stick:2", "Building");
+atBench("nest", 1, "stick:4 fiber:6", "Building");
+atBench("beehive", 1, "plank:8 honey:1", "Building");
+atBench("scarecrow", 1, "stick:4 pumpkin:1 cloth:1", "Building");
+atBench("wood_wall", 4, "plank:4", "Building");
+atBench("stone_wall", 4, "stone:6", "Building");
+atBench("brick_wall", 4, "brick:6", "Building");
+atBench("glass_wall", 2, "glass:3 plank:1", "Building");
+atBench("wood_floor", 6, "plank:3", "Building");
+atBench("stone_floor", 6, "stone:4", "Building");
+atBench("path", 6, "sand:2 stone:1", "Building");
+atBench("leather", 1, "hide:2", "Materials");
+atBench("flour", 1, "wheat:2", "Materials");
+atBench("lantern", 1, "iron_ingot:1 glass:2 torch:1", "Building");
+
+// ---- In the furnace ----
+
+ritual melt(gives: words, count: int, needs: words) { recipe(gives, count, needs, "furnace", "Materials"); }
+melt("coal", 1, "log:2");
+melt("copper_ingot", 1, "copper_ore:2 coal:1");
+melt("iron_ingot", 1, "iron_ore:2 coal:1");
+melt("gold_ingot", 1, "gold_ore:2 coal:1");
+melt("silver_ingot", 1, "silver_ore:3 coal:2");
+melt("glass", 2, "sand:2 coal:1");
+melt("brick", 4, "clay:3 coal:1");
+recipe("pot", 1, "clay:3 coal:1", "furnace", "Building");
+recipe("bread", 1, "flour:2", "furnace", "Food");
+recipe("apple_pie", 1, "apple:3 flour:2 egg:1", "furnace", "Food");
+recipe("pumpkin_pie", 1, "pumpkin:1 flour:2 egg:1", "furnace", "Food");
+recipe("honey_cake", 1, "honey:1 flour:2 egg:1 milk:1", "furnace", "Food");
+recipe("bottle", 2, "glass:1", "furnace", "Materials");
+recipe("anvil", 1, "iron_ingot:6 stone:8", "furnace", "Building");
+recipe("cauldron", 1, "iron_ingot:4 copper_ingot:2", "furnace", "Building");
+
+// ---- On the anvil ----
+
+chant (immortal m of tiers) ask (m.tier >= 3) {
+  immortal bar = m.id === "ember" ? "silver_ingot" : m.id + "_ingot";
+  immortal more = m.id === "ember" ? " ruby:3 imp_horn:2" : "";
+  immortal at = m.tier === 3 ? "workbench" : "anvil"; // copper is soft
+  recipe(m.id + "_axe", 1, `${bar}:3 stick:2${more}`, at, "Tools");
+  recipe(m.id + "_pick", 1, `${bar}:3 stick:2${more}`, at, "Tools");
+  recipe(m.id + "_sword", 1, `${bar}:4 stick:1 leather:1${more}`, at, "Weapons");
+  ask (m.tier <= 4) recipe(m.id + "_hoe", 1, `${bar}:2 stick:2`, at, "Tools");
+  ask (m.tier <= 5) recipe(m.id + "_spear", 1, `${bar}:2 stick:4 leather:1`, at, "Weapons");
+  recipe(m.id + "_helm", 1, `${bar}:4 leather:1${more}`, at, "Clothes");
+  recipe(m.id + "_coat", 1, `${bar}:7 leather:2${more}`, at, "Clothes");
+  recipe(m.id + "_boots", 1, `${bar}:3 leather:1${more}`, at, "Clothes");
+}
+ritual forge(gives: words, count: int, needs: words, group: words) { recipe(gives, count, needs, "anvil", group); }
+forge("can", 1, "iron_ingot:2 copper_ingot:1", "Tools");
+forge("iron_arrow", 8, "iron_ingot:1 stick:3 feather:2", "Weapons");
+forge("silver_arrow", 8, "silver_ingot:1 stick:3 feather:2", "Weapons");
+forge("fang_dagger", 1, "fang:4 iron_ingot:2 leather:1", "Weapons");
+forge("horn_bow", 1, "imp_horn:2 silk:4 stick:2", "Weapons");
+forge("silver_bow", 1, "silver_ingot:3 silk:6 amethyst:1", "Weapons");
+forge("iron_shield", 1, "iron_ingot:5 leather:2", "Clothes");
+forge("silver_shield", 1, "silver_ingot:5 leather:2", "Clothes");
+forge("ring_swift", 1, "gold_ingot:2 amethyst:2 feather:8", "Clothes");
+forge("ring_strong", 1, "gold_ingot:2 ruby:2 fang:4", "Clothes");
+forge("amulet_light", 1, "gold_ingot:1 glow_mushroom:6 glass:2", "Clothes");
+forge("amulet_life", 1, "gold_ingot:2 golem_heart:1 redleaf:8", "Clothes");
+forge("amulet_warm", 1, "gold_ingot:1 imp_horn:2 coal:10", "Clothes");
+forge("amulet_cool", 1, "gold_ingot:1 frost_core:2 ice:6", "Clothes");
+
+// ---- On the loom ----
+
+ritual weave(gives: words, count: int, needs: words, group: words) { recipe(gives, count, needs, "loom", group); }
+weave("cloth", 1, "string:4", "Materials");
+weave("cloth", 2, "wool:2", "Materials");
+weave("string", 4, "silk:1", "Materials");
+weave("cloth_helm", 1, "wool:3 string:1", "Clothes");
+weave("cloth_coat", 1, "wool:6 string:2", "Clothes");
+weave("cloth_boots", 1, "wool:3 string:1", "Clothes");
+weave("leather_helm", 1, "leather:3 string:2", "Clothes");
+weave("leather_coat", 1, "leather:6 string:3", "Clothes");
+weave("leather_boots", 1, "leather:3 string:2", "Clothes");
+weave("carpet", 4, "cloth:2 red_flower:2", "Building");
+weave("banner", 1, "cloth:3 stick:2 yellow_flower:2", "Building");
+
+// ---- In the cauldron ----
+
+ritual brew(gives: words, count: int, needs: words) { recipe(gives, count, needs, "cauldron", "Potions"); }
+brew("potion_health", 1, "bottle:1 redleaf:2 berries:2");
+brew("potion_life", 1, "potion_health:2 honey:1 ghost_dust:1");
+brew("potion_swift", 1, "bottle:1 feather:3 blue_flower:2");
+brew("potion_strong", 1, "bottle:1 fang:1 sunpetal:2");
+brew("potion_stone", 1, "bottle:1 flint:3 sunpetal:1 gel:1");
+brew("potion_night", 1, "bottle:1 moonwort:2 spider_eye:1");
+brew("potion_warm", 1, "bottle:1 imp_horn:1 redleaf:1");
+brew("potion_warm", 1, "bottle:1 honey:1 sunpetal:1 redleaf:1");
+brew("potion_cool", 1, "bottle:1 frostbloom:2 ice:1");
+brew("potion_regrow", 1, "bottle:1 redleaf:2 glow_mushroom:2 gel:2");
+recipe("soup", 1, "mushroom:3 milk:1", "cauldron", "Food");
+recipe("stew", 1, "cooked_meat:1 potato:2 carrot:2", "cauldron", "Food");
+recipe("fish_soup", 1, "cooked_fish:2 potato:1 cabbage:1", "cauldron", "Food");
+recipe("cheese", 1, "milk:2", "cauldron", "Food");
+
+reveal immortal groups = ["Tools", "Weapons", "Clothes", "Building", "Food", "Potions", "Materials"];

@@ -6,3 +6,5 @@ github.com/gogpu/gputypes v0.3.0 h1:gcwxsBrcoCX19GqqqiV55wLv2iFwaybiOluKCb0hVrs=
 github.com/gogpu/gputypes v0.3.0/go.mod h1:cnXrDMwTpWTvJLW1Vreop3PcT6a2YP/i3s91rPaOavw=
 github.com/tetratelabs/wazero v1.10.1 h1:2DugeJf6VVk58KTPszlNfeeN8AhhpwcZqkJj2wwFuH8=
 github.com/tetratelabs/wazero v1.10.1/go.mod h1:DRm5twOQ5Gr1AoEdSi0CLjDQF1J9ZAuyqFIjl1KKfQU=
+tinygo.org/x/go-llvm v0.0.0-20261030070120-900e9f84b859 h1:/IE1b63NQpuVxCGhXnPXw/Q+AkfwtQsWhgTNqzbLDB4=
+tinygo.org/x/go-llvm v0.0.0-20261030070120-900e9f84b859/go.mod h1:paGYFfPk7EsSBaQVY5U4PBSHHwlYnrG6Sizf99/v31I=

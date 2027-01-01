@@ -1,0 +1,9 @@
+// How long the liquid takes, without a page: 6,000 drops for five seconds.
+//   ritual run examples/liquid/measure.rit
+//   ritual build examples/liquid/measure.rit -native
+
+summon { pour, flow, state } from "./liquid.rit";
+
+pour(6000);
+flow(5);
+chant (immortal x := state()) tell(x); // the energy, the height, and how crowded

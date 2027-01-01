@@ -1,0 +1,133 @@
+// What the parser makes of SQL. Every part knows its place in the text, for messages.
+
+summon { Type, Value } from "../base/values.rit";
+
+// ---- Values that have to be worked out ----
+
+reveal archetype Literal { place, value: Value }
+reveal archetype Column { place, table: words, name: words }   // the table is "" if there is none
+reveal archetype Param { place, index, name: words }
+reveal archetype Unary { place, op: words, x: Expr }            // -, NOT
+reveal archetype Binary { place, op: words, l: Expr, r: Expr }  // also AND, OR and ||
+reveal archetype IsNull { place, x: Expr, not: thuth }
+reveal archetype IsTruth { place, x: Expr, wanted: thuth, not: thuth }
+reveal archetype Differs { place, l: Expr, r: Expr, not: thuth } // IS DISTINCT FROM
+reveal archetype Between { place, x: Expr, low: Expr, high: Expr, not: thuth }
+reveal archetype InList { place, x: Expr, list: Expr[], not: thuth }
+reveal archetype InQuery { place, x: Expr, query: Query, not: thuth }
+reveal archetype Match { place, how: words, x: Expr, pattern: Expr, escape: Expr?, not: thuth } // LIKE, ILIKE, GLOB, REGEXP
+reveal archetype Exists { place, query: Query }
+reveal archetype Scalar { place, query: Query }                 // (SELECT …) as a value
+reveal archetype When { cond: Expr, then: Expr }
+reveal archetype Case { place, of_: Expr?, whens: When[], other: Expr? }
+reveal archetype Cast { place, x: Expr, to: Type }
+reveal archetype Apply { place, name: words, args: Expr[], star: thuth, distinct: thuth, filter: Expr?, over: Window? }
+
+// OVER (PARTITION BY … ORDER BY … ROWS BETWEEN … AND …)
+reveal archetype Window { partition: Expr[], order: Order[], frame: Frame? }
+reveal glyph Edge { Start, Before, Current, After, End }
+reveal archetype Bound { edge: Edge, by }
+reveal archetype Frame { rows: thuth, from: Bound, to: Bound }  // ROWS, or else RANGE
+
+reveal spirit Expr {
+  Literal, Column, Param, Unary, Binary, IsNull, IsTruth, Differs, Between, InList, InQuery, Match, Exists, Scalar, Case, Cast, Apply
+}
+
+// ---- Queries ----
+
+reveal archetype Order { x: Expr, down: thuth, nullsFirst: thuth }
+reveal archetype Item { place, x: Expr?, table: words, name: words } // without x, all columns, or all of a table
+
+reveal archetype TableRef { place, name: words, alias: words }
+reveal archetype QueryRef { place, query: Query, alias: words, columns: words[] }
+reveal archetype SeriesRef { place, args: Expr[], alias: words, column: words } // generate_series
+reveal glyph JoinKind { Inner, Left, Right, Full, Cross }
+reveal archetype JoinRef { place, kind: JoinKind, l: Source, r: Source, on: Expr?, using: words[], natural: thuth }
+reveal spirit Source { TableRef, QueryRef, SeriesRef, JoinRef }
+
+reveal archetype Select {
+  place,
+  distinct: thuth,
+  items: Item[],
+  from: Source?,
+  where: Expr?,
+  group: Expr[],
+  having: Expr?
+}
+reveal archetype Rows { place, rows: Expr[][] }              // VALUES
+reveal glyph SetKind { Union, Intersect, Except }
+reveal archetype SetOp { place, kind: SetKind, all: thuth, l: Body, r: Body }
+reveal archetype Nested { place, query: Query }              // a query in parentheses
+reveal spirit Body { Select, Rows, SetOp, Nested }
+
+reveal archetype Cte { place, name: words, columns: words[], query: Query }
+reveal archetype Query {
+  place,
+  recursive: thuth,
+  ctes: Cte[],
+  body: Body,
+  order: Order[],
+  limit: Expr?,
+  offset: Expr?
+}
+
+// ---- Tables ----
+
+reveal glyph Action { Refuse, Cascade, SetNull, SetDefault }
+reveal archetype Reference { table: words, columns: words[], onDelete: Action, onUpdate: Action }
+
+reveal archetype ColumnDef {
+  place,
+  name: words,
+  type: Type,
+  notNull: thuth,
+  primary: thuth,
+  unique: thuth,
+  counts: thuth,         // SERIAL or AUTOINCREMENT
+  initial: Expr?,        // DEFAULT
+  check: Expr?,
+  refers: Reference?
+}
+
+reveal archetype PrimaryRule { name: words, columns: words[] }
+reveal archetype UniqueRule { name: words, columns: words[] }
+reveal archetype CheckRule { name: words, x: Expr }
+reveal archetype ForeignRule { name: words, columns: words[], refers: Reference }
+reveal spirit Rule { PrimaryRule, UniqueRule, CheckRule, ForeignRule }
+
+// ---- Statements ----
+
+reveal archetype Set { place, column: words, x: Expr }
+reveal archetype Conflict { columns: words[], sets: Set[], where: Expr? } // without sets, nothing happens
+
+reveal archetype CreateTable { place, name: words, columns: ColumnDef[], rules: Rule[], ifMissing: thuth, query: Query? }
+reveal archetype CreateIndex { place, name: words, table: words, columns: words[], unique: thuth, ifMissing: thuth }
+reveal archetype CreateView { place, name: words, columns: words[], query: Query, replace: thuth }
+reveal archetype Drop { place, what: words, name: words, ifThere: thuth }
+reveal archetype AddColumn { column: ColumnDef }
+reveal archetype DropColumn { place, name: words }
+reveal archetype RenameColumn { place, from: words, to: words }
+reveal archetype RenameTable { to: words }
+reveal spirit Change { AddColumn, DropColumn, RenameColumn, RenameTable }
+reveal archetype Alter { place, table: words, change: Change }
+
+reveal archetype Insert { place, table: words, columns: words[], query: Query?, conflict: Conflict?, returning: Item[] } // without a query, DEFAULT VALUES
+reveal archetype Modify { place, table: words, alias: words, sets: Set[], from: Source?, where: Expr?, returning: Item[] }            // UPDATE
+reveal archetype Delete { place, table: words, alias: words, where: Expr?, returning: Item[] }
+
+reveal archetype Ask { place, query: Query }                  // SELECT
+reveal archetype Explain { place, run: thuth, query: Query }
+reveal archetype Begin { place, readOnly: thuth }
+reveal archetype Commit { place }
+reveal archetype Rollback { place, to: words }                // or to a savepoint
+reveal archetype Savepoint { place, name: words }
+reveal archetype Release { place, name: words }
+reveal archetype Analyze { place, table: words }
+reveal archetype Vacuum { place }
+reveal archetype Verify { place }                             // CHECK DATABASE
+reveal archetype Show { place, what: words, name: words }     // SHOW TABLES, SHOW COLUMNS FROM x …
+
+reveal spirit Statement {
+  Ask, Insert, Modify, Delete, CreateTable, CreateIndex, CreateView, Drop, Alter,
+  Explain, Begin, Commit, Rollback, Savepoint, Release, Analyze, Vacuum, Verify, Show
+}

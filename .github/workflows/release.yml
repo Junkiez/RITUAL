@@ -1,0 +1,130 @@
+# Every push to main that passes the tests becomes a release: v0.1.1, v0.1.2 and so on.
+name: release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One after the other. If several wait, only the newest is published.
+concurrency:
+  group: release
+
+jobs:
+  test:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/test.yml
+
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      CGO_ENABLED: "0" # so one computer can build for all others
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Collect the licenses
+        run: |
+          {
+            echo "ritual contains parts of these projects."
+            printf '\n==== Go ====\n\n'
+            cat "$(go env GOROOT)/LICENSE"
+            for target in windows/amd64 linux/amd64 darwin/arm64; do
+              GOOS=${target%/*} GOARCH=${target#*/} go list -deps \
+                -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}} {{.Dir}}{{end}}{{end}}' .
+            done | sort -u | while read -r path version dir; do
+              printf '\n==== %s %s ====\n\n' "$path" "$version"
+              cat "$dir"/LICENSE*
+              if [ -f "$dir/NOTICE" ]; then cat "$dir/NOTICE"; fi
+            done
+          } > licenses.txt
+      - name: Build
+        run: |
+          mkdir dist
+          for target in windows/amd64 windows/arm64 linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+            os=${target%/*} arch=${target#*/}
+            name=ritual-${os/darwin/macos}-$arch
+            program=ritual
+            if [ "$os" = windows ]; then program=ritual.exe; fi
+            mkdir "$name"
+            GOOS=$os GOARCH=$arch go build -trimpath -ldflags="-s -w" -o "$name/$program" .
+            cp LICENSE README.md "$name/"
+            cp licenses.txt "$name/THIRD_PARTY_LICENSES.txt"
+            if [ "$os" = windows ]; then
+              zip -qr "dist/$name.zip" "$name"
+            else
+              tar -czf "dist/$name.tar.gz" "$name"
+            fi
+          done
+          cd dist
+          sha256sum -- * > SHA256SUMS
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist
+          if-no-files-found: error
+          retention-days: 7
+
+  # Start each of them on the system that it is for.
+  try:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, name: ritual-linux-amd64 }
+          - { os: ubuntu-24.04-arm, name: ritual-linux-arm64 }
+          - { os: windows-latest, name: ritual-windows-amd64 }
+          - { os: windows-11-arm, name: ritual-windows-arm64 }
+          - { os: macos-15-intel, name: ritual-macos-amd64 }
+          - { os: macos-latest, name: ritual-macos-arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist
+      - name: Compile and run a program
+        env:
+          NAME: ${{ matrix.name }}
+        run: |
+          if [ -f "dist/$NAME.zip" ]; then unzip -q "dist/$NAME.zip"; else tar -xzf "dist/$NAME.tar.gz"; fi
+          "./$NAME/ritual" build playground/programs/primes.rit -o primes.wasm
+          test -s primes.wasm
+          "./$NAME/ritual" run playground/programs/primes.rit | tee said.txt
+          grep -q "148933 primes, and the last one is 1999993" said.txt
+
+  publish:
+    needs: [test, try]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # for the release and its tag
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: v0.1.${{ github.run_number }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist
+      - name: Publish
+        run: |
+          if gh release view "$TAG" > /dev/null 2>&1; then # somebody has started this run again
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --target "$GITHUB_SHA" --title "ritual $TAG" --generate-notes --latest
+          fi

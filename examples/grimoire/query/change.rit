@@ -1,0 +1,502 @@
+// INSERT, UPDATE and DELETE, and the rules that tables have. All rows of a statement are known
+// before the first one changes, so that a statement never meets its own work.
+
+summon { Fault, Trouble, fail, failAt } from "../base/fault.rit";
+summon { Type, Value, compare, holds, isNothing, keyOf, keyOfRow, nothing, show, whole } from "../base/values.rit";
+summon { Action, Conflict, Delete, Insert, Item, Modify, Set } from "../sql/tree.rit";
+summon { Txn } from "../store/pages.rit";
+summon { find, first, forth, keyAt, none, put, remove, rowAt, seek, treeOf } from "../store/btree.rit";
+summon { Foreign, Index_, Table, columnOf, findTable } from "./catalog.rit";
+summon { Bx, Named, Slot } from "./plan.rit";
+summon { Returning, bindCond, bindInto, bindMatch, bindQuery, bindReturning, into, planMatch, tableScope } from "./bind.rit";
+summon { Run, collect, newRun, open, test, valueOf } from "./run.rit";
+summon { Binder, newLevel, slot } from "./scope.rit";
+summon { hint } from "../base/text.rit";
+
+reveal archetype Outcome { columns: Named[], rows: Value[][], count }
+
+// The rules of a table, ready to be used.
+archetype Rules { checks: Bx[], initial: Bx?[] }
+
+reveal archetype Work { b: Binder, run: Run, rules: tome<words, Rules>, deep }
+reveal ritual newWork(b: Binder): Work { give evoke Work { b, run: newRun(b.txn), rules: {}, deep: 0 }; }
+
+ritual nobody(): Bx? { give void; }
+
+reveal ritual rulesOf(w: Work, t: Table): Rules falters Fault {
+  ask (w.rules.has(t.name)) give w.rules[t.name];
+  immortal out = evoke Rules { checks: [], initial: [] };
+  immortal s = tableScope(t, no);
+  immortal alone = tableScope(t, no);
+  alone.cols = [];
+  chant (immortal c of t.checks) out.checks.push(bindCond(w.b, s, c.x, void, "CHECK"));
+  chant (immortal c of t.columns) {
+    mortal x = nobody();
+    ask (immortal e := c.initial) x = bindInto(w.b, alone, e, c.type, void, c.name);
+    out.initial.push(x);
+  }
+  w.rules[t.name] = out;
+  give out;
+}
+
+// Whether a table can keep such a row on its own.
+reveal ritual checkRow(w: Work, t: Table, row: Value[]) falters Fault {
+  chant (immortal i, c of t.columns) ask (row[i].type === Type.Nothing && (c.notNull || t.primary.includes(i))) {
+    fail(Trouble.Constraint, `"${t.name}.${c.name}" cannot be NULL`);
+  }
+  immortal rules = rulesOf(w, t);
+  chant (immortal i, x of rules.checks) {
+    immortal v = valueOf(x, row, w.run);
+    // what is unknown is not wrong
+    ask (!isNothing(v) && !holds(v)) fail(Trouble.Constraint, `a row of "${t.name}" breaks the rule "${t.checks[i].name}": ${showRow(t, row)}`);
+  }
+}
+
+ritual showRow(t: Table, row: Value[]): words {
+  immortal parts: words[] = [];
+  chant (immortal i, c of t.columns) ask (i < 6) parts.push(`${c.name} = ${isNothing(row[i]) ? "NULL" : show(row[i])}`);
+  give parts.join(", ") + (t.columns.length > 6 ? ", …" : "");
+}
+
+// ---- Indexes ----
+
+ritual entryOf(t: Table, i: Index_, row: Value[]): Value[] {
+  immortal out = i.columns.map(c => row[c]);
+  out.push(row[t.keyAt]);
+  give out;
+}
+
+ritual starts(key: Value[], start: Value[]): thuth {
+  chant (mortal i: int = 0; i < start.length; i++) ask (compare(key[i], start[i]) !== 0) give no;
+  give yes;
+}
+
+// The number of a row with these values in a unique index, or nothing.
+ritual twin(txn: Txn, i: Index_, values: Value[]): Value? falters Fault {
+  ask (values.some(v => isNothing(v))) give void; // NULL is never the same as another one
+  immortal c = seek(txn, treeOf(txn, i.tree).root, values, no);
+  ask (c.over) give void;
+  immortal key = keyAt(c);
+  give starts(key, values) ? key[key.length - 1] : void;
+}
+
+ritual clashText(t: Table, columns: number[], row: Value[]): words {
+  immortal names = columns.map(c => t.columns[c].name).join(", ");
+  give `there is already a row in "${t.name}" with ${names} = ${columns.map(c => show(row[c])).join(", ")}`;
+}
+
+ritual addRow(w: Work, t: Table, row: Value[]) falters Fault {
+  immortal txn = w.b.txn;
+  immortal key = [row[t.keyAt]];
+  ask (find(txn, treeOf(txn, t.tree).root, key) !== void) fail(Trouble.Constraint, clashText(t, [t.keyAt], row));
+  chant (immortal i of t.indexes) {
+    ask (i.unique) ask (twin(txn, i, i.columns.map(c => row[c])) !== void) fail(Trouble.Constraint, clashText(t, i.columns, row));
+    put(txn, i.tree, entryOf(t, i, row), none);
+  }
+  put(txn, t.tree, key, row);
+}
+
+ritual dropRow(w: Work, t: Table, row: Value[]) falters Fault {
+  immortal txn = w.b.txn;
+  chant (immortal i of t.indexes) remove(txn, i.tree, entryOf(t, i, row));
+  remove(txn, t.tree, [row[t.keyAt]]);
+}
+
+// The number for a new row.
+ritual nextNumber(w: Work, t: Table): number falters Fault {
+  immortal tree = treeOf(w.b.txn, t.tree);
+  immortal out = tree.next++;
+  tree.epoch = w.b.txn.epoch;
+  give out;
+}
+ritual usedNumber(w: Work, t: Table, n) falters Fault {
+  immortal tree = treeOf(w.b.txn, t.tree);
+  ask (n >= tree.next) {
+    tree.next = n + 1;
+    tree.epoch = w.b.txn.epoch;
+  }
+}
+
+// ---- Foreign keys ----
+
+reveal ritual referred(w: Work, f: Foreign): number[] falters Fault {
+  immortal parent = findTable(w.b.catalog, f.refers.table, -1);
+  ask (f.refers.columns.length === 0) give parent.primary;
+  give f.refers.columns.map(c => columnOf(parent, c));
+}
+
+ritual hasParent(w: Work, parent: Table, columns: number[], values: Value[]): thuth falters Fault {
+  immortal txn = w.b.txn;
+  ask (columns.length === 1 && columns[0] === parent.rowid) give find(txn, treeOf(txn, parent.tree).root, values) !== void;
+  chant (immortal i of parent.indexes) ask (i.unique && i.columns.length === columns.length && columns.every(c => i.columns.includes(c))) {
+    immortal key = i.columns.map(c => values[columns.indexOf(c)]);
+    give twin(txn, i, key) !== void;
+  }
+  fail(Trouble.Constraint, `nothing makes the columns of "${parent.name}" unique that a FOREIGN KEY uses`);
+  give no;
+}
+
+// Looks whether rows point to something that is there.
+reveal ritual checkParents(w: Work, t: Table, rows: Value[][]) falters Fault {
+  chant (immortal f of t.foreign) {
+    immortal parent = findTable(w.b.catalog, f.refers.table, -1);
+    immortal columns = referred(w, f);
+    immortal seen: tome<words, thuth> = {};
+    chant (immortal row of rows) {
+      immortal values = f.columns.map(c => row[c]);
+      ask (values.some(v => isNothing(v))) continue;
+      immortal k = keyOfRow(values);
+      ask (seen.has(k)) continue;
+      seen[k] = yes;
+      ask (hasParent(w, parent, columns, values)) continue;
+      immortal names = f.columns.map(c => t.columns[c].name).join(", ");
+      fail(Trouble.Constraint, `"${t.name}" says ${names} = ${values.map(v => show(v)).join(", ")}, but there is no such row in "${parent.name}" (${f.name})`);
+    }
+  }
+}
+
+// All rows of a table that point to one of these keys.
+ritual children(w: Work, t: Table, f: Foreign, keys: Value[][]): Value[][] falters Fault {
+  immortal txn = w.b.txn;
+  immortal out: Value[][] = [];
+  immortal n = f.columns.length;
+  immortal at = t.indexes.findIndex(i => i.columns.length >= n && f.columns.every(c => i.columns.slice(0, n).includes(c)));
+  immortal root = treeOf(txn, t.tree).root;
+  ask (at >= 0) {
+    immortal index = t.indexes[at];
+    chant (immortal key of keys) {
+      immortal start = index.columns.slice(0, n).map(c => key[f.columns.indexOf(c)]);
+      immortal c = seek(txn, treeOf(txn, index.tree).root, start, no);
+      chant (!c.over && starts(keyAt(c), start)) {
+        immortal entry = keyAt(c);
+        immortal row = find(txn, root, [entry[entry.length - 1]]);
+        ask (row !== void) out.push(row);
+        forth(c);
+      }
+    }
+    give out;
+  }
+  immortal wanted: tome<words, thuth> = {};
+  chant (immortal key of keys) wanted[keyOfRow(key)] = yes;
+  immortal c = first(txn, root);
+  chant (!c.over) {
+    immortal row = rowAt(c);
+    ask (wanted.has(keyOfRow(f.columns.map(i => row[i])))) out.push(row);
+    forth(c);
+  }
+  give out;
+}
+
+ritual changed(row: Value[], columns: number[], values: Value[]): Value[] {
+  immortal out = row.slice(0, row.length);
+  chant (immortal i, c of columns) out[c] = values[i];
+  give out;
+}
+
+ritual initialValues(w: Work, t: Table, columns: number[]): Value[] falters Fault {
+  immortal initial = rulesOf(w, t).initial;
+  immortal out: Value[] = [];
+  chant (immortal c of columns) {
+    immortal x = initial[c];
+    out.push(x === void ? nothing : valueOf(x, none, w.run));
+  }
+  give out;
+}
+
+// What happens to rows that pointed to others which are gone, or have another key now. For those
+// that have been deleted, news is empty.
+ritual tellChildren(w: Work, parent: Table, olds: Value[][], news: Value[][]) falters Fault {
+  ask (w.deep > 60) fail(Trouble.Range, "foreign keys lead too deep");
+  w.deep++;
+  immortal gone = news.length === 0;
+  chant (immortal t of w.b.catalog.tables.values()) chant (immortal f of t.foreign) ask (f.refers.table === parent.name) {
+    immortal columns = referred(w, f);
+    immortal keys: Value[][] = [];
+    immortal by: tome<words, Value[]> = {};
+    chant (immortal i, row of olds) {
+      immortal key = columns.map(c => row[c]);
+      ask (key.some(v => isNothing(v))) continue;
+      ask (!gone) {
+        immortal to = columns.map(c => news[i][c]);
+        ask (keyOfRow(to) === keyOfRow(key)) continue;
+        by[keyOfRow(key)] = to;
+      }
+      // another row may have taken its place
+      ask ((gone || f.refers.onUpdate !== Action.Cascade) && hasParent(w, parent, columns, key)) continue;
+      keys.push(key);
+    }
+    ask (keys.length === 0) continue;
+    immortal rows = children(w, t, f, keys);
+    ask (rows.length === 0) continue;
+    immortal action = gone ? f.refers.onDelete : f.refers.onUpdate;
+    divine (action) {
+      Action.Refuse => {
+        immortal names = f.columns.map(c => t.columns[c].name).join(", ");
+        immortal values = f.columns.map(c => show(rows[0][c])).join(", ");
+        fail(Trouble.Constraint, `"${t.name}" still has rows with ${names} = ${values}, which need this row of "${parent.name}" (${f.name})`);
+      }
+      Action.Cascade => {
+        ask (gone) deleteRows(w, t, rows);
+        else updateRows(w, t, rows, rows.map(r => changed(r, f.columns, by[keyOfRow(f.columns.map(c => r[c]))])));
+      }
+      Action.SetNull => {
+        immortal empty = f.columns.map(_ => nothing);
+        updateRows(w, t, rows, rows.map(r => changed(r, f.columns, empty)));
+      }
+      Action.SetDefault => {
+        immortal initial = initialValues(w, t, f.columns);
+        updateRows(w, t, rows, rows.map(r => changed(r, f.columns, initial)));
+      }
+    }
+  }
+  w.deep--;
+}
+
+// ---- Rows ----
+
+reveal ritual deleteRows(w: Work, t: Table, rows: Value[][]) falters Fault {
+  chant (immortal row of rows) dropRow(w, t, row);
+  tellChildren(w, t, rows, []);
+}
+
+// Takes all old rows away before the first new one comes, or else SET id = id + 1 would find that
+// the next number is taken.
+reveal ritual updateRows(w: Work, t: Table, olds: Value[][], news: Value[][]) falters Fault {
+  immortal txn = w.b.txn;
+  immortal other = t.indexes.map(i => no);
+  mortal moved = no;
+  chant (immortal i, row of news) {
+    checkRow(w, t, row);
+    ask (compare(row[t.keyAt], olds[i][t.keyAt]) !== 0) moved = yes;
+    chant (immortal j, index of t.indexes) ask (!other[j]) other[j] = index.columns.some(c => compare(row[c], olds[i][c]) !== 0);
+  }
+  ask (moved) {
+    chant (immortal row of olds) dropRow(w, t, row);
+    chant (immortal row of news) {
+      usedNumber(w, t, row[t.keyAt].num);
+      addRow(w, t, row);
+    }
+  } else {
+    chant (immortal j, index of t.indexes) ask (other[j]) {
+      chant (immortal row of olds) remove(txn, index.tree, entryOf(t, index, row));
+      chant (immortal row of news) {
+        ask (index.unique) ask (twin(txn, index, index.columns.map(c => row[c])) !== void) fail(Trouble.Constraint, clashText(t, index.columns, row));
+        put(txn, index.tree, entryOf(t, index, row), none);
+      }
+    }
+    chant (immortal row of news) put(txn, t.tree, [row[t.keyAt]], row);
+  }
+  checkParents(w, t, news);
+  tellChildren(w, t, olds, news);
+}
+
+// Gives a new row its number and looks whether it is allowed.
+ritual finishRow(w: Work, t: Table, row: Value[]) falters Fault {
+  ask (isNothing(row[t.keyAt])) row[t.keyAt] = whole(nextNumber(w, t));
+  else usedNumber(w, t, row[t.keyAt].num);
+  checkRow(w, t, row);
+}
+
+reveal ritual insertRows(w: Work, t: Table, rows: Value[][]) falters Fault {
+  chant (immortal row of rows) {
+    finishRow(w, t, row);
+    addRow(w, t, row);
+  }
+  checkParents(w, t, rows);
+}
+
+// ---- Statements ----
+
+ritual outcome(w: Work, items: Returning?, rows: Value[][], count): Outcome falters Fault {
+  immortal out = evoke Outcome { columns: [], rows: [], count };
+  ask (items === void) give out;
+  else {
+    out.columns = items.columns;
+    chant (immortal row of rows) {
+      immortal one: Value[] = [];
+      chant (immortal x of items.items) one.push(valueOf(x, row, w.run));
+      out.rows.push(one);
+    }
+  }
+  give out;
+}
+
+ritual columnFor(t: Table, name: words, place): number falters Fault {
+  immortal i = columnOf(t, name);
+  ask (i < 0) failAt(Trouble.Unknown, `"${t.name}" has no column "${name}"${hint(name, t.columns.map(c => c.name))}`, place);
+  give i;
+}
+
+reveal ritual insert(w: Work, s: Insert): Outcome falters Fault {
+  immortal t = findTable(w.b.catalog, s.table, s.place);
+  immortal columns: number[] = [];
+  chant (immortal c of s.columns) {
+    immortal i = columnFor(t, c, s.place);
+    ask (columns.includes(i)) failAt(Trouble.Syntax, `"${c}" is there twice`, s.place);
+    columns.push(i);
+  }
+  ask (columns.length === 0) chant (immortal i := range(t.columns.length)) columns.push(i);
+  mortal rows: Value[][] = [[]];
+  immortal values: Bx[] = [];
+  ask (immortal q := s.query) {
+    immortal b = bindQuery(w.b, q, newLevel(void), void);
+    immortal n = b.columns.length;
+    ask (n > columns.length || s.columns.length > 0 && n < columns.length) {
+      failAt(Trouble.Syntax, `there are ${columns.length} columns, but ${n} values`, q.place);
+    }
+    chant (immortal i, c of b.columns) {
+      immortal to = t.columns[columns[i]];
+      values.push(into(w.b, slot(c.type, i, c.name), to.type, q.place, to.name));
+    }
+    open(b.node, w.run, none);
+    rows = collect(b.node, w.run);
+  }
+  immortal initial = rulesOf(w, t).initial;
+  immortal full: Value[][] = [];
+  chant (immortal row of rows) {
+    immortal out: Value[] = [];
+    chant (immortal i := range(t.size)) {
+      immortal at = columns.indexOf(i);
+      immortal x = i < t.columns.length ? initial[i] : void;
+      ask (at >= 0 && at < values.length) out.push(valueOf(values[at], row, w.run));
+      else out.push(x === void ? nothing : valueOf(x, none, w.run));
+    }
+    full.push(out);
+  }
+  mortal back: Returning? = void;
+  ask (s.returning.length > 0) back = bindReturning(w.b, tableScope(t, no), s.returning);
+  ask (immortal c := s.conflict) {
+    immortal kept = upsert(w, t, c, full, s.place);
+    give outcome(w, back, kept, kept.length);
+  }
+  insertRows(w, t, full);
+  give outcome(w, back, full, full.length);
+}
+
+// Finds the row that is in the way of a new one. Without columns, that may be any.
+ritual inTheWay(w: Work, t: Table, target: number, row: Value[]): Value[]? falters Fault {
+  immortal txn = w.b.txn;
+  immortal root = treeOf(txn, t.tree).root;
+  ask (target <= 0 && !isNothing(row[t.keyAt])) {
+    immortal old = find(txn, root, [row[t.keyAt]]);
+    ask (old !== void) give old;
+  }
+  chant (immortal i, index of t.indexes) ask (index.unique && (target < 0 || target === i + 1)) {
+    immortal n = twin(txn, index, index.columns.map(c => row[c]));
+    ask (n !== void) give find(txn, root, [n]);
+  }
+  give void;
+}
+
+ritual upsert(w: Work, t: Table, c: Conflict, rows: Value[][], place): Value[][] falters Fault {
+  // 0 is the number of the row, and the indexes come after it
+  mortal target = -1;
+  ask (c.columns.length > 0) {
+    immortal columns: number[] = [];
+    chant (immortal name of c.columns) columns.push(columnFor(t, name, place));
+    ask (columns.length === 1 && columns[0] === t.rowid) target = 0;
+    else {
+      immortal at = t.indexes.findIndex(i => i.unique && i.columns.length === columns.length && columns.every(x => i.columns.includes(x)));
+      ask (at < 0) failAt(Trouble.Unknown, `nothing makes (${c.columns.join(", ")}) unique in "${t.name}"`, place);
+      target = at + 1;
+    }
+  }
+  immortal scope = tableScope(t, yes);
+  immortal sets = bindSets(w, t, c.sets, scope);
+  mortal cond: Bx? = void;
+  ask (immortal x := c.where) cond = bindCond(w.b, scope, x, void, "WHERE");
+  immortal wanted = cond;
+  immortal out: Value[][] = [];
+  immortal touched: tome<words, thuth> = {};
+  chant (immortal row of rows) {
+    immortal old = inTheWay(w, t, target, row);
+    ask (old === void) {
+      insertRows(w, t, [row]);
+      touched[keyOf(row[t.keyAt])] = yes;
+      out.push(row);
+      continue;
+    } else {
+      ask (c.sets.length === 0) continue;
+      ask (touched.has(keyOf(old[t.keyAt]))) fail(Trouble.Constraint, `ON CONFLICT would change the same row of "${t.name}" twice`);
+      immortal both = old.slice(0, old.length);
+      chant (immortal v of row) both.push(v);
+      ask (wanted !== void) ask (!test(wanted, both, w.run)) continue;
+      immortal now = applySets(w, sets, old, both);
+      updateRows(w, t, [old], [now]);
+      touched[keyOf(now[t.keyAt])] = yes;
+      out.push(now);
+    }
+  }
+  give out;
+}
+
+archetype Setting { column, x: Bx }
+
+ritual bindSets(w: Work, t: Table, sets: Set[], scope: Scope): Setting[] falters Fault {
+  immortal out: Setting[] = [];
+  chant (immortal s of sets) {
+    immortal i = columnFor(t, s.column, s.place);
+    ask (out.some(x => x.column === i)) failAt(Trouble.Syntax, `"${s.column}" is set twice`, s.place);
+    out.push(evoke Setting { column: i, x: bindInto(w.b, scope, s.x, t.columns[i].type, void, s.column) });
+  }
+  give out;
+}
+summon { Scope } from "./scope.rit";
+
+ritual applySets(w: Work, sets: Setting[], old: Value[], row: Value[]): Value[] falters Fault {
+  immortal out = old.slice(0, old.length);
+  chant (immortal s of sets) out[s.column] = valueOf(s.x, row, w.run);
+  give out;
+}
+
+// The rows that a condition has found. With FROM, one row may be there many times; the first counts.
+ritual different(t: Table, rows: Value[][]): Value[][] {
+  immortal seen: tome<number, thuth> = {};
+  immortal out: Value[][] = [];
+  chant (immortal row of rows) {
+    immortal n = row[t.keyAt].num;
+    ask (seen.has(n)) continue;
+    seen[n] = yes;
+    out.push(row);
+  }
+  give out;
+}
+
+reveal ritual modify(w: Work, s: Modify): Outcome falters Fault {
+  immortal t = findTable(w.b.catalog, s.table, s.place);
+  immortal m = bindMatch(w.b, t, s.alias, s.from, s.where, s.place);
+  immortal sets = bindSets(w, t, s.sets, m.scope);
+  mortal back: Returning? = void;
+  ask (s.returning.length > 0) back = bindReturning(w.b, m.scope, s.returning);
+  immortal node = planMatch(m);
+  open(node, w.run, none);
+  immortal rows = different(t, collect(node, w.run));
+  immortal olds: Value[][] = [];
+  immortal news: Value[][] = [];
+  chant (immortal row of rows) {
+    immortal old = row.slice(0, t.size);
+    olds.push(old);
+    news.push(applySets(w, sets, old, row));
+  }
+  updateRows(w, t, olds, news);
+  immortal shown: Value[][] = [];
+  ask (back !== void) chant (immortal i, row of rows) {
+    immortal wide = news[i].slice(0, t.size);
+    chant (mortal j = t.size; j < row.length; j++) wide.push(row[j]);
+    shown.push(wide);
+  }
+  give outcome(w, back, shown, rows.length);
+}
+
+reveal ritual delete_(w: Work, s: Delete): Outcome falters Fault {
+  immortal t = findTable(w.b.catalog, s.table, s.place);
+  immortal m = bindMatch(w.b, t, s.alias, void, s.where, s.place);
+  mortal back: Returning? = void;
+  ask (s.returning.length > 0) back = bindReturning(w.b, m.scope, s.returning);
+  immortal node = planMatch(m);
+  open(node, w.run, none);
+  immortal rows = different(t, collect(node, w.run));
+  immortal shown = outcome(w, back, rows, rows.length);
+  deleteRows(w, t, rows.map(r => r.slice(0, t.size)));
+  give shown;
+}

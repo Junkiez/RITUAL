@@ -1,0 +1,529 @@
+// The player: walking, using what is in the hand, and everything that happens when one touches something.
+
+summon { around, chanceOf, happens, pick, roll } from "../base/random.rit";
+summon { Input, isHeld, takeKey } from "../base/input.rit";
+summon { DOWN, LEFT, RIGHT, UP } from "../art/people.rit";
+summon { AREA, Biome, SIZE, Slot, SURFACE, biomeAt, biomes, groundAt, inside, isSolid, isWet, keyOf, placeAt, setThing, stateAt, thingAt, isIn } from "../world/world.rit";
+summon { grounds } from "../data/grounds.rit";
+summon { DOOR, DOOR_OPEN, HEARTH, HEARTH_LIT, NOTHING, isTree, thingCode, things } from "../data/things.rit";
+summon { beasts } from "../data/beasts.rit";
+summon { Item, isEdible, itemOf } from "../data/items.rit";
+summon { DAY, Game, Mob, Person, Player, burst, distance, emptySlot, flag, hourOf, isNight, learn, noLine, note, setFlag, skill, sound, tellNews, under } from "./state.rit";
+summon { countOf, drop, gain, inHand, roomFor, stow, take, takeFrom } from "./bag.rit";
+summon { count } from "./quests.rit";
+summon { cast, chop, harvest, near, place, pullIn, sow, till, water } from "./touch.rit";
+summon { hurtPlayer, isBoss, loose, strike } from "./fight.rit";
+summon { fits, walk } from "./moves.rit";
+
+reveal immortal ARM = 58; // how far one can reach with the mouse, in pixels
+
+reveal ritual tileX(p: Player): int { give Math.floor(p.x / 16); }
+reveal ritual tileY(p: Player): int { give Math.floor((p.y - 3) / 16); }
+
+reveal ritual wayX(way: int): int { give way === RIGHT ? 1 : way === LEFT ? -1 : 0; }
+reveal ritual wayY(way: int): int { give way === DOWN ? 1 : way === UP ? -1 : 0; }
+
+ritual turn(p: Player, dx: number, dy: number) {
+  ask (Math.abs(dx) > Math.abs(dy) * 1.05) p.way = dx > 0 ? RIGHT : LEFT;
+  else ask (Math.abs(dy) > 0.01) p.way = dy > 0 ? DOWN : UP;
+}
+
+// ---- Walking ----
+
+reveal ritual paceOf(g: Game): number {
+  immortal p = g.player;
+  immortal ground = grounds[groundAt(g.world, p.level, tileX(p), tileY(p))];
+  give 78 * ground.pace * (under(p, "swift") ? 1.33 : 1) * (p.food <= 0 ? 0.8 : 1) * (p.cold > 1 ? 0.75 : 1);
+}
+
+reveal ritual move(g: Game, input: Input, dt: number) {
+  immortal p = g.player;
+  mortal dx = (isHeld(input, "d") || isHeld(input, "arrowright") ? 1 : 0) - (isHeld(input, "a") || isHeld(input, "arrowleft") ? 1 : 0);
+  mortal dy = (isHeld(input, "s") || isHeld(input, "arrowdown") ? 1 : 0) - (isHeld(input, "w") || isHeld(input, "arrowup") ? 1 : 0);
+  p.moving = dx !== 0 || dy !== 0;
+  ask (p.moving) {
+    immortal long = Math.sqrt(dx * dx + dy * dy);
+    dx /= long;
+    dy /= long;
+    ask (p.swing <= 0) turn(p, dx, dy);
+  }
+  ask (takeKey(input, "shift") && p.roll <= 0 && p.breath >= 22) {
+    p.roll = 0.32;
+    p.breath -= 22;
+    p.rollX = p.moving ? dx : wayX(p.way);
+    p.rollY = p.moving ? dy : wayY(p.way);
+    sound(g, "roll");
+    burst(g, p.x, p.y, 4, 0xc6a96c, 30);
+  }
+  mortal pace = paceOf(g);
+  ask (p.swing > 0) pace *= 0.55;
+  mortal sx = dx * pace * dt;
+  mortal sy = dy * pace * dt;
+  ask (p.roll > 0) {
+    p.roll -= dt;
+    sx = p.rollX * 215 * dt;
+    sy = p.rollY * 215 * dt;
+  }
+  sx += p.pushX * dt;
+  sy += p.pushY * dt;
+  immortal rest = Math.max(0, 1 - dt * 9);
+  p.pushX *= rest;
+  p.pushY *= rest;
+  ask (sx !== 0 || sy !== 0) {
+    immortal s = walk(g.world, p.level, p.x, p.y, sx, sy, 4.5);
+    immortal before = Math.floor(p.walked / 24);
+    p.walked += distance(s.x, s.y, p.x, p.y);
+    p.x = s.x;
+    p.y = s.y;
+    ask (Math.floor(p.walked / 24) !== before && p.roll <= 0) {
+      immortal grain = grounds[groundAt(g.world, p.level, tileX(p), tileY(p))].grain;
+      sound(g, grain === "water" ? "wade" : grain === "blades" || grain === "soft" ? "step_soft" : "step");
+      ask (grain === "water") burst(g, p.x, p.y, 3, 0x9cd0e8, 25);
+    }
+  }
+}
+
+// ---- The hand ----
+
+// The tile that a tool works on: the one below the mouse if it is near, or the next one in that direction.
+reveal ritual targetOf(g: Game, x: number, y: number, far: number): int[] {
+  immortal p = g.player;
+  immortal dx = x - p.x;
+  immortal dy = y - (p.y - 5);
+  immortal long = Math.sqrt(dx * dx + dy * dy);
+  ask (long <= far) give [Math.floor(x / 16), Math.floor(y / 16)];
+  give [Math.floor((p.x + dx / long * 15) / 16), Math.floor((p.y - 5 + dy / long * 14) / 16)];
+}
+
+ritual swing(g: Game, item: Item, dx: number, dy: number) {
+  immortal p = g.player;
+  p.swing = Math.min(0.26, item.every);
+  p.swingLong = p.swing;
+  p.swingX = dx;
+  p.swingY = dy;
+  p.wait = item.every * (p.breath < 5 ? 1.7 : 1);
+  p.breath = Math.max(0, p.breath - 4);
+  turn(p, dx, dy);
+  sound(g, "swing");
+}
+
+// What stands high reaches over the tile above it, and one also hits it there.
+ritual meant(g: Game, at: int[]): int[] {
+  immortal p = g.player;
+  ask (thingAt(g.world, p.level, at[0], at[1]) === NOTHING) {
+    immortal below = things[thingAt(g.world, p.level, at[0], at[1] + 1)];
+    ask (below.solid && !(at[0] === tileX(p) && at[1] + 1 === tileY(p)) && (isTree(below.code) || below.art === "wall")) give [at[0], at[1] + 1];
+  }
+  give at;
+}
+
+// aimX and aimY: a place in the world. fresh: the button went down just now
+reveal ritual useHand(g: Game, aimX: number, aimY: number, fresh: thuth) {
+  immortal p = g.player;
+  ask (p.wait > 0 || p.roll > 0 || p.health <= 0) give;
+  immortal slot = inHand(p);
+  immortal item = itemOf(slot.item);
+  immortal far = Math.max(0.01, distance(aimX, aimY, p.x, p.y - 7));
+  immortal dx = (aimX - p.x) / far;
+  immortal dy = (aimY - (p.y - 7)) / far;
+  immortal at = targetOf(g, aimX, aimY, item.kind === "place" || item.kind === "floor" || item.kind === "seed" ? ARM : 34);
+  divine (item.kind) {
+    "food", "potion" => {
+      ask (fresh) eat(g);
+      give;
+    }
+    "wear" => {
+      ask (fresh) putOn(g, slot);
+      give;
+    }
+    "place", "floor" => {
+      ask (place(g, at[0], at[1])) {
+        p.wait = 0.16;
+        turn(p, dx, dy);
+      }
+      else p.wait = 0.25;
+      give;
+    }
+    "seed" => {
+      ask (feed(g, aimX, aimY)) give;
+      p.wait = sow(g, at[0], at[1]) ? 0.18 : 0.35;
+      give;
+    }
+    "bow" => {
+      p.wait = loose(g, dx, dy) ? item.every : 0.5;
+      turn(p, dx, dy);
+      give;
+    }
+    else => { }
+  }
+  divine (item.tool) {
+    "hoe" => {
+      swing(g, item, dx, dy);
+      ask (!till(g, at[0], at[1])) chop(g, slot.item, at[0], at[1]);
+      give;
+    }
+    "can" => {
+      swing(g, item, dx, dy);
+      water(g, at[0], at[1]);
+      give;
+    }
+    "rod" => {
+      ask (!fresh) give;
+      p.wait = 0.4;
+      turn(p, dx, dy);
+      ask (g.fishing.out) pullIn(g);
+      else {
+        immortal long = Math.min(far, 74);
+        cast(g, p.x + dx * long, p.y - 7 + dy * long);
+      }
+      give;
+    }
+    else => { }
+  }
+  swing(g, item, dx, dy);
+  immortal hit = meant(g, at);
+  immortal t = things[thingAt(g.world, p.level, hit[0], hit[1])];
+  strike(g, slot.item, dx, dy);
+  ask (item.kind === "weapon") {
+    // a blade cuts grass, but leaves walls alone
+    ask (t.strong > 0 && t.strong <= 3 && t.takes === "") chop(g, slot.item, hit[0], hit[1]);
+  }
+  else chop(g, slot.item, hit[0], hit[1]);
+}
+
+reveal ritual eat(g: Game) {
+  immortal p = g.player;
+  immortal slot = inHand(p);
+  immortal i = itemOf(slot.item);
+  ask (!isEdible(i)) give;
+  ask (i.kind === "food" && p.food >= 99 && (i.heals <= 0 || p.health >= p.most)) {
+    note(g, "You are full", p.x, p.y - 24, 0xf4efe2);
+    p.wait = 0.3;
+    give;
+  }
+  p.food = Math.min(100, p.food + i.food);
+  p.health = Math.max(1, Math.min(p.most, p.health + i.heals));
+  ask (i.heals > 0) note(g, `+${i.heals}`, p.x, p.y - 24, 0x86c558);
+  ask (i.effect !== "") {
+    p.effects[i.effect] = Math.max(p.effects.get(i.effect, 0), i.lasts);
+    tellNews(g, i.about, i.id);
+  }
+  ask (i.kind === "food" && i.heals < 0 && happens(g.dice, 0.5)) tellNews(g, "That was not cooked", i.id);
+  immortal empty = i.kind === "potion" || i.id === "milk";
+  takeFrom(slot, 1);
+  ask (empty) stow(p.bag, "bottle", 1);
+  p.wait = 0.45;
+  sound(g, i.kind === "potion" ? "drink" : "eat");
+}
+
+// Changes places with what is worn there.
+reveal ritual putOn(g: Game, slot: Slot) {
+  immortal p = g.player;
+  immortal i = itemOf(slot.item);
+  ask (i.slot === "") give;
+  immortal at = ["head", "body", "feet", "hand", "charm"].indexOf(i.slot);
+  immortal before = p.worn[at].item;
+  p.worn[at].item = slot.item;
+  p.worn[at].count = 1;
+  slot.item = before;
+  slot.count = before === "" ? 0 : 1;
+  sound(g, "wear");
+}
+
+// ---- Animals ----
+
+ritual animalNear(g: Game, x: number, y: number): Mob? {
+  immortal p = g.player;
+  chant (immortal m of g.mobs) ask (m.level === p.level && m.health > 0 && beasts[m.kind].mood !== "wild" && distance(m.x, m.y - 6, x, y) < 14 && distance(m.x, m.y, p.x, p.y) < 44) give m;
+  give void;
+}
+
+ritual feed(g: Game, x: number, y: number): thuth {
+  immortal m = animalNear(g, x, y);
+  immortal p = g.player;
+  ask (m === void || m.kind !== "chicken") give no;
+  takeFrom(inHand(p), 1);
+  m.tame = 1;
+  m.mood = "idle";
+  m.time = 3;
+  p.wait = 0.4;
+  note(g, "♥", m.x, m.y - 16, 0xe58aa8);
+  ask (happens(g.dice, 0.6)) drop(g, "egg", 1, m.x, m.y, m.level);
+  sound(g, "cluck");
+  learn(g, "Farming", 1);
+  give yes;
+}
+
+ritual tend(g: Game, m: Mob): thuth {
+  immortal p = g.player;
+  immortal key = `milk${m.id}`;
+  ask (m.kind === "cow" && inHand(p).item === "bottle") {
+    ask (flag(g, key) > g.clock) {
+      note(g, "Not yet", m.x, m.y - 18, 0xf4efe2);
+      give yes;
+    }
+    takeFrom(inHand(p), 1);
+    gain(g, "milk", 1);
+    setFlag(g, key, g.clock + DAY * 0.25);
+    m.tame = 1;
+    note(g, "♥", m.x, m.y - 18, 0xe58aa8);
+    sound(g, "drink");
+    learn(g, "Farming", 2);
+    give yes;
+  }
+  give no;
+}
+
+// ---- Touching ----
+
+ritual personNear(g: Game, x: number, y: number): Person? {
+  immortal p = g.player;
+  ask (p.level !== SURFACE) give void;
+  mortal best: Person? = void;
+  mortal least = 30;
+  chant (immortal f of g.folk) {
+    immortal far = distance(f.x, f.y, p.x, p.y);
+    ask (far > 40) continue;
+    // whoever is under the mouse comes first
+    immortal score = distance(f.x, f.y - 8, x, y) < 12 ? 0 : far;
+    ask (score < least) {
+      least = score;
+      best = f;
+    }
+  }
+  give best;
+}
+
+// What the key E would do, for the hint next to it. Nothing if there is nothing.
+reveal ritual touchable(g: Game, x: number, y: number): int[] {
+  immortal p = g.player;
+  immortal tx: int = Math.floor(x / 16);
+  immortal ty: int = Math.floor(y / 16);
+  ask (distance(x, y, p.x, p.y - 5) < ARM) {
+    chant (immortal dy of [0, 1]) ask (things[thingAt(g.world, p.level, tx, ty + dy)].use !== "" && !(dy === 1 && things[thingAt(g.world, p.level, tx, ty + dy)].low)) give [tx, ty + dy];
+  }
+  // otherwise the nearest around the player, and rather in front
+  mortal least = 27;
+  mortal bx: int = -1;
+  mortal by: int = -1;
+  chant (mortal j: int = -2; j <= 2; j++) chant (mortal i: int = -2; i <= 2; i++) {
+    immortal ax: int = tileX(p) + i;
+    immortal ay: int = tileY(p) + j;
+    ask (things[thingAt(g.world, p.level, ax, ay)].use === "") continue;
+    immortal far = distance(ax * 16 + 8, ay * 16 + 8, p.x + wayX(p.way) * 7, p.y - 5 + wayY(p.way) * 7);
+    ask (far < least) {
+      least = far;
+      bx = ax;
+      by = ay;
+    }
+  }
+  give bx < 0 ? [] : [bx, by];
+}
+
+reveal ritual touch(g: Game, x: number, y: number) {
+  immortal p = g.player;
+  ask (p.health <= 0 || p.wait > 0.2) give;
+  immortal someone = personNear(g, x, y);
+  ask (someone !== void) {
+    g.wants = "talk:" + someone.id;
+    give;
+  }
+  immortal animal = animalNear(g, x, y) ?? animalNear(g, p.x + wayX(p.way) * 14, p.y - 6 + wayY(p.way) * 12);
+  ask (animal !== void && tend(g, animal)) give;
+  immortal at = touchable(g, x, y);
+  ask (at.length === 0) {
+    ask (inHand(p).item === "bottle" && isWet(g.world, p.level, Math.floor(x / 16), Math.floor(y / 16)) && distance(x, y, p.x, p.y) < ARM) note(g, "Only wells are clean enough", p.x, p.y - 24, 0xf4efe2);
+    give;
+  }
+  use(g, at[0], at[1]);
+}
+
+immortal titles = [
+  "\"On the Keeping of Bees, and Why Not To\"", "\"A Short History of the Long Winter\"", "\"Husks: Myth or Nuisance?\"", "\"Soup, Volume Four\"",
+  "\"The Hearth and Its Guests\". Somebody has underlined every third word.", "\"Songs for One Hand\"", "\"Rivers That I Have Fallen Into\", by a captain", "\"How to Speak to Goblins\". All pages are empty."
+];
+immortal epitaphs = [
+  "Here lies Torv. He was right about the ice.", "Beloved mother, feared aunt.", "He asked the bear.", "She saw the sea twice.", "Unknown. We gave him a name: Olin.", "He owed me eleven coins.", "Gone to look for the cat.", "It was not the mushrooms after all."
+];
+
+reveal ritual use(g: Game, x: int, y: int) {
+  immortal p = g.player;
+  immortal w = g.world;
+  immortal t = things[thingAt(w, p.level, x, y)];
+  immortal key = keyOf(p.level, x, y);
+  immortal px = x * 16 + 8;
+  immortal py = y * 16 + 8;
+  g.atX = x;
+  g.atY = y;
+  divine (t.use) {
+    "craft" => g.wants = "craft";
+    "open" => {
+      ask (!w.boxes.has(key)) w.boxes[key] = [];
+      immortal box = w.boxes[key];
+      chant (box.length < 18) box.push(emptySlot());
+      w.changed[key] = yes;
+      g.wants = "open";
+      sound(g, "open");
+    }
+    "treasure" => {
+      chant (immortal s of w.boxes.get(key, [])) gain(g, s.item, s.count);
+      w.boxes[key] = [];
+      setThing(w, p.level, x, y, thingCode("chest"), 0);
+      burst(g, px, py, 24, 0xf2c94e, 90);
+      sound(g, "treasure");
+    }
+    "door" => {
+      ask (t.code === DOOR_OPEN && (!fits2(g, x, y))) give;
+      setThing(w, p.level, x, y, t.code === DOOR ? DOOR_OPEN : DOOR, 0);
+      sound(g, "door");
+    }
+    "harvest" => harvest(g, x, y);
+    "pluck" => {
+      ask (stateAt(w, p.level, x, y) > 0) note(g, "No berries yet", px, py - 14, 0xf4efe2);
+      else {
+        gain(g, "berries", 2 + roll(g.dice, 3));
+        setThing(w, p.level, x, y, t.code, 1);
+        w.growing[key] = g.clock + DAY * 0.9;
+        sound(g, "rustle");
+      }
+    }
+    "honey", "eggs" => {
+      ask (stateAt(w, p.level, x, y) > 0) note(g, t.use === "honey" ? "The bees are busy" : "Nothing yet", px, py - 14, 0xf4efe2);
+      else {
+        ask (t.use === "honey") gain(g, "honey", 1 + roll(g.dice, 2));
+        else gain(g, "egg", 1 + roll(g.dice, 3));
+        setThing(w, p.level, x, y, t.code, 1);
+        w.growing[key] = g.clock + DAY * 0.8;
+        sound(g, "rustle");
+      }
+    }
+    "sleep" => lieDown(g, x, y);
+    "read" => tellNews(g, pick(g.dice, titles), "old_book");
+    "sign" => {
+      ask (t.id === "grave") tellNews(g, epitaphs[Math.abs(x * 7 + y * 3) % epitaphs.length], "");
+      else g.wants = "sign";
+    }
+    "drink" => {
+      immortal hand = inHand(p);
+      ask (hand.item === "bottle") {
+        takeFrom(hand, 1);
+        gain(g, "potion_cool", 1);
+      }
+      else {
+        p.effects["cool"] = Math.max(p.effects.get("cool", 0), 45);
+        note(g, "Cold and clear", p.x, p.y - 24, 0x9cd0e8);
+      }
+      sound(g, "drink");
+    }
+    "down", "up" => climb(g, x, y, t.use === "down" ? 1 : -1);
+    "barrow_key", "frost_key", "sand_key" => {
+      ask (countOf(p.bag, t.use) > 0) {
+        take(p.bag, t.use, 1);
+        openGate(g, x, y);
+      }
+      else {
+        note(g, "Locked. It wants a certain key", px, py - 14, 0xf4efe2);
+        sound(g, "no");
+      }
+    }
+    "hollow" => {
+      ask (flag(g, "hearth") > 0) openGate(g, x, y);
+      else {
+        note(g, "It is cold, and does not move", px, py - 14, 0xb8d4e0);
+        sound(g, "no");
+      }
+    }
+    "hearth" => atHearth(g, x, y);
+    "shrine" => {
+      immortal here = placeAt(w, p.level, x, y);
+      ask (here !== void && flag(g, "shrine_" + here.id) === 0) {
+        setFlag(g, "shrine_" + here.id, 1);
+        tellNews(g, `${here.name} will remember you`, "");
+        burst(g, px, py, 20, 0x7fd0d8, 70);
+        sound(g, "treasure");
+        p.health = p.most;
+      }
+      else g.wants = "travel";
+    }
+    "menhir" => {
+      note(g, pick(g.dice, ["It hums", "It is warm", "Somebody scratched a ring into it", "You remember a voice"]), px, py - 20, 0xa8e0ee);
+      p.breath = 100;
+    }
+    "altar" => note(g, "Ashes", px, py - 14, 0xb9b5bd);
+    else => { }
+  }
+}
+
+// Whether a door can close.
+ritual fits2(g: Game, x: int, y: int): thuth {
+  immortal p = g.player;
+  ask (Math.abs(p.x - x * 16 - 8) < 12 && p.y > y * 16 - 1 && p.y - 6 < y * 16 + 16) give no;
+  give !g.folk.some(f => p.level === 0 && Math.abs(f.x - x * 16 - 8) < 12 && f.y > y * 16 && f.y - 6 < y * 16 + 16);
+}
+
+ritual openGate(g: Game, x: int, y: int) {
+  setThing(g.world, g.player.level, x, y, NOTHING, 0);
+  burst(g, x * 16 + 8, y * 16 + 8, 24, 0x807a8a, 80);
+  sound(g, "gate");
+  g.shake = 0.6;
+}
+
+ritual climb(g: Game, x: int, y: int, by: int) {
+  immortal p = g.player;
+  p.level += by;
+  p.x = x * 16 + 8;
+  p.y = (y + 1) * 16 + 12;
+  p.pushX = 0;
+  p.pushY = 0;
+  p.way = DOWN;
+  p.hurt = 1;
+  g.shots = [];
+  g.fishing = noLine();
+  setFlag(g, "stairs", 0.5);
+  sound(g, "stairs");
+}
+
+ritual atHearth(g: Game, x: int, y: int) {
+  immortal p = g.player;
+  ask (flag(g, "hearth") > 0) {
+    p.health = p.most;
+    p.effects["warm"] = Math.max(p.effects.get("warm", 0), 300);
+    note(g, "Warm", p.x, p.y - 24, 0xf2c94e);
+    sound(g, "level");
+    give;
+  }
+  immortal has = ["ember_barrow", "ember_frost", "ember_sand"].filter(e => countOf(p.bag, e) > 0).length;
+  ask (has < 3) {
+    note(g, has === 0 ? "Cold ashes" : `${has} of three`, x * 16 + 8, y * 16 - 6, 0xb9b5bd);
+    give;
+  }
+  chant (immortal e of ["ember_barrow", "ember_frost", "ember_sand"]) take(p.bag, e, 1);
+  setThing(g.world, p.level, x, y, HEARTH_LIT, 0);
+  setFlag(g, "hearth", 1);
+  chant (immortal i of range(5)) burst(g, x * 16 + 8, y * 16 + 2, 30, [0xf2c94e, 0xf08a3a, 0xffffff, 0xe0803a, 0xc8413b][i], 90 + i * 25);
+  g.shake = 1;
+  sound(g, "relight");
+  tellNews(g, "The Hearth burns again", "ember_sand");
+}
+
+// ---- Sleep ----
+
+ritual lieDown(g: Game, x: int, y: int) {
+  immortal p = g.player;
+  p.bedX = p.x;
+  p.bedY = p.y;
+  p.bedLevel = p.level;
+  immortal h = hourOf(g);
+  ask (h > 5.5 && h < 18 && g.weather !== "storm") {
+    note(g, "You will wake up here from now on", x * 16 + 8, y * 16 - 8, 0xf4efe2);
+    give;
+  }
+  ask (g.mobs.some(m => m.level === p.level && beasts[m.kind].mood === "wild" && distance(m.x, m.y, p.x, p.y) < 150)) {
+    note(g, "Not with monsters nearby", x * 16 + 8, y * 16 - 8, 0xf4efe2);
+    give;
+  }
+  g.fade = 2.4;
+  g.fadeText = "You sleep";
+  setFlag(g, "then", 1);
+  sound(g, "sleep");
+}

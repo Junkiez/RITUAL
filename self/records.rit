@@ -4,7 +4,7 @@
 summon { regionHead } from "./regions.rit";
 summon { Kernel, count, dim, each, kernel, pieces, product, repeat, sizesAt } from "./notation.rit";
 summon { elem, isArray, isVec, lanes, mat4, rankOf, shiftOf, slots, num } from "./types.rit";
-summon { isFloats, learns } from "./scope.rit";
+summon { holdsFloat, isFloats, learns } from "./scope.rit";
 summon { Generator, kernel as kernelAt, moveLayout, passedAt, reserve, said } from "./emit.rit";
 summon { changes, derivatives, ruleOf } from "./rules.rit";
 summon { cardName, carded, sweeping } from "./works.rit";
@@ -196,7 +196,7 @@ reveal ritual gradientKernel(g: Generator, name: words, part: words[], rank): Ke
       #56 $alloc =p p rate f64.store p b1 f64.store 8 p b2 f64.store 16 p eps f64.store 24 p decay f64.store 32
       p f64.const 1 b1 t i32.trunc_sat_f64_u $powi f64.sub f64.store 40 p f64.const 1 b2 t i32.trunc_sat_f64_u $powi f64.sub f64.store 48 p`);
     "powi" => give kernel("x:f n:i", "f", "r:f", "f64.const 1 =r block loop n ! br_if 1 n #1 & if r x f64.mul =r end x x f64.mul =x n #1 >> =n br 0 end end r");
-    "watch", "zeros", "descend", "adam" => give learningKernel(g, part[0], second);
+    "watch", "narrow", "zeros", "descend", "adam" => give learningKernel(g, part[0], second);
     else => give void;
   }
 }
@@ -251,14 +251,16 @@ ritual step(name: words, load: words, store: words): words {
 // value, so what changes is a new one for this place.
 //
 //   watch (net) -> its gradient, which is 0 so far
+//   narrow (gradient): its sums have 64 bits, and now its floats become floats
 //   zeros (net) -> the same without telling the table
 //   descend (net, gradient, rate)
 //   adam (net, gradient, first, second, settings)
 ritual learningKernel(g: Generator, name: words, t: words): Kernel {
   immortal makes = name === "watch" || name === "zeros";
-  immortal objects = makes ? ["w"] : name === "descend" ? ["w", "g"] : ["w", "g", "m", "v"];
-  immortal params = makes ? "w:i" : name === "descend" ? "w:i g:i rate:f" : "w:i g:i m:i v:i s:i";
-  immortal rest = makes ? "" : name === "descend" ? " rate" : " s";
+  immortal single = makes || name === "narrow";
+  immortal objects = single ? ["w"] : name === "descend" ? ["w", "g"] : ["w", "g", "m", "v"];
+  immortal params = single ? "w:i" : name === "descend" ? "w:i g:i rate:f" : "w:i g:i m:i v:i s:i";
+  immortal rest = single ? "" : name === "descend" ? " rate" : " s";
   mortal same = ""; // the lengths have to be equal
   ask (isArray(t) || isFloats(t)) chant (immortal i, o of objects) {
     ask (i > 0) same += ` w .len ${o} .len != if w ${o} $misfit:compare:${rankOf(t)}:${rankOf(t)} unreachable end`;
@@ -308,7 +310,11 @@ ritual learningKernel(g: Generator, name: words, t: words): Kernel {
   chant (immortal f of fields) {
     immortal at = `${size}`;
     size += 8 * slots(f.t);
-    ask (isVec(f.t)) {
+    ask (name === "narrow") {
+      ask (f.t === "float") body += ` w w f64.load ${at} f32.demote_f64 f64.promote_f32 f64.store ${at}`;
+      ask (!holdsFloat(g.c, f.t, {})) continue;
+      body += inner(name, objects, rest, f.t, "PART i32.load " + at);
+    } else ask (isVec(f.t)) {
       ask (name === "watch") body += ` w #${at} + c #${at} + $watch:${f.t}`;
       else ask (name !== "zeros") body += inner(name, objects, rest, f.t, `PART #${at} +`);
     } else ask (f.t === "float") divine (name) {

@@ -1,0 +1,151 @@
+// Sprites and the picture they are drawn on.
+
+summon { NONE, metals, palette, rgb } from "./palette.rit";
+
+reveal archetype Sprite { wide: int, high: int, pixels: float4[] }
+reveal archetype Screen { picture: vision, wide: int, high: int }
+
+reveal ritual newScreen(wide: int, high: int): Screen {
+  give evoke Screen { picture: vision(Math.max(2, wide), Math.max(1, high)), wide: Math.max(2, wide), high: Math.max(1, high) };
+}
+
+reveal ritual newSprite(wide: int, high: int): Sprite {
+  give evoke Sprite { wide, high, pixels: range(wide * high).map(_ => NONE) };
+}
+
+// Makes a sprite of lines with a letter for every pixel. 1, 2 and 3 have the colors of a metal,
+// and further letters may be replaced: "s>e S>E" makes skin green.
+reveal ritual drawn(art: words, metal: words, swaps: words): Sprite {
+  immortal colors: tome<words, float4> = {};
+  chant (immortal name, color of palette) colors[name] = color;
+  ask (metals.has(metal)) {
+    immortal m = metals[metal];
+    colors["3"] = rgb(m[0]);
+    colors["1"] = rgb(m[1]);
+    colors["2"] = rgb(m[2]);
+  }
+  ask (swaps !== "") chant (immortal swap of swaps.split(" ")) {
+    immortal parts = swap.split(">");
+    colors[parts[0]] = colorOf(parts[1]);
+  }
+  immortal lines = art.split("\n").filter(l => l !== "");
+  immortal wide: int = lines.reduce((most, l) => Math.max(most, l.length), 0);
+  immortal out = newSprite(wide, lines.length);
+  chant (immortal y, line of lines) chant (mortal x = 0; x < line.length; x++) {
+    immortal letter = line.substring(x, x + 1);
+    ask (!colors.has(letter)) doom `there is no color "${letter}" in a sprite:\n${art}`;
+    out.pixels[y * wide + x] = colors[letter];
+  }
+  give out;
+}
+
+// A letter of the palette, a metal such as "gold" or "gold2", or six digits such as "ff8800".
+reveal ritual colorOf(name: words): float4 {
+  ask (palette.has(name)) give palette[name];
+  ask (metals.has(name)) give rgb(metals[name][1]);
+  immortal last = name.substring(name.length - 1);
+  immortal rest = name.substring(0, name.length - 1);
+  ask (metals.has(rest)) give rgb(metals[rest][last === "3" ? 0 : last === "2" ? 2 : 1]);
+  mortal n: int = 0;
+  chant (mortal i = 0; i < name.length; i++) {
+    immortal c = name.charCodeAt(i);
+    n = n * 16 + (c >= 97 ? c - 87 : c - 48);
+  }
+  give rgb(n);
+}
+
+reveal ritual pixel(s: Sprite, x: int, y: int): float4 {
+  give x < 0 || y < 0 || x >= s.wide || y >= s.high ? NONE : s.pixels[y * s.wide + x];
+}
+
+reveal ritual setPixel(s: Sprite, x: int, y: int, c: float4) {
+  ask (x >= 0 && y >= 0 && x < s.wide && y < s.high) s.pixels[y * s.wide + x] = c;
+}
+
+// ---- Drawing on the screen ----
+
+// How a sprite is drawn, beside its place.
+reveal archetype Look { flip: thuth, tint: float4, flash: float, sunk: int, seen: float }
+reveal immortal plain = evoke Look { flip: no, tint: float4(1), flash: 0, sunk: 0, seen: 1 };
+reveal immortal flipped = evoke Look { flip: yes, tint: float4(1), flash: 0, sunk: 0, seen: 1 };
+
+reveal ritual put(to: Screen, s: Sprite, x: int, y: int) { stamp(to, s, x, y, no); }
+
+reveal ritual stamp(to: Screen, s: Sprite, x: int, y: int, flip: thuth) {
+  immortal picture = to.picture;
+  immortal pixels = s.pixels;
+  immortal left: int = Math.max(0, -x);
+  immortal right: int = Math.min(s.wide, to.wide - x);
+  immortal bottom: int = Math.min(s.high, to.high - y);
+  chant (mortal j: int = Math.max(0, -y); j < bottom; j++) {
+    immortal row: int = j * s.wide;
+    chant (mortal i: int = left; i < right; i++) {
+      immortal c = pixels[flip ? row + s.wide - 1 - i : row + i];
+      ask (c.w > 0.99) picture[y + j, x + i] = c;
+      else ask (c.w > 0) picture[y + j, x + i] = blend(picture[y + j, x + i], c, c.w);
+    }
+  }
+}
+
+ritual blend(under: float4, over: float4, share: float): float4 {
+  immortal c = under * (1 - share) + over * share;
+  give float4(c.xyz, 1);
+}
+
+// With everything that a Look can say: turned around, colored, white for a moment after a hit,
+// with its lower lines under water, or half gone.
+reveal ritual stampAs(to: Screen, s: Sprite, x: int, y: int, look: Look) {
+  immortal picture = to.picture;
+  immortal pixels = s.pixels;
+  immortal left: int = Math.max(0, -x);
+  immortal right: int = Math.min(s.wide, to.wide - x);
+  immortal bottom: int = Math.min(s.high - look.sunk, to.high - y);
+  immortal white = float4(1);
+  chant (mortal j: int = Math.max(0, -y); j < bottom; j++) {
+    immortal row: int = j * s.wide;
+    chant (mortal i: int = left; i < right; i++) {
+      immortal c = pixels[look.flip ? row + s.wide - 1 - i : row + i];
+      ask (c.w > 0) {
+        immortal seen = c * look.tint * (1 - look.flash) + white * look.flash;
+        picture[y + j, x + i] = blend(picture[y + j, x + i], seen, c.w * look.seen);
+      }
+    }
+  }
+}
+
+// Every pixel becomes a square, for icons in large.
+reveal ritual stampLarge(to: Screen, s: Sprite, x: int, y: int, times: int) {
+  chant (mortal j: int = 0; j < s.high; j++) chant (mortal i: int = 0; i < s.wide; i++) {
+    immortal c = s.pixels[j * s.wide + i];
+    ask (c.w > 0) box(to, x + i * times, y + j * times, times, times, c);
+  }
+}
+
+reveal ritual box(to: Screen, x: int, y: int, wide: int, high: int, c: float4) {
+  immortal picture = to.picture;
+  immortal right: int = Math.min(x + wide, to.wide);
+  immortal bottom: int = Math.min(y + high, to.high);
+  chant (mortal j: int = Math.max(0, y); j < bottom; j++) chant (mortal i: int = Math.max(0, x); i < right; i++) {
+    ask (c.w > 0.99) picture[j, i] = c;
+    else picture[j, i] = blend(picture[j, i], c, c.w);
+  }
+}
+
+reveal ritual frame(to: Screen, x: int, y: int, wide: int, high: int, c: float4) {
+  box(to, x, y, wide, 1, c);
+  box(to, x, y + high - 1, wide, 1, c);
+  box(to, x, y + 1, 1, high - 2, c);
+  box(to, x + wide - 1, y + 1, 1, high - 2, c);
+}
+
+// A soft shadow on the ground.
+reveal ritual shade(to: Screen, x: int, y: int, wide: int, high: int, dark: float) {
+  immortal picture = to.picture;
+  immortal rx = wide / 2;
+  immortal ry = high / 2;
+  chant (mortal j: int = Math.max(0, y); j < Math.min(y + high, to.high); j++) chant (mortal i: int = Math.max(0, x); i < Math.min(x + wide, to.wide); i++) {
+    immortal u = (i + 0.5 - x - rx) / rx;
+    immortal v = (j + 0.5 - y - ry) / ry;
+    ask (u * u + v * v <= 1) picture[j, i] = blend(picture[j, i], NONE, dark);
+  }
+}

@@ -1,0 +1,47 @@
+// What can go wrong. Everything in the database that may fail falters with a Fault.
+
+reveal glyph Trouble {
+  Syntax,       // the SQL cannot be read
+  Unknown,      // a table, column or function that does not exist
+  Exists,       // something with that name is there already
+  Mismatch,     // values of the wrong type
+  Constraint,   // NOT NULL, UNIQUE, CHECK or FOREIGN KEY
+  Range,        // a number that is too large, or a division by zero
+  Busy,         // somebody else is writing
+  State,        // COMMIT without BEGIN and the like
+  Damaged,      // a file that does not say what it should
+  Unsupported
+}
+
+// The place is where in the SQL it went wrong, or -1.
+reveal archetype Fault {
+  kind: Trouble,
+  text: words,
+  place
+}
+
+reveal ritual fail(kind: Trouble, text: words) falters Fault {
+  falter evoke Fault { kind, text, place: -1 };
+}
+
+reveal ritual failAt(kind: Trouble, text: words, place) falters Fault {
+  falter evoke Fault { kind, text, place };
+}
+
+// Says where a fault is: the line of the SQL, with a mark below the place.
+reveal ritual explain(f: Fault, sql: words): words {
+  ask (f.place < 0 || f.place > sql.length) give `${f.kind}: ${f.text}`;
+  mortal line = 1;
+  mortal start = 0;
+  chant (mortal i = 0; i < f.place; i++) {
+    ask (sql.charCodeAt(i) === 10) {
+      line++;
+      start = i + 1;
+    }
+  }
+  mortal end = start;
+  chant (end < sql.length && sql.charCodeAt(end) !== 10) end++;
+  mortal mark = "";
+  chant (mortal i = start; i < f.place; i++) mark += sql.charCodeAt(i) === 9 ? "\t" : " ";
+  give `${f.kind}: ${f.text}, in line ${line}\n  ${sql.substring(start, end)}\n  ${mark}^`;
+}

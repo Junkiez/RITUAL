@@ -1,0 +1,320 @@
+// Everything that fits into a bag.
+
+summon { hasThing } from "./things.rit";
+
+reveal archetype Item {
+  id: words,
+  name: words,
+  icon: words,      // a drawing in art/icons.rit, or "thing" for the picture of what it places
+  metal: words,
+  kind: words,      // "tool", "weapon", "bow", "ammo", "wear", "food", "potion", "seed", "place", "floor", "material", "key" or "other"
+  stack: int,
+  price: int,       // what it is worth, in coins
+  about: words,
+  tool: words,      // "axe", "pick", "hoe", "sword", "rod", "can"
+  tier: int,
+  power,            // damage, or how fast it works
+  every,            // seconds from one stroke to the next
+  reach,            // in tiles
+  food, heals,
+  effect: words,    // "swift", "strong" …
+  lasts,            // … for so many seconds
+  slot: words,      // "head", "body", "feet", "hand" or "charm"
+  armor,
+  places: words     // a thing or a ground
+}
+
+reveal immortal items: tome<words, Item> = {};
+
+ritual item(id: words, name: words, icon: words, metal: words, kind: words, price: int, about: words): Item {
+  immortal x = evoke Item {
+    id, name, icon, metal, kind, stack: 99, price, about, tool: "", tier: 0, power: 1, every: 0.45, reach: 1.2, food: 0, heals: 0, effect: "", lasts: 0, slot: "", armor: 0, places: ""
+  };
+  ask (items.has(id)) doom `there are two items "${id}"`;
+  items[id] = x;
+  give x;
+}
+
+// What one has in an empty hand.
+immortal fist = evoke Item {
+  id: "", name: "Nothing", icon: "", metal: "", kind: "hand", stack: 1, price: 0, about: "", tool: "", tier: 0, power: 1, every: 0.4, reach: 1.1, food: 0, heals: 0, effect: "", lasts: 0, slot: "", armor: 0, places: ""
+};
+
+reveal ritual itemOf(id: words): Item {
+  ask (id === "") give fist;
+  ask (!items.has(id)) doom `there is no item "${id}"`;
+  give items[id];
+}
+reveal ritual nameOf(id: words): words { give itemOf(id).name; }
+
+// ---- Materials ----
+
+ritual material(id: words, name: words, icon: words, metal: words, price: int, about: words) { item(id, name, icon, metal, "material", price, about); }
+material("log", "Log", "log", "", 2, "Wood as it grew.");
+material("plank", "Plank", "plank", "", 1, "The beginning of most things.");
+material("stick", "Stick", "stick", "", 1, "A handle, or fuel for a small fire.");
+material("stone", "Stone", "rock", "stone", 1, "There is always more of it.");
+material("flint", "Flint", "rock", "black", 2, "It breaks into sharp edges.");
+material("coal", "Coal", "ore", "black", 3, "Burns longer than wood.");
+material("copper_ore", "Copper ore", "ore", "copper", 4, "Melt it in a furnace.");
+material("iron_ore", "Iron ore", "ore", "iron", 7, "Melt it in a furnace.");
+material("gold_ore", "Gold ore", "ore", "gold", 14, "Too soft for tools, too pretty to leave.");
+material("silver_ore", "Moonsilver ore", "ore", "silver", 20, "It is cold, and glows a little in the dark.");
+material("copper_ingot", "Copper bar", "ingot", "copper", 10, "Soft and warm.");
+material("iron_ingot", "Iron bar", "ingot", "iron", 18, "For tools that last.");
+material("gold_ingot", "Gold bar", "ingot", "gold", 35, "Worth its weight.");
+material("silver_ingot", "Moonsilver bar", "ingot", "silver", 50, "The dead do not like it.");
+material("sand", "Sand", "dust", "sand", 1, "Melts into glass.");
+material("glass", "Glass", "gem", "ice", 4, "Clear, and quick to break.");
+material("clay", "Clay", "rock", "copper", 2, "Dug out of mud with a hoe. Burn it into bricks.");
+material("brick", "Brick", "ingot", "red", 3, "For houses that stay.");
+material("ice", "Ice", "gem", "ice", 3, "It does not melt, not even in the sun.");
+material("fiber", "Plant fiber", "fiber", "", 1, "Twist it into string.");
+material("string", "String", "string", "", 3, "For bows, rods and cloth.");
+material("cloth", "Cloth", "cloth", "cloth", 8, "Woven on a loom.");
+material("wool", "Wool", "cloth", "white", 5, "Warm and full of straw.");
+material("hide", "Hide", "hide", "brown", 5, "It has to be tanned.");
+material("leather", "Leather", "hide", "leather", 9, "Light armor, and bindings for heavy.");
+material("bone", "Bone", "bone", "", 2, "Whose, is better not asked.");
+material("feather", "Feather", "feather", "white", 2, "Makes arrows fly straight.");
+material("gel", "Gel", "slime", "green", 3, "It sticks, and it burns.");
+material("silk", "Spider silk", "silk", "white", 8, "Stronger than string.");
+material("spider_eye", "Spider eye", "eye", "red", 6, "It still looks at you.");
+material("sting", "Scorpion sting", "root", "orange", 9, "Careful.");
+material("fang", "Fang", "bone", "", 6, "From a wolf that was too brave.");
+material("ghost_dust", "Ghost dust", "dust", "white", 12, "What is left of what was left.");
+material("frost_core", "Frost core", "gem", "silver", 25, "A winter in a shell.");
+material("imp_horn", "Imp horn", "root", "yellow", 14, "Warm to the touch.");
+material("golem_heart", "Golem heart", "gem", "blue", 60, "It ticks.");
+material("amethyst", "Amethyst", "gem", "purple", 22, "It hums if you hold it to your ear.");
+material("ruby", "Ruby", "gem", "red", 38, "A drop of the fire below.");
+material("red_flower", "Poppy", "flower", "red", 2, "Dyes cloth red.");
+material("blue_flower", "Cornflower", "flower", "blue", 2, "Dyes cloth blue.");
+material("yellow_flower", "Buttercup", "flower", "yellow", 2, "Children hold it under their chins.");
+material("redleaf", "Redleaf", "herb", "red", 5, "Closes wounds.");
+material("moonwort", "Moonwort", "herb", "silver", 7, "Opens at night, and helps to see in it.");
+material("sunpetal", "Sunpetal", "herb", "gold", 7, "Grows where it is hot.");
+material("frostbloom", "Frostbloom", "herb", "ice", 8, "Blooms under snow.");
+material("bottle", "Empty bottle", "bottle", "ice", 5, "For something better than air.");
+material("flour", "Flour", "dust", "white", 3, "Ground wheat.");
+
+// ---- Food ----
+
+ritual food(id: words, name: words, icon: words, metal: words, price: int, filling, heals, about: words) {
+  immortal x = item(id, name, icon, metal, "food", price, about);
+  x.food = filling;
+  x.heals = heals;
+}
+food("berries", "Berries", "berries", "red", 2, 8, 1, "Sweet, and a little sour.");
+food("apple", "Apple", "apple", "red", 3, 12, 2, "An apple a day.");
+food("coconut", "Coconut", "potato", "brown", 4, 14, 2, "Opened with a stone and some luck.");
+food("cactus_flesh", "Cactus flesh", "root", "green", 2, 7, 0, "Mind the spines.");
+food("mushroom", "Mushroom", "mushroom", "copper", 3, 7, 0, "Better in a soup.");
+food("glow_mushroom", "Glowing mushroom", "mushroom", "ice", 6, 5, 4, "Your tongue will glow, too.");
+food("carrot", "Carrot", "root", "orange", 3, 10, 1, "Rabbits agree.");
+food("potato", "Potato", "potato", "sand", 3, 6, 0, "Raw. Really?");
+food("corn", "Corn", "corn", "", 4, 9, 1, "Even better roasted.");
+food("cabbage", "Cabbage", "cabbage", "", 5, 12, 1, "Reliable.");
+food("pumpkin", "Pumpkin", "pumpkin", "orange", 9, 10, 0, "Heavy, and full of seeds.");
+food("raw_meat", "Raw meat", "meat", "red", 4, 6, -4, "Cook it first.");
+food("raw_chicken", "Raw chicken", "drumstick", "pink", 4, 5, -4, "Cook it first.");
+food("fish", "Fish", "fish", "iron", 6, 6, -2, "It still looks surprised.");
+food("trout", "Trout", "fish", "copper", 9, 7, -2, "Likes cold rivers.");
+food("ice_fish", "Ice fish", "fish", "ice", 16, 8, 0, "It never knew a warm day.");
+food("moon_fish", "Moonfish", "fish", "silver", 34, 10, 5, "Only bites at night.");
+food("egg", "Egg", "egg", "", 3, 5, -1, "Fresh, more or less.");
+food("milk", "Milk", "milk", "white", 6, 10, 2, "Straight from the cow.");
+food("honey", "Honey", "milk", "gold", 14, 14, 8, "The bees would like it back.");
+food("wheat", "Wheat", "wheat", "", 3, 2, 0, "Not much by itself.");
+food("cooked_meat", "Roast", "meat", "brown", 11, 30, 5, "Brown outside, soft inside.");
+food("cooked_chicken", "Roast chicken", "drumstick", "brown", 10, 26, 5, "With crisp skin.");
+food("cooked_fish", "Fried fish", "fish", "brown", 13, 24, 6, "Good for the head.");
+food("fried_egg", "Fried egg", "pie", "yellow", 8, 15, 3, "Sunny side up.");
+food("baked_potato", "Baked potato", "potato", "brown", 8, 22, 3, "With a black crust.");
+food("roast_corn", "Roast corn", "corn", "", 9, 20, 3, "Worth the wait.");
+food("bread", "Bread", "bread", "", 10, 25, 4, "The smell alone helps.");
+food("cheese", "Cheese", "cheese", "", 16, 26, 5, "Milk that has been patient.");
+food("soup", "Mushroom soup", "bowl", "brown", 18, 35, 10, "Warm down to the toes.");
+food("stew", "Hunter's stew", "bowl", "red", 32, 60, 18, "All a hunter can find, in one pot.");
+food("fish_soup", "Fish soup", "bowl", "orange", 34, 50, 22, "A recipe from Saltmouth.");
+food("apple_pie", "Apple pie", "pie", "red", 34, 45, 14, "Somebody loves you.");
+food("pumpkin_pie", "Pumpkin pie", "pie", "orange", 42, 55, 16, "Tastes of autumn.");
+food("honey_cake", "Honey cake", "pie", "gold", 52, 50, 30, "Made for feasts.");
+
+// ---- Potions ----
+
+ritual potion(id: words, name: words, metal: words, price: int, heals, effect: words, lasts, about: words) {
+  immortal x = item(id, name, "bottle", metal, "potion", price, about);
+  x.heals = heals;
+  x.effect = effect;
+  x.lasts = lasts;
+  x.stack = 20;
+}
+potion("potion_health", "Healing potion", "red", 28, 40, "", 0, "Heals 40.");
+potion("potion_life", "Great healing potion", "pink", 70, 100, "", 0, "Heals 100.");
+potion("potion_swift", "Swiftness", "blue", 36, 0, "swift", 60, "You run a third faster, for a minute.");
+potion("potion_strong", "Strength", "orange", 48, 0, "strong", 60, "You hit half again as hard, for a minute.");
+potion("potion_stone", "Stoneskin", "iron", 48, 0, "stone", 60, "Wounds are half as deep, for a minute.");
+potion("potion_night", "Cat's eyes", "purple", 30, 0, "night", 180, "You see in the dark, for three minutes.");
+potion("potion_warm", "Hearthwine", "copper", 34, 5, "warm", 240, "Cold cannot touch you, for four minutes.");
+potion("potion_cool", "Well water", "ice", 34, 5, "cool", 240, "Heat cannot touch you, for four minutes.");
+potion("potion_regrow", "Troll's breath", "green", 60, 0, "regrow", 45, "Wounds close by themselves.");
+
+// ---- Seeds ----
+
+ritual seed(id: words, name: words, metal: words, price: int, places: words, about: words) {
+  immortal x = item(id, name, "seeds", metal, "seed", price, about);
+  x.places = places;
+}
+seed("wheat_seed", "Wheat seeds", "gold", 2, "wheat_crop", "For a field.");
+seed("carrot_seed", "Carrot seeds", "orange", 3, "carrot_crop", "For a field.");
+seed("potato_seed", "Seed potatoes", "brown", 3, "potato_crop", "For a field.");
+seed("corn_seed", "Corn seeds", "yellow", 4, "corn_crop", "For a field.");
+seed("pumpkin_seed", "Pumpkin seeds", "white", 6, "pumpkin_crop", "For a field.");
+seed("cabbage_seed", "Cabbage seeds", "green", 4, "cabbage_crop", "For a field.");
+seed("oak_seed", "Acorn", "brown", 2, "sapling", "Give it some earth and some time.");
+seed("pine_seed", "Pine cone", "black", 2, "pine_sapling", "Give it some earth and some time.");
+
+// ---- Tools and weapons ----
+
+archetype Metal { id: words, name: words, color: words, tier: int, worth: int }
+reveal immortal tiers = [
+  evoke Metal { id: "wood", name: "Wooden", color: "wood", tier: 1, worth: 4 },
+  evoke Metal { id: "stone", name: "Stone", color: "stone", tier: 2, worth: 9 },
+  evoke Metal { id: "copper", name: "Copper", color: "copper", tier: 3, worth: 35 },
+  evoke Metal { id: "iron", name: "Iron", color: "iron", tier: 4, worth: 70 },
+  evoke Metal { id: "silver", name: "Moonsilver", color: "silver", tier: 5, worth: 180 },
+  evoke Metal { id: "ember", name: "Ember", color: "ember", tier: 6, worth: 420 }
+];
+
+ritual tool(id: words, name: words, icon: words, metal: words, kind: words, tool_: words, tier: int, power, every, reach, price: int, about: words): Item {
+  immortal x = item(id, name, icon, metal, kind, price, about);
+  x.stack = 1;
+  x.tool = tool_;
+  x.tier = tier;
+  x.power = power;
+  x.every = every;
+  x.reach = reach;
+  give x;
+}
+
+chant (immortal m of tiers) {
+  immortal t = m.tier;
+  tool(m.id + "_axe", m.name + " axe", "axe", m.color, "tool", "axe", t, 2 + t * 1.6, 0.42, 1.4, m.worth, "Fells trees.");
+  tool(m.id + "_pick", m.name + " pickaxe", "pick", m.color, "tool", "pick", t, 2 + t * 1.6, 0.42, 1.4, m.worth, "Breaks stone and ore.");
+  tool(m.id + "_sword", m.name + " sword", "sword", m.color, "weapon", "sword", t, 3 + t * 3 + (t > 4 ? (t - 4) * 4 : 0), 0.38, 1.5, m.worth, "The blade is as good as the arm.");
+  ask (t <= 4) tool(m.id + "_hoe", m.name + " hoe", "hoe", m.color, "tool", "hoe", t, 2, 0.4, 1.4, m.worth, "Turns earth into fields.");
+  ask (t >= 2 && t <= 5) tool(m.id + "_spear", m.name + " spear", "spear", m.color, "weapon", "spear", t, 4 + t * 3, 0.6, 2.3, m.worth, "Keeps teeth at a distance.");
+}
+tool("club", "Club", "club", "brown", "weapon", "sword", 1, 7, 0.5, 1.4, 5, "Not elegant.");
+tool("bone_dagger", "Bone dagger", "dagger", "bone", "weapon", "sword", 2, 6, 0.22, 1.1, 20, "Quick, and light in the hand.");
+tool("fang_dagger", "Fang dagger", "dagger", "white", "weapon", "sword", 4, 10, 0.22, 1.1, 90, "Quicker than its wolf was.");
+tool("kings_blade", "The Barrow King's blade", "sword", "gold", "weapon", "sword", 5, 26, 0.42, 1.7, 400, "It remembers every hand that held it.");
+tool("frost_spear", "Warden's spear", "spear", "ice", "weapon", "spear", 5, 27, 0.55, 2.5, 400, "Whoever it touches slows down.").effect = "slow";
+tool("rod", "Fishing rod", "rod", "", "tool", "rod", 1, 1, 0.5, 4, 12, "Stand at the water, and be patient.");
+tool("can", "Watering can", "can", "iron", "tool", "can", 1, 1, 0.4, 1.6, 20, "Fields want to be wet.");
+ritual bow(id: words, name: words, metal: words, tier: int, power, every, price: int, about: words) { tool(id, name, "bow", metal, "bow", "bow", tier, power, every, 9, price, about); }
+bow("wood_bow", "Short bow", "wood", 1, 5, 0.7, 14, "Needs arrows.");
+bow("horn_bow", "Horn bow", "bone", 3, 9, 0.6, 80, "Two horns and a lot of patience.");
+bow("silver_bow", "Moon bow", "silver", 5, 15, 0.5, 260, "It hardly makes a sound.");
+ritual ammo(id: words, name: words, metal: words, power, price: int, about: words) {
+  immortal x = item(id, name, "arrow", metal, "ammo", price, about);
+  x.power = power;
+}
+ammo("arrow", "Arrow", "stone", 5, 1, "A stick with an idea.");
+ammo("iron_arrow", "Iron arrow", "iron", 8, 3, "Goes through hide.");
+ammo("silver_arrow", "Moonsilver arrow", "silver", 13, 8, "For those who are dead already.");
+
+// ---- Clothes ----
+
+ritual wear(id: words, name: words, icon: words, metal: words, slot: words, armor, price: int, about: words): Item {
+  immortal x = item(id, name, icon, metal, "wear", price, about);
+  x.stack = 1;
+  x.slot = slot;
+  x.armor = armor;
+  give x;
+}
+ritual suit(id: words, name: words, metal: words, armor, worth: int, about: words) {
+  wear(id + "_helm", name + (id === "cloth" ? " hat" : " helmet"), "helm", metal, "head", armor, worth, about);
+  wear(id + "_coat", name + (id === "cloth" ? " coat" : id === "leather" ? " jerkin" : " armor"), "coat", metal, "body", armor * 1.6, worth * 2, about);
+  wear(id + "_boots", name + " boots", "boots", metal, "feet", armor * 0.8, worth, about);
+}
+suit("cloth", "Woolen", "white", 1, 16, "Better than nothing, and warm.");
+suit("leather", "Leather", "leather", 2, 26, "Light enough to run in.");
+suit("copper", "Copper", "copper", 3, 50, "It turns green in the rain.");
+suit("iron", "Iron", "iron", 4.5, 95, "Heavy, and worth it.");
+suit("silver", "Moonsilver", "silver", 6.5, 240, "Cold, but not to you.");
+suit("ember", "Ember", "ember", 9, 600, "The fire knows its own.");
+wear("wood_shield", "Wooden shield", "shield", "wood", "hand", 1.5, 15, "Between you and them.");
+wear("iron_shield", "Iron shield", "shield", "iron", "hand", 3, 90, "Between you and them.");
+wear("silver_shield", "Moonsilver shield", "shield", "silver", "hand", 4.5, 240, "Between you and them.");
+ritual charm(id: words, name: words, icon: words, metal: words, price: int, effect: words, about: words) { wear(id, name, icon, metal, "charm", 0, price, about).effect = effect; }
+charm("ring_swift", "Ring of the hare", "ring", "gold", 160, "swift", "You run faster while you wear it.");
+charm("ring_strong", "Ring of the bear", "ring", "gold", 200, "strong", "You hit harder while you wear it.");
+charm("amulet_light", "Firefly amulet", "amulet", "yellow", 140, "light", "It shines wherever you go.");
+charm("amulet_life", "Heart of the wood", "amulet", "green", 260, "regrow", "Wounds close slowly.");
+charm("amulet_warm", "Coal amulet", "amulet", "red", 150, "warm", "Cold cannot touch you.");
+charm("amulet_cool", "Dew amulet", "amulet", "blue", 150, "cool", "Heat cannot touch you.");
+
+// ---- What one builds ----
+
+ritual build(id: words, name: words, price: int, about: words) {
+  ask (!hasThing(id)) doom `"${id}" cannot be placed`;
+  item(id, name, "thing", "", "place", price, about).places = id;
+}
+build("workbench", "Workbench", 8, "Tools and furniture are made here.");
+build("furnace", "Furnace", 15, "Melts ore and burns clay.");
+build("anvil", "Anvil", 90, "For metal that has to become something.");
+build("cauldron", "Cauldron", 60, "For soups and potions.");
+build("loom", "Loom", 25, "String goes in, cloth comes out.");
+build("campfire", "Campfire", 6, "Light, warmth, and something to roast on.");
+build("chest", "Chest", 10, "Holds what the bag does not.");
+build("barrel", "Barrel", 12, "Holds what the chest does not.");
+build("bed", "Bed", 30, "Sleep through the night, and wake up here if the worst happens.");
+build("blue_bed", "Blue bed", 30, "The same, for those who like blue.");
+build("table", "Table", 8, "Something to sit at.");
+build("chair", "Chair", 5, "Something to sit on.");
+build("crate", "Crate", 6, "Looks important.");
+build("shelf", "Bookshelf", 28, "Full of other people's thoughts.");
+build("pot", "Pot", 4, "For flowers, if you ever find the time.");
+build("door", "Door", 8, "Husks cannot open it.");
+build("sign", "Sign", 4, "Says what you want it to say.");
+build("banner", "Banner", 20, "The mark of the Hearth.");
+build("torch", "Torch", 2, "Nothing grows out of the dark where one burns.");
+build("lantern", "Lantern", 24, "Shines further than a torch.");
+build("fence", "Fence", 2, "Keeps sheep in, or wolves out.");
+build("beehive", "Beehive", 40, "Gives honey, near flowers sooner.");
+build("scarecrow", "Scarecrow", 16, "Fields near it grow faster.");
+build("nest", "Nest", 8, "Chickens like it.");
+build("wood_wall", "Wooden wall", 2, "A beginning.");
+build("stone_wall", "Stone wall", 3, "Stands firm.");
+build("brick_wall", "Brick wall", 6, "Stands firmer.");
+build("glass_wall", "Window", 8, "Lets the light in and out.");
+ritual floor(id: words, name: words, price: int, icon: words, metal: words) { item(id, name, icon, metal, "floor", price, "A floor.").places = id; }
+floor("wood_floor", "Wooden floor", 1, "plank", "");
+floor("stone_floor", "Stone floor", 1, "ingot", "stone");
+floor("carpet", "Carpet", 9, "cloth", "red");
+floor("path", "Path", 1, "dust", "sand");
+
+// ---- Things with a story ----
+
+ritual special(id: words, name: words, icon: words, metal: words, kind: words, about: words) {
+  item(id, name, icon, metal, kind, 0, about).stack = 1;
+}
+special("ember_barrow", "Ember of the Barrow", "ember", "purple", "key", "The first of three. It burns without heat.");
+special("ember_frost", "Ember of the Frost", "ember", "ice", "key", "The second of three. It burns in ice.");
+special("ember_sand", "Ember of the Sand", "ember", "ember", "key", "The third of three. It has never gone out.");
+special("barrow_key", "Barrow key", "key", "bone", "key", "Carved from a finger.");
+special("frost_key", "Frost key", "key", "ice", "key", "It sticks to the skin.");
+special("sand_key", "Scarab key", "key", "gold", "key", "Its legs move when you do not look.");
+special("hollow_crown", "The Hollow Crown", "helm", "ash", "key", "There is nobody under it now.");
+special("lost_ring", "Wedding ring", "ring", "silver", "key", "For Anna, forever, it says inside.");
+special("old_book", "Song of the Hearth", "book", "green", "key", "An old book, with notes in the margins.");
+special("star_map", "Star map", "map", "", "key", "Somebody has marked four places on it.");
+special("lute", "Broken lute", "bow", "brown", "key", "Two strings are left.");
+special("skull_cup", "Skull cup", "skull", "", "key", "Goblins are proud of such things.");
+item("coin", "Coin", "coin", "gold", "other", 1, "Taken everywhere.").stack = 9999;
+
+// ---- Asking ----
+
+reveal ritual isEdible(x: Item): thuth { give x.kind === "food" || x.kind === "potion"; }

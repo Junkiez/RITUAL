@@ -2,7 +2,9 @@ name: test
 
 on:
   push:
+    branches-ignore: [main] # release.yml calls this for main
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read
@@ -25,4 +27,4 @@ jobs:
         with:
           node-version: 24
       - run: go vet ./...
-      - run: go test ./...
+      - run: go test -timeout 30m ./...

@@ -1,0 +1,196 @@
+// What tables, indexes and views there are. The catalog is a tree as well, with the SQL that made
+// each of them, so it is part of every transaction.
+
+summon { Fault, Trouble, fail, failAt } from "../base/fault.rit";
+summon { hint } from "../base/text.rit";
+summon { Type, Value, nothing, real, text, whole } from "../base/values.rit";
+summon { ColumnDef, CreateTable, CreateView, Expr, PrimaryRule, Reference } from "../sql/tree.rit";
+summon { parse } from "../sql/parser.rit";
+summon { showExpr, showTable, showView } from "../sql/show.rit";
+summon { Txn } from "../store/pages.rit";
+summon { dropTree, first, forth, keyAt, newTree, none, put, remove, rowAt, treeOf } from "../store/btree.rit";
+
+reveal immortal CATALOG = 1; // the number of its tree
+
+reveal archetype Index_ { name: words, table: words, columns: number[], unique: thuth, tree, rule: thuth } // rule: made by PRIMARY KEY or UNIQUE
+reveal archetype Check { name: words, x: Expr }
+reveal archetype Foreign { name: words, columns: number[], refers: Reference }
+
+// How many different values a column has, and what they lie between. From ANALYZE.
+reveal archetype Spread { different, nothings, low: Value, high: Value }
+reveal archetype Stats { rows, columns: Spread[] }
+
+reveal archetype Table {
+  name: words,
+  tree,
+  def: CreateTable,
+  columns: ColumnDef[],
+  rowid,               // the column that is the number of the row, or -1
+  keyAt,               // where that number is in a row: behind the columns if none of them is it
+  size,                // how many values a row has
+  primary: number[],
+  checks: Check[],
+  foreign: Foreign[],
+  indexes: Index_[],
+  stats: Stats?
+}
+reveal archetype View { name: words, def: CreateView }
+reveal archetype Catalog { tables: tome<words, Table>, views: tome<words, View>, indexes: tome<words, Index_> }
+
+// ---- Reading ----
+
+reveal ritual columnOf(t: Table, name: words): number { give t.columns.findIndex(c => c.name === name); }
+
+ritual columnsOf(t: Table, names: words[]): number[] falters Fault {
+  immortal out: number[] = [];
+  chant (immortal n of names) {
+    immortal i = columnOf(t, n);
+    ask (i < 0) fail(Trouble.Unknown, `"${t.name}" has no column "${n}"${hint(n, t.columns.map(c => c.name))}`);
+    ask (out.includes(i)) fail(Trouble.Syntax, `"${n}" is there twice`);
+    out.push(i);
+  }
+  give out;
+}
+
+// Brings all rules to one form, whether they stand behind a column or on their own.
+reveal ritual tableFrom(def: CreateTable, tree): Table falters Fault {
+  immortal t = evoke Table {
+    name: def.name, tree, def, columns: def.columns, rowid: -1, keyAt: 0, size: 0, primary: [], checks: [], foreign: [], indexes: [], stats: void
+  };
+  chant (immortal i, c of def.columns) {
+    ask (columnOf(t, c.name) !== i) failAt(Trouble.Exists, `there are two columns "${c.name}"`, c.place);
+    ask (c.primary) {
+      ask (t.primary.length > 0) failAt(Trouble.Syntax, "there can only be one PRIMARY KEY", c.place);
+      t.primary = [i];
+    }
+    ask (immortal x := c.check) t.checks.push(evoke Check { name: `${def.name}_${c.name}_check`, x });
+    ask (immortal r := c.refers) t.foreign.push(evoke Foreign { name: `${def.name}_${c.name}_fkey`, columns: [i], refers: r });
+  }
+  chant (immortal r of def.rules) divine (r) {
+    PrimaryRule x => {
+      ask (t.primary.length > 0) failAt(Trouble.Syntax, "there can only be one PRIMARY KEY", def.place);
+      t.primary = columnsOf(t, x.columns);
+    }
+    UniqueRule => { }
+    CheckRule x => t.checks.push(evoke Check { name: x.name === "" ? `${def.name}_check${t.checks.length + 1}` : x.name, x: x.x });
+    ForeignRule x => {
+      immortal name = x.name === "" ? `${def.name}_${x.columns.join("_")}_fkey` : x.name;
+      t.foreign.push(evoke Foreign { name, columns: columnsOf(t, x.columns), refers: x.refers });
+    }
+  }
+  ask (t.primary.length === 1 && t.columns[t.primary[0]].type === Type.Whole) t.rowid = t.primary[0];
+  t.keyAt = t.rowid >= 0 ? t.rowid : t.columns.length;
+  t.size = t.columns.length + (t.rowid >= 0 ? 0 : 1);
+  chant (immortal i, c of t.columns) ask (c.counts && i !== t.rowid) failAt(Trouble.Unsupported, "only an INTEGER PRIMARY KEY can count by itself", c.place);
+  give t;
+}
+
+// The indexes that the rules of a table need.
+reveal ritual ruleIndexes(t: Table): Index_[] falters Fault {
+  immortal out: Index_[] = [];
+  ask (t.primary.length > 0 && t.rowid < 0) {
+    out.push(evoke Index_ { name: `${t.name}_pkey`, table: t.name, columns: t.primary, unique: yes, tree: 0, rule: yes });
+  }
+  chant (immortal i, c of t.columns) ask (c.unique) {
+    out.push(evoke Index_ { name: `${t.name}_${c.name}_key`, table: t.name, columns: [i], unique: yes, tree: 0, rule: yes });
+  }
+  chant (immortal r of t.def.rules) divine (r) {
+    UniqueRule x => {
+      immortal name = x.name === "" ? `${t.name}_${x.columns.join("_")}_key` : x.name;
+      out.push(evoke Index_ { name, table: t.name, columns: columnsOf(t, x.columns), unique: yes, tree: 0, rule: yes });
+    }
+    else => { }
+  }
+  give out;
+}
+
+ritual readTable(sql: words, tree): Table falters Fault {
+  immortal s = parse(sql)[0].statement;
+  ask (s is CreateTable) give tableFrom(s, tree);
+  fail(Trouble.Damaged, "the catalog has a table that is none");
+  doom "never";
+}
+
+// Rows of the catalog: kind and name, then the SQL, the tree, and for indexes their table, columns
+// and whether they are unique or belong to a rule.
+reveal ritual load(t: Txn): Catalog falters Fault {
+  immortal out = evoke Catalog { tables: {}, views: {}, indexes: {} };
+  ask (t.root === 0) give out;
+  immortal c = first(t, treeOf(t, CATALOG).root);
+  immortal indexes: Index_[] = [];
+  immortal stats: Value[][] = [];
+  chant (!c.over) {
+    immortal key = keyAt(c);
+    immortal row = rowAt(c);
+    immortal name = key[1].text;
+    divine (key[0].text) {
+      "index" => indexes.push(evoke Index_ {
+        name, table: row[2].text, columns: row[3].text.split(",").map(Number), unique: row[4].num !== 0, tree: row[1].num, rule: row[5].num !== 0
+      });
+      "stats" => {
+        immortal all = [key[1]];
+        chant (immortal v of row) all.push(v);
+        stats.push(all);
+      }
+      "table" => out.tables[name] = readTable(row[0].text, row[1].num);
+      "view" => {
+        immortal s = parse(row[0].text)[0].statement;
+        ask (s is CreateView) out.views[name] = evoke View { name, def: s };
+      }
+      else => fail(Trouble.Damaged, `the catalog has a "${key[0].text}"`);
+    }
+    forth(c);
+  }
+  chant (immortal i of indexes) {
+    out.indexes[i.name] = i;
+    ask (!out.tables.has(i.table)) fail(Trouble.Damaged, `the index "${i.name}" has no table`);
+    out.tables[i.table].indexes.push(i);
+  }
+  chant (immortal s of stats) ask (out.tables.has(s[0].text)) {
+    immortal columns: Spread[] = [];
+    chant (mortal i = 2; i + 3 < s.length; i += 4) columns.push(evoke Spread { different: s[i].num, nothings: s[i + 1].num, low: s[i + 2], high: s[i + 3] });
+    immortal table = out.tables[s[0].text];
+    ask (columns.length === table.columns.length) table.stats = evoke Stats { rows: s[1].num, columns };
+  }
+  give out;
+}
+
+// ---- Writing ----
+
+ritual keyFor(kind: words, name: words): Value[] { give [text(kind), text(name)]; }
+
+reveal ritual prepare(t: Txn) falters Fault { ask (t.root === 0) newTree(t); }
+
+reveal ritual writeTable(t: Txn, x: Table) falters Fault {
+  put(t, CATALOG, keyFor("table", x.name), [text(showTable(x.def)), whole(x.tree)]);
+}
+reveal ritual writeView(t: Txn, v: CreateView) falters Fault { put(t, CATALOG, keyFor("view", v.name), [text(showView(v))]); }
+reveal ritual writeIndex(t: Txn, i: Index_) falters Fault {
+  put(t, CATALOG, keyFor("index", i.name), [
+    nothing, whole(i.tree), text(i.table), text(i.columns.map(String).join(",")), whole(i.unique ? 1 : 0), whole(i.rule ? 1 : 0)
+  ]);
+}
+reveal ritual writeStats(t: Txn, name: words, s: Stats) falters Fault {
+  immortal row = [whole(s.rows)];
+  chant (immortal c of s.columns) {
+    row.push(whole(c.different));
+    row.push(whole(c.nothings));
+    row.push(c.low);
+    row.push(c.high);
+  }
+  put(t, CATALOG, keyFor("stats", name), row);
+}
+reveal ritual erase(t: Txn, kind: words, name: words) falters Fault { remove(t, CATALOG, keyFor(kind, name)); }
+
+// ---- Looking up ----
+
+reveal ritual findTable(c: Catalog, name: words, place): Table falters Fault {
+  ask (c.tables.has(name)) give c.tables[name];
+  ask (c.views.has(name)) failAt(Trouble.Unsupported, `"${name}" is a view, which cannot be changed`, place);
+  immortal known = c.tables.keys();
+  chant (immortal v of c.views.keys()) known.push(v);
+  failAt(Trouble.Unknown, `there is no table "${name}"${hint(name, known)}`, place);
+  doom "never";
+}
+
+reveal ritual isTaken(c: Catalog, name: words): thuth { give c.tables.has(name) || c.views.has(name) || c.indexes.has(name); }

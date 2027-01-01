@@ -413,3 +413,23 @@ func TestMemoryStaysFlat(t *testing.T) {
 		t.Errorf("%d bytes", size)
 	}
 }
+
+// What comes from outside has to know which archetype of a spirit it is.
+func TestSpiritFromOutside(t *testing.T) {
+	p, out := load(t, `
+		archetype Circle { r: number } archetype Box { w: number } spirit Shape { Circle, Box }
+		ritual area(s: Shape): number { ask (s is Circle) { give s.r * 3; } give 1; }
+		ritual load(s: words): Circle falters words { give reveal(json, s); }
+		ritual cube(s: words): float[,,] falters words { give reveal(json, s); }
+		reveal ritual size(c: Circle): number { immortal s: Shape = c; give area(s); }
+		tell(area(load("{\"r\": 4}") salvage (why) { doom why; }));
+		tell(cube("[[[1,2],[3,4]],[[5,6],[7,8]]]") salvage (why) { doom why; });
+		ritual bad(): words { immortal g = cube("[[[1,2],[3,4]],[[5,6]]]") salvage (why) { give why; }; give "fine"; }
+		tell(bad());`, nil)
+	if got, want := out.String(), "12\n1,2\n3,4\n5,6\n7,8\nall rows must be as long as the first\n"; got != want {
+		t.Errorf("%q instead of %q", got, want)
+	}
+	if v, err := p.Call(context.Background(), "size", map[string]any{"r": 2}); err != nil || v != 6.0 {
+		t.Errorf("%v, %v", v, err)
+	}
+}

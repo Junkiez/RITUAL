@@ -9,7 +9,6 @@ import (
 	gotoken "go/token"
 	"math"
 	"math/rand/v2"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -473,19 +472,7 @@ func TestSelfParser(t *testing.T) {
 	programs := testPrograms(t)
 	for path, src := range ritualFiles(t) {
 		programs = append(programs, src)
-		path = filepath.ToSlash(path)
-		files := []selfFile{{path, src}} // with all that are near it
-		near, _ := filepath.Glob(filepath.Join(filepath.Dir(path), "*.rit"))
-		for _, other := range near {
-			text, err := os.ReadFile(other)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if other = filepath.ToSlash(other); other != path {
-				files = append(files, selfFile{other, string(text)})
-			}
-		}
-		check(path, files, false)
+		check(filepath.ToSlash(path), nearFiles(t, path, src), false)
 	}
 	r := rand.New(rand.NewPCG(3, 4))
 	for _, src := range programs {

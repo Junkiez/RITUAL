@@ -1,0 +1,329 @@
+// One picture after the other: everything takes a small step.
+
+summon { Dice, around, chanceOf, happens, newDice, roll } from "../base/random.rit";
+summon { Input, isHeld, noInput, takeClick, takeKey, takeOther } from "../base/input.rit";
+summon { AREA, Biome, CAVES, SIZE, SURFACE, World, biomeAt, biomes, groundAt, inside, middleX, middleY, placeAt, placeOf, thingAt } from "../world/world.rit";
+summon { makeWorld } from "../world/make.rit";
+summon { LAVA, grounds } from "../data/grounds.rit";
+summon { things } from "../data/things.rit";
+summon { itemOf } from "../data/items.rit";
+summon { beasts } from "../data/beasts.rit";
+summon { DAY, Game, Mob, burst, dayOf, distance, emptySlot, flag, hourOf, isNight, newPlayer, noLine, note, setFlag, sound, soundAt, tellNews, under } from "./state.rit";
+summon { drop, gain, inHand, roomFor, stow } from "./bag.rit";
+summon { accept, count, stateOf } from "./quests.rit";
+summon { grow, rainOn, watchLine } from "./touch.rit";
+summon { hurtPlayer, isBoss, moveShots } from "./fight.rit";
+summon { Trail, trailTo } from "./moves.rit";
+summon { spread, think } from "./minds.rit";
+summon { rule } from "./bosses.rit";
+summon { forget, populate, wakeSpots } from "./spawn.rit";
+summon { forgetRoutes, gather, live } from "./folk.rit";
+summon { move, tileX, tileY, touch, useHand, wayX, wayY } from "./hero.rit";
+
+reveal ritual gameOf(world: World): Game {
+  immortal circle = placeOf(world, "circle");
+  immortal x = (circle.x + circle.wide / 2) * 16;
+  immortal y = (circle.y + circle.high / 2) * 16 + 4;
+  immortal g = evoke Game {
+    world, dice: newDice(world.seed + 4711), player: newPlayer(x, y), mobs: [], folk: [], loose: [], shots: [], sparks: [], notes: [], news: [], sounds: [], clock: 40, time: 0,
+    weather: "clear", weatherLeft: 260, wet: 0, flags: {}, quests: {}, progress: {}, kills: {}, made: {}, damage: {}, fishing: noLine(), shake: 0, fade: 0, fadeText: "", nextId: 0,
+    wants: "", atX: 0, atY: 0, bump: 0
+  };
+  forgetRoutes();
+  gather(g);
+  give g;
+}
+
+reveal ritual newGame(seed: int): Game {
+  immortal g = gameOf(makeWorld(seed));
+  tellNews(g, "You wake up between old stones", "");
+  tellNews(g, "A road leads to a village", "");
+  give g;
+}
+
+
+// Every so often: whether time has passed a multiple of that.
+ritual every(g: Game, seconds: number, dt: number): thuth { give Math.floor(g.time / seconds) !== Math.floor((g.time - dt) / seconds); }
+
+// aimX, aimY: where the mouse points, in the world
+reveal ritual advance(g: Game, input: Input, aimX: number, aimY: number, dt: number) {
+  immortal p = g.player;
+  g.time += dt;
+  g.shake = Math.max(0, g.shake - dt);
+  decay(g, dt);
+  ask (g.fade > 0) {
+    fading(g, dt);
+    give;
+  }
+  ask (g.bump > 0) {
+    g.bump -= dt;
+    give;
+  }
+  g.clock += dt;
+  p.hurt = Math.max(0, p.hurt - dt);
+  p.wait = Math.max(0, p.wait - dt);
+  p.swing = Math.max(0, p.swing - dt);
+
+  move(g, input, dt);
+  ask (takeClick(input)) useHand(g, aimX, aimY, yes);
+  else ask (input.down) useHand(g, aimX, aimY, no);
+  ask (takeKey(input, " ")) useHand(g, p.x + wayX(p.way) * 16, p.y - 7 + wayY(p.way) * 16, yes);
+  else ask (isHeld(input, " ")) useHand(g, p.x + wayX(p.way) * 16, p.y - 7 + wayY(p.way) * 16, no);
+  ask (takeOther(input)) touch(g, aimX, aimY);
+  ask (takeKey(input, "e")) touch(g, p.x + wayX(p.way) * 14, p.y - 5 + wayY(p.way) * 14);
+
+  body(g, dt);
+  watchLine(g, dt);
+  moveShots(g, dt);
+  crowd(g, dt);
+  chant (immortal f of g.folk) live(g, f, dt);
+  collect(g, dt);
+  ask (every(g, 0.7, dt)) populate(g);
+  ask (every(g, 1, dt)) {
+    wakeSpots(g);
+    forget(g);
+    look(g);
+  }
+  ask (every(g, 2, dt)) grow(g);
+  sky(g, dt);
+  ask (p.health <= 0 && g.fade <= 0) {
+    g.fade = 3.4;
+    setFlag(g, "then", 2);
+    sound(g, "death");
+  }
+}
+
+// ---- Things that fade ----
+
+ritual decay(g: Game, dt: number) {
+  chant (immortal s of g.sparks) {
+    s.left -= dt;
+    s.x += s.dx * dt;
+    s.y += s.dy * dt;
+    s.dy += s.falls * dt;
+  }
+  g.sparks = g.sparks.filter(s => s.left > 0);
+  chant (immortal n of g.notes) n.age += dt;
+  g.notes = g.notes.filter(n => n.age < 1.3);
+  chant (immortal n of g.news) n.age += dt;
+  g.news = g.news.filter(n => n.age < 6);
+  ask (flag(g, "stairs") > 0) setFlag(g, "stairs", Math.max(0, flag(g, "stairs") - dt));
+}
+
+// In the middle of the darkness it happens: morning, or waking up elsewhere.
+ritual fading(g: Game, dt: number) {
+  immortal p = g.player;
+  immortal before = g.fade;
+  g.fade -= dt;
+  ask (before > 1.2 && g.fade <= 1.2) {
+    immortal then = flag(g, "then");
+    ask (then === 1) {
+      sleepUntilMorning(g);
+      p.health = p.most;
+      p.food = Math.max(5, p.food - 12);
+      setFlag(g, "slept", flag(g, "slept") + 1);
+    }
+    else ask (then === 2) {
+      immortal lost: int = Math.floor(p.coins / 4);
+      p.coins -= lost;
+      p.health = Math.ceil(p.most * 0.6);
+      p.food = Math.max(35, p.food);
+      p.x = p.bedX;
+      p.y = p.bedY;
+      p.level = p.bedLevel;
+      p.pushX = 0;
+      p.pushY = 0;
+      p.cold = 0;
+      p.effects = {};
+      g.mobs = g.mobs.filter(m => isBoss(m) || m.tame > 0);
+      g.shots = [];
+      ask (isNight(g)) sleepUntilMorning(g);
+      tellNews(g, lost > 0 ? `Somebody carried you here. ${lost} coins are missing` : "Somebody carried you here", "");
+      setFlag(g, "deaths", flag(g, "deaths") + 1);
+    }
+    p.breath = 100;
+    p.hurt = 2;
+  }
+  ask (g.fade <= 0) setFlag(g, "then", 0);
+}
+
+reveal ritual sleepUntilMorning(g: Game) {
+  immortal h = hourOf(g);
+  g.clock += (h < 6 ? 6 - h : 30 - h) / 24 * DAY;
+  g.weatherLeft = Math.min(g.weatherLeft, 20);
+  grow(g);
+  grow(g);
+}
+
+// ---- Hunger, cold and healing ----
+
+ritual warmHere(g: Game): thuth {
+  immortal p = g.player;
+  immortal x = tileX(p);
+  immortal y = tileY(p);
+  chant (mortal j: int = y - 4; j <= y + 4; j++) chant (mortal i: int = x - 5; i <= x + 5; i++) ask (things[thingAt(g.world, p.level, i, j)].light > 3.9) give yes;
+  give no;
+}
+
+ritual body(g: Game, dt: number) {
+  immortal p = g.player;
+  p.food = Math.max(0, p.food - dt * 100 / (DAY * 2.2));
+  p.breath = Math.min(100, p.breath + dt * (p.food > 0 ? 26 : 12) * (p.moving ? 0.8 : 1.3));
+  chant (immortal e of p.effects.keys()) {
+    p.effects[e] = p.effects.get(e, 0) - dt;
+    ask (p.effects.get(e, 0) <= 0) p.effects.drop(e);
+  }
+  ask (p.food > 45 && p.health < p.most) p.health = Math.min(p.most, p.health + dt * (p.food > 80 ? 0.7 : 0.4));
+  ask (under(p, "regrow")) p.health = Math.min(p.most, p.health + dt * (p.effects.get("regrow", 0) > 0 ? 3 : 0.9));
+  ask (every(g, 1, dt)) {
+    ask (p.food <= 0) {
+      p.health -= 0.5;
+      ask (every(g, 9, dt)) tellNews(g, "You are starving", "bread");
+      g.fadeText = "Hunger";
+    }
+    immortal ground = groundAt(g.world, p.level, tileX(p), tileY(p));
+    ask (ground === LAVA && p.roll <= 0) {
+      immortal cool = under(p, "cool");
+      hurtPlayer(g, cool ? 5 : 16, p.x, p.y + 10, 0, "Lava");
+      burst(g, p.x, p.y, 8, 0xf08a3a, 60);
+    }
+    // the north by night and the desert by day
+    immortal biome = biomes[biomeAt(g.world, p.level, tileX(p), tileY(p))];
+    immortal h = hourOf(g);
+    immortal icy = p.level === SURFACE && biome === Biome.Snow || placeIs(g, "frost");
+    immortal hot = p.level === SURFACE && biome === Biome.Desert && h > 8 && h < 18 && g.weather !== "rain";
+    immortal wool = p.worn.filter(s => s.item.startsWith("cloth_")).length + (p.worn.some(s => s.item.startsWith("ember_")) ? 2 : 0);
+    immortal safe = icy ? wool >= 2 || under(p, "warm") || warmHere(g) : hot ? p.worn[0].item !== "" || under(p, "cool") : yes;
+    ask (safe || !icy && !hot) p.cold = Math.max(0, p.cold - 0.06);
+    else {
+      p.cold = Math.min(1.5, p.cold + (icy ? (isNight(g) ? 0.03 : 0.016) : 0.014));
+      ask (p.cold > 0.45 && p.cold < 0.48) tellNews(g, icy ? "You are getting cold. A fire would help, or wool" : "The sun burns. Cover your head", "");
+      ask (p.cold >= 1) {
+        p.health -= 1;
+        g.fadeText = icy ? "The cold" : "The sun";
+        ask (every(g, 3, dt)) note(g, icy ? "Freezing" : "Burning", p.x, p.y - 24, icy ? 0xa8e0ee : 0xf08a3a);
+      }
+    }
+  }
+}
+
+ritual placeIs(g: Game, id: words): thuth {
+  immortal p = placeAt(g.world, g.player.level, g.player.x / 16, g.player.y / 16);
+  give p !== void && p.id.startsWith(id) && p.level > 0;
+}
+
+// ---- Creatures ----
+
+archetype Path { trail: Trail? }
+immortal path = evoke Path { trail: void };
+
+ritual crowd(g: Game, dt: number) {
+  immortal p = g.player;
+  immortal x = tileX(p);
+  immortal y = tileY(p);
+  immortal old = path.trail;
+  immortal stale = old === void || old.px !== x || old.py !== y || old.level !== p.level || every(g, 1.5, dt);
+  ask (stale) path.trail = trailTo(g.world, p.level, x, y);
+  immortal now = path.trail;
+  ask (now === void) give;
+  immortal near = g.mobs.filter(m => m.level === p.level && m.health > 0 && distance(m.x, m.y, p.x, p.y) < 460);
+  chant (immortal m of near) {
+    ask (isBoss(m)) rule(g, m, dt);
+    else think(g, m, now, dt);
+  }
+  ask (near.length > 1) spread(g, near.filter(m => m.mood !== "under" && beasts[m.kind].moves !== "ghost"));
+  g.mobs = g.mobs.filter(m => m.health > 0);
+  // light and home drive off what does not belong there
+  ask (p.level === SURFACE && !isNight(g) && every(g, 3, dt)) chant (immortal m of near) {
+    ask ((m.kind === "husk" || m.kind === "frost_husk" || m.kind === "sand_husk" || m.kind === "wisp" || m.kind === "ghost") && m.spot < 0) {
+      burst(g, m.x, m.y - 8, 14, 0xf08a3a, 60);
+      m.health = 0; // the sun is not good for them
+    }
+  }
+}
+
+// ---- What lies around ----
+
+ritual collect(g: Game, dt: number) {
+  immortal p = g.player;
+  chant (immortal l of g.loose) {
+    l.age += dt;
+    ask (l.level !== p.level || l.age < 0.45) continue;
+    immortal far = distance(l.x, l.y, p.x, p.y - 4);
+    ask (far > 34 || l.item !== "coin" && roomFor(p.bag, l.item) < 1) continue;
+    immortal pull = Math.min(1, dt * (420 / Math.max(6, far)) / 4);
+    l.x += (p.x - l.x) * pull;
+    l.y += (p.y - 4 - l.y) * pull;
+    ask (far < 9) {
+      ask (l.item === "coin") p.coins += l.count;
+      immortal left = l.item === "coin" ? 0 : stow(p.bag, l.item, l.count);
+      immortal got: int = l.count - left;
+      ask (got > 0) {
+        // the same thing again only counts up
+        immortal name = itemOf(l.item).name;
+        immortal before = g.news.findIndex(n => n.item === l.item && n.text.startsWith("+") && n.age < 3);
+        ask (before >= 0) {
+          immortal line = g.news[before];
+          line.text = `+${Number(line.text.substring(1, 99).split(" ")[0]) + got} ${name}`;
+          line.age = 0;
+        }
+        else tellNews(g, `+${got} ${name}`, l.item);
+        sound(g, l.item === "coin" ? "coin" : "pop");
+      }
+      l.count = left;
+    }
+  }
+  g.loose = g.loose.filter(l => l.count > 0 && (l.age < 400 || itemOf(l.item).kind === "key"));
+}
+
+// ---- What the map knows, and where one is ----
+
+ritual look(g: Game) {
+  immortal p = g.player;
+  immortal seen = g.world.levels[p.level].seen;
+  immortal x = tileX(p);
+  immortal y = tileY(p);
+  immortal far: int = p.level === SURFACE ? 19 : 10;
+  chant (mortal j: int = Math.max(0, y - far); j <= Math.min(SIZE - 1, y + far); j++) chant (mortal i: int = Math.max(0, x - far); i <= Math.min(SIZE - 1, x + far); i++) {
+    ask ((i - x) * (i - x) + (j - y) * (j - y) <= far * far) seen[j * SIZE + i] = 1;
+  }
+  immortal here = placeAt(g.world, p.level, p.x / 16, p.y / 16);
+  ask (here === void) {
+    setFlag(g, "here", 0);
+    give;
+  }
+  ask (here.kind === "house" || here.kind === "field" || here.kind === "lair") give;
+  ask (flag(g, "found_" + here.id) === 0) {
+    setFlag(g, "found_" + here.id, 1);
+    tellNews(g, `Found: ${here.name}`, "star_map");
+    sound(g, "found");
+  }
+  count(g, "reach", here.id, 1);
+}
+
+// ---- Sky ----
+
+ritual sky(g: Game, dt: number) {
+  g.weatherLeft -= dt;
+  immortal wanted = g.weather === "clear" ? 0 : 1;
+  g.wet += Math.max(-dt * 0.15, Math.min(dt * 0.15, wanted - g.wet));
+  ask (g.weatherLeft <= 0) {
+    ask (g.weather !== "clear" || chanceOf(g.dice) < 0.35) {
+      g.weather = "clear";
+      g.weatherLeft = 150 + chanceOf(g.dice) * 420;
+    }
+    else {
+      immortal n = chanceOf(g.dice);
+      g.weather = n < 0.6 ? "rain" : n < 0.78 ? "fog" : "storm";
+      g.weatherLeft = 70 + chanceOf(g.dice) * 130;
+    }
+  }
+  ask (g.weather === "rain" || g.weather === "storm") {
+    ask (every(g, 1, dt)) rainOn(g);
+    ask (g.weather === "storm" && g.wet > 0.8 && happens(g.dice, dt * 0.09)) {
+      setFlag(g, "flash", 0.35);
+      sound(g, "thunder");
+    }
+  }
+  ask (flag(g, "flash") > 0) setFlag(g, "flash", Math.max(0, flag(g, "flash") - dt));
+}

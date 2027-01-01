@@ -1,0 +1,284 @@
+// The four that wait behind the doors. Each has a few moves, and gets worse the less of it is left.
+// mood: "wait" until somebody comes in, "chase", "ready", "hit", "rest", and "under" for the worm.
+// turn: which move comes next. phase: how often it has called for help.
+
+summon { around, chanceOf, roll } from "../base/random.rit";
+summon { Beast, beasts } from "../data/beasts.rit";
+summon { Place, isIn, placeAt, placeOf } from "../world/world.rit";
+summon { Game, Mob, burst, distance, newMob, note, setFlag, sound, soundAt, tellNews } from "./state.rit";
+summon { hurtPlayer, shoot } from "./fight.rit";
+summon { face, go, slam } from "./minds.rit";
+summon { fits, walk } from "./moves.rit";
+
+immortal lairs: tome<words, words> = { "barrow_king": "barrow_lair", "frost_warden": "frost_lair", "sand_worm": "sand_lair", "hollow_king": "hollow_lair" };
+immortal greetings: tome<words, words> = {
+  "barrow_king": "WHO WAKES THE KING", "frost_warden": "NONE SHALL PASS", "sand_worm": "The sand begins to move", "hollow_king": "GIVE IT BACK. I AM COLD"
+};
+
+reveal ritual lairOf(g: Game, kind: words): Place { give placeOf(g.world, lairs[kind]); }
+
+// The boss that the player is fighting, for the bar at the top.
+reveal ritual fought(g: Game): Mob? {
+  chant (immortal m of g.mobs) ask (lairs.has(m.kind) && m.mood !== "wait" && m.health > 0 && m.level === g.player.level) give m;
+  give void;
+}
+
+ritual fan(g: Game, m: Mob, kind: words, many: int, wide: number, pace: number, hurts: number) {
+  immortal p = g.player;
+  immortal a = Math.atan2(p.y - 8 - (m.y - 14), p.x - m.x);
+  chant (immortal i of range(many)) {
+    immortal b = a + (many === 1 ? 0 : (i / (many - 1) - 0.5) * wide);
+    shoot(g, kind, m.level, m.x, m.y - 14, Math.cos(b), Math.sin(b), pace, hurts, no);
+  }
+  soundAt(g, "spit", m.x, m.y);
+}
+
+ritual ring(g: Game, m: Mob, kind: words, many: int, turned: number, pace: number, hurts: number) {
+  chant (immortal i of range(many)) {
+    immortal a = (i + turned) / many * Math.PI * 2;
+    shoot(g, kind, m.level, m.x, m.y - 12, Math.cos(a), Math.sin(a), pace, hurts, no);
+  }
+  soundAt(g, "spit", m.x, m.y);
+}
+
+ritual call_(g: Game, m: Mob, kind: words, many: int) {
+  immortal lair = lairOf(g, m.kind);
+  chant (immortal _ of range(many)) {
+    immortal x = (lair.x + 2 + roll(g.dice, lair.wide - 4)) * 16 + 8;
+    immortal y = (lair.y + 2 + roll(g.dice, lair.high - 4)) * 16 + 10;
+    ask (!fits(g.world, m.level, x, y, 5)) continue;
+    immortal one = newMob(g, kind, m.level, x, y, -1);
+    one.mood = "chase";
+    one.time = 1;
+    g.mobs.push(one);
+    burst(g, x, y - 6, 12, 0x8a55b0, 60);
+  }
+  sound(g, "wake");
+}
+
+ritual then(m: Mob, mood: words, time: number) {
+  m.mood = mood;
+  m.time = time;
+}
+
+// A place in the lair where it fits.
+ritual somewhere(g: Game, m: Mob, lair: Place) {
+  chant (immortal _ of range(30)) {
+    immortal x = (lair.x + 2 + chanceOf(g.dice) * (lair.wide - 4)) * 16;
+    immortal y = (lair.y + 2 + chanceOf(g.dice) * (lair.high - 4)) * 16;
+    ask (fits(g.world, m.level, x, y, 8) && distance(x, y, g.player.x, g.player.y) > 50) {
+      m.x = x;
+      m.y = y;
+      give;
+    }
+  }
+}
+
+reveal ritual rule(g: Game, m: Mob, dt: number) {
+  immortal b = beasts[m.kind];
+  immortal p = g.player;
+  immortal lair = lairOf(g, m.kind);
+  immortal inside = isIn(lair, p.level, p.x / 16, (p.y - 3) / 16) && p.health > 0;
+  m.time -= dt;
+  m.hurt = Math.max(0, m.hurt - dt);
+  m.slow = Math.max(0, m.slow - dt);
+  ask (m.mood === "idle") m.mood = "wait";
+  ask (m.mood === "wait") {
+    ask (inside) {
+      then(m, "chase", 1.2);
+      tellNews(g, greetings[m.kind], "");
+      sound(g, "boss");
+      g.shake = 0.6;
+    }
+    give;
+  }
+  ask (!inside) {
+    // it goes back to its place and forgets
+    ask (m.time < -4 || p.health <= 0 || p.level !== m.level) {
+      m.x = (lair.x + lair.wide / 2) * 16;
+      m.y = (lair.y + lair.high / 2) * 16;
+      m.health = b.health;
+      m.phase = 0;
+      m.turn = 0;
+      m.mood = "wait";
+      g.mobs = g.mobs.filter(o => o.id === m.id || o.spot >= 0 || o.level !== m.level);
+    }
+    give;
+  }
+  immortal left = m.health / b.health;
+  immortal far = distance(m.x, m.y, p.x, p.y);
+  immortal rage = left < 0.34 ? 1.35 : left < 0.67 ? 1.15 : 1;
+  ask (m.phase < 2 && left < (m.phase === 0 ? 0.66 : 0.33) && m.mood !== "under") {
+    m.phase++;
+    divine (m.kind) {
+      "barrow_king" => call_(g, m, "husk", 2 + m.phase);
+      "frost_warden" => call_(g, m, "ice_slime", 2 + m.phase);
+      "sand_worm" => call_(g, m, "scorpion", 1 + m.phase);
+      else => call_(g, m, m.phase === 1 ? "bone_archer" : "husk_knight", 2);
+    }
+  }
+  divine (m.kind) {
+    "barrow_king" => king(g, m, b, far, rage, dt);
+    "frost_warden" => warden(g, m, b, far, rage, dt);
+    "sand_worm" => worm(g, m, b, lair, far, rage, dt);
+    else => hollow(g, m, b, lair, far, rage, dt);
+  }
+}
+
+// ---- The Barrow King: slow, heavy blows, and bones that fly ----
+
+ritual king(g: Game, m: Mob, b: Beast, far: number, rage: number, dt: number) {
+  immortal p = g.player;
+  divine (m.mood) {
+    "chase" => {
+      go(g, m, b, p.x - m.x, p.y - m.y, b.pace * rage, dt);
+      ask (far < 30 && m.time < 0.6) then(m, "ready", 0.55 / rage);
+      else ask (m.time <= 0) {
+        m.turn++;
+        fan(g, m, "arrow", 3 + (m.turn % 2) * 2, 0.9, 130, b.hurts * 0.7);
+        then(m, "rest", 0.7);
+      }
+    }
+    "ready" => ask (m.time <= 0) {
+      slam(g, m, b.hurts, 38, b.name);
+      then(m, "rest", 0.9 / rage);
+    }
+    "rest" => ask (m.time <= 0) then(m, "chase", 2.2 / rage);
+    else => then(m, "chase", 1);
+  }
+}
+
+// ---- The Frost Warden: rushes from wall to wall, and rings of ice ----
+
+ritual warden(g: Game, m: Mob, b: Beast, far: number, rage: number, dt: number) {
+  immortal p = g.player;
+  divine (m.mood) {
+    "chase" => {
+      go(g, m, b, p.x - m.x, p.y - m.y, b.pace * rage, dt);
+      ask (far < 28 && m.time < 0.9) {
+        m.goalX = 0;
+        then(m, "ready", 0.5 / rage);
+      }
+      else ask (m.time <= 0) {
+        m.turn++;
+        ask (m.turn % 3 === 0) {
+          ring(g, m, "frost", 12, 0, 95 * rage, b.hurts * 0.6);
+          then(m, "rest", 0.8);
+        }
+        else {
+          m.goalX = 1;
+          face(m, p.x - m.x, p.y - m.y);
+          sound(g, "ready");
+          then(m, "ready", 0.65 / rage);
+        }
+      }
+    }
+    "ready" => ask (m.time <= 0) {
+      ask (m.goalX === 0) {
+        slam(g, m, b.hurts, 40, b.name);
+        then(m, "rest", 0.8 / rage);
+      }
+      else {
+        immortal long = Math.max(1, far);
+        m.goalX = (p.x - m.x) / long * 230 * rage;
+        m.goalY = (p.y - m.y) / long * 230 * rage;
+        then(m, "hit", 0.9);
+      }
+    }
+    "hit" => {
+      immortal s = walk(g.world, m.level, m.x, m.y, m.goalX * dt, m.goalY * dt, 8);
+      m.x = s.x;
+      m.y = s.y;
+      burst(g, m.x, m.y, 1, 0xe4f8ff, 30);
+      ask (far < 20) hurtPlayer(g, b.hurts, m.x, m.y, 220, b.name);
+      ask (s.hitX || s.hitY || m.time <= 0) {
+        ask (s.hitX || s.hitY) {
+          g.shake = 0.5;
+          sound(g, "slam");
+          ring(g, m, "frost", 8, 0.5, 90, b.hurts * 0.5);
+        }
+        then(m, "rest", 1.3 / rage); // this is when one can hit it
+      }
+    }
+    "rest" => ask (m.time <= 0) then(m, "chase", 1.8 / rage);
+    else => then(m, "chase", 1);
+  }
+}
+
+// ---- The worm: under the sand, and suddenly not ----
+
+ritual worm(g: Game, m: Mob, b: Beast, lair: Place, far: number, rage: number, dt: number) {
+  immortal p = g.player;
+  divine (m.mood) {
+    "chase" => then(m, "under", 2.6 / rage);
+    "under" => {
+      immortal dx = p.x - m.x;
+      immortal dy = p.y - m.y;
+      immortal long = Math.max(1, Math.sqrt(dx * dx + dy * dy));
+      ask (m.time > 0.55 && long > 6) {
+        // it follows the footsteps
+        m.x += dx / long * 92 * rage * dt;
+        m.y += dy / long * 92 * rage * dt;
+      }
+      ask (chanceOf(g.dice) < 0.5) burst(g, m.x, m.y, 1, 0xd8b86e, 40);
+      ask (m.time < 0.55) {
+        g.shake = Math.max(g.shake, 0.15);
+        burst(g, m.x, m.y, 1, 0xf0dca0, 60);
+      }
+      ask (m.time <= 0) {
+        slam(g, m, b.hurts, 30, b.name);
+        burst(g, m.x, m.y - 6, 22, 0xd8b86e, 110);
+        m.turn++;
+        then(m, "ready", 0.7);
+      }
+    }
+    "ready" => ask (m.time <= 0) {
+      ask (m.turn % 3 === 0) ring(g, m, "sand", 14, 0, 90 * rage, b.hurts * 0.5);
+      else fan(g, m, "sand", 5, 1.1, 130 * rage, b.hurts * 0.55);
+      then(m, "rest", 2.1 / rage);
+    }
+    "rest" => ask (m.time <= 0) then(m, "under", (2 + chanceOf(g.dice)) / rage);
+    else => then(m, "under", 2);
+  }
+}
+
+// ---- The Hollow King: all of that, and he is never where he was ----
+
+ritual hollow(g: Game, m: Mob, b: Beast, lair: Place, far: number, rage: number, dt: number) {
+  immortal p = g.player;
+  divine (m.mood) {
+    "chase" => {
+      go(g, m, b, p.x - m.x, p.y - m.y, b.pace * rage, dt);
+      ask (far < 30 && m.time < 1.2) {
+        m.goalX = 0;
+        then(m, "ready", 0.45 / rage);
+      }
+      else ask (m.time <= 0) {
+        m.turn++;
+        m.goalX = 1 + m.turn % 4;
+        ask (m.goalX === 2) {
+          burst(g, m.x, m.y - 10, 20, 0x4a2c69, 70);
+          somewhere(g, m, lair);
+          burst(g, m.x, m.y - 10, 20, 0x8a55b0, 70);
+          sound(g, "vanish");
+        }
+        then(m, "ready", 0.55 / rage);
+      }
+    }
+    "ready" => ask (m.time <= 0) {
+      divine (m.goalX) {
+        0 => slam(g, m, b.hurts, 42, b.name);
+        1 => fan(g, m, "fire", 5, 1.2, 140 * rage, b.hurts * 0.55);
+        2 => ring(g, m, "dark", 16, 0, 100 * rage, b.hurts * 0.5);
+        3 => {
+          ring(g, m, "fire", 9, 0, 80 * rage, b.hurts * 0.5);
+          ring(g, m, "dark", 9, 0.5, 120 * rage, b.hurts * 0.5);
+        }
+        else => fan(g, m, "dark", 9, 2.4, 110 * rage, b.hurts * 0.5);
+      }
+      then(m, "rest", 0.9 / rage);
+    }
+    "rest" => ask (m.time <= 0) then(m, "chase", 1.6 / rage);
+    else => then(m, "chase", 1);
+  }
+}

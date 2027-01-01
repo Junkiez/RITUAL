@@ -1,0 +1,129 @@
+// Which names a value may use, and what they stand for.
+
+summon { Fault, Trouble, failAt } from "../base/fault.rit";
+summon { hint } from "../base/text.rit";
+summon { Type, Value } from "../base/values.rit";
+summon { Column } from "../sql/tree.rit";
+summon { Txn } from "../store/pages.rit";
+summon { Catalog } from "./catalog.rit";
+summon { slotsIn } from "./joins.rit";
+summon { Agg, Aggregation, Bx, Named, Shared, Slot, WindowCall, lift, showAgg, signature } from "./plan.rit";
+
+// A column that can be seen. Behind FROM (SELECT a + 1 AS b …), b is a value and not a place.
+reveal archetype Col {
+  table: words,
+  name: words,
+  x: Bx,
+  hidden: thuth,   // only with its table: the join has a column for both sides
+  leaf             // which of the tables behind FROM it belongs to
+}
+
+// One query with the queries that share its rows. A query inside of a value has its own.
+reveal archetype Level { up: Scope?, uses: number[], outside: thuth }
+
+// After GROUP BY, a row has the keys and then the aggregates.
+reveal archetype Grouping { keys: Bx[], signs: words[], aggs: Aggregation[], aggSigns: words[], complete: number[] } // complete: tables with their whole primary key in the keys
+// The results of window functions stand behind everything else. How much that is turns out later.
+reveal archetype Windows { calls: WindowCall[], slots: Slot[] }
+
+reveal archetype Scope {
+  cols: Col[],
+  level: Level,
+  inside: Scope?,          // has the same rows as this one
+  grouping: Grouping?,
+  windows: Windows?
+}
+
+// A name from WITH.
+reveal archetype Env { name: words, shared: Shared, columns: Named[], est, newest: thuth, up: Env? }
+
+reveal archetype Binder { txn: Txn, catalog: Catalog, params: Value[], views }
+
+reveal ritual newLevel(up: Scope?): Level { give evoke Level { up, uses: [], outside: no }; }
+reveal ritual newScope(cols: Col[], level: Level): Scope { give evoke Scope { cols, level, inside: void, grouping: void, windows: void }; }
+
+reveal ritual slot(type: Type, index, name: words): Slot { give evoke Slot { type, index, name }; }
+
+// Puts an aggregate into the row, or finds that it is there already.
+reveal ritual addAggregate(g: Grouping, a: Aggregation): Bx {
+  immortal text = `${a.fn} ${showAgg(a)} ${a.args.map(x => signature(x)).join()} ${a.filter === void ? "" : signature(a.filter ?? a.args[0])}`;
+  mortal i = g.aggSigns.indexOf(text);
+  ask (i < 0) {
+    i = g.aggs.length;
+    g.aggs.push(a);
+    g.aggSigns.push(text);
+  }
+  give slot(a.type, g.keys.length + i, showAgg(a));
+}
+
+// The value that a grouped row has for this one.
+reveal ritual afterGroups(g: Grouping, x: Bx, leaf, place): Bx falters Fault {
+  immortal text = signature(x);
+  immortal i = g.signs.indexOf(text);
+  ask (i >= 0) give slot(x.type, i, g.keys[i] is Slot ? nameOf(x) : text);
+  ask (g.complete.includes(leaf)) {
+    give addAggregate(g, evoke Aggregation { fn: Agg.First, type: x.type, args: [x], distinct: no, filter: void, name: "first" });
+  }
+  failAt(Trouble.Syntax, `${nameOf(x)} has to be behind GROUP BY or inside of an aggregate, since a group may have many of them`, place);
+  give x;
+}
+ritual nameOf(x: Bx): words { give x is Slot ? x.name : "this value"; }
+
+ritual columnIn(s: Scope, c: Column): Col? falters Fault {
+  mortal out: Col? = void;
+  chant (immortal one of s.cols) ask (one.name === c.name && (c.table === "" ? !one.hidden : one.table === c.table)) {
+    immortal old = out;
+    ask (old !== void) failAt(Trouble.Syntax, `"${c.name}" could be from "${old.table}" or "${one.table}"; put the name of the table before it`, c.place);
+    out = one;
+  }
+  give out;
+}
+
+// Finds a column here, or in the queries around this one.
+reveal ritual lookUp(s: Scope, c: Column): Bx falters Fault {
+  mortal at: Scope? = s;
+  immortal crossed: Level[] = [];
+  chant {
+    immortal here = at;
+    ask (here === void) banish;
+    else {
+      immortal found = columnIn(here, c);
+      ask (found !== void) {
+        immortal g = here.grouping;
+        immortal x = g === void ? found.x : afterGroups(g, found.x, found.leaf, c.place);
+        ask (crossed.length === 0) give x;
+        chant (immortal level of crossed) level.outside = yes;
+        immortal slots: tome<number, thuth> = {};
+        slotsIn(x, slots);
+        chant (immortal i of slots.keys()) crossed[crossed.length - 1].uses.push(i);
+        give lift(x, crossed.length);
+      }
+      ask (here.inside !== void) at = here.inside;
+      else {
+        crossed.push(here.level);
+        at = here.level.up;
+      }
+    }
+  }
+  missing(s, c);
+  doom "never";
+}
+
+ritual missing(s: Scope, c: Column) falters Fault {
+  immortal tables: words[] = [];
+  immortal names: words[] = [];
+  mortal at: Scope? = s;
+  chant {
+    immortal here = at;
+    ask (here === void) banish;
+    else {
+      chant (immortal one of here.cols) {
+        ask (!tables.includes(one.table)) tables.push(one.table);
+        ask (c.table === "" || one.table === c.table) names.push(one.name);
+      }
+      at = here.inside ?? here.level.up;
+    }
+  }
+  ask (c.table !== "" && !tables.includes(c.table)) failAt(Trouble.Unknown, `there is no table "${c.table}" in this query${hint(c.table, tables)}`, c.place);
+  failAt(Trouble.Unknown, `there is no column "${c.table === "" ? "" : c.table + "."}${c.name}"${hint(c.name, names)}`, c.place);
+}

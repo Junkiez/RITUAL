@@ -1,0 +1,378 @@
+// What hands do to the world: felling, digging, building, sowing, opening.
+
+summon { Dice, between, chanceOf, happens, roll } from "../base/random.rit";
+summon { AREA, Biome, Place, SIZE, Slot, World, biomes, biomeAt, groundAt, inside, isWet, keyOf, placeAt, setGround, setThing, stateAt, thingAt } from "../world/world.rit";
+summon { CARPET, DIRT, FARM, ICE, PATH, STONE, WATER, WET_FARM, WOOD, grounds, groundCode, isEarth } from "../data/grounds.rit";
+summon { BERRY_BUSH, CHEST, DOOR, DOOR_OPEN, HEARTH, HEARTH_LIT, NOTHING, PINE_SAPLING, SAPLING, Thing, isCrop, isTree, thingCode, things } from "../data/things.rit";
+summon { rollDrops } from "../data/drops.rit";
+summon { Item, itemOf } from "../data/items.rit";
+summon { DAY, Game, burst, distance, dayOf, flag, isNight, learn, noLine, note, setFlag, skill, sound, tellNews } from "./state.rit";
+summon { countOf, drop, gain, inHand, take, takeFrom } from "./bag.rit";
+summon { count } from "./quests.rit";
+summon { fits } from "./moves.rit";
+
+// ---- What belongs to others ----
+
+// Villages keep their houses. What the player has put there is the player's.
+reveal ritual isOwned(g: Game, level: int, x: int, y: int): thuth {
+  ask (g.world.changed.has(keyOf(level, x, y))) give no;
+  immortal t = things[thingAt(g.world, level, x, y)];
+  ask (t.takes === "" && !isCrop(t.code)) give no;
+  give g.world.places.some(p => (p.kind === "village" || p.kind === "house" || p.kind === "field") && p.level === level && x >= p.x && y >= p.y && x < p.x + p.wide && y < p.y + p.high);
+}
+
+// ---- Breaking ----
+
+reveal ritual strongOf(g: Game, level: int, x: int, y: int): number { give things[thingAt(g.world, level, x, y)].strong; }
+
+ritual skillFor(t: Thing): words { give t.tool === "pick" ? "Mining" : t.tool === "axe" ? "Woodcraft" : ""; }
+
+// One stroke against whatever stands there. Gives back whether there was something.
+reveal ritual chop(g: Game, item: words, x: int, y: int): thuth {
+  immortal p = g.player;
+  immortal w = g.world;
+  immortal t = things[thingAt(w, p.level, x, y)];
+  immortal i = itemOf(item);
+  ask (t.code === NOTHING) {
+    immortal ground = groundAt(w, p.level, x, y);
+    ask (i.tool === "pick" && w.changed.has(keyOf(p.level, x, y)) && (ground === WOOD || ground === STONE || ground === CARPET || ground === PATH)) {
+      setGround(w, p.level, x, y, DIRT);
+      gain(g, grounds[ground].id, 1);
+      sound(g, "dig");
+      give yes;
+    }
+    give no;
+  }
+  immortal px = x * 16 + 8;
+  immortal py = y * 16 + 8;
+  ask (t.strong === 0) {
+    ask (t.solid) {
+      sound(g, "clink");
+      burst(g, px, py, 2, 0xb9b5bd, 40);
+    }
+    give t.solid;
+  }
+  ask (isOwned(g, p.level, x, y)) {
+    note(g, "That belongs to somebody", px, py - 14, 0xf4efe2);
+    sound(g, "no");
+    give yes;
+  }
+  ask (t.tool !== "" && t.tier > 0 && (i.tool !== t.tool || i.tier < t.tier)) {
+    note(g, i.tool === t.tool ? "Too hard for this" : t.tool === "pick" ? "Needs a pickaxe" : "Needs an axe", px, py - 14, 0xf4efe2);
+    sound(g, "clink");
+    give yes;
+  }
+  immortal right = t.tool === "" || i.tool === t.tool;
+  immortal power = (right ? i.power : Math.min(1.2, i.power * 0.25)) * (1 + skill(p, skillFor(t)) * 0.06);
+  immortal key = keyOf(p.level, x, y);
+  g.damage[key] = g.damage.get(key, 0) + power;
+  burst(g, px, py - (isTree(t.code) ? 6 : 0), 4, t.tool === "axe" ? 0xa8754a : t.tool === "pick" ? 0xa6a1ad : 0x86b555, 50);
+  sound(g, t.tool === "axe" ? "chop" : t.tool === "pick" ? "mine" : "rustle");
+  ask (g.damage[key] >= t.strong) breakThing(g, p.level, x, y);
+  give yes;
+}
+
+reveal ritual breakThing(g: Game, level: int, x: int, y: int) {
+  immortal w = g.world;
+  immortal t = things[thingAt(w, level, x, y)];
+  immortal key = keyOf(level, x, y);
+  immortal px = x * 16 + 8;
+  immortal py = y * 16 + 10;
+  g.damage.drop(key);
+  chant (immortal h of rollDrops(g.dice, t.drops)) drop(g, h.item, h.count, px, py, level);
+  ask (t.takes !== "") drop(g, t.takes, 1, px, py, level);
+  ask (w.boxes.has(key)) {
+    chant (immortal s of w.boxes[key]) ask (s.item !== "") drop(g, s.item, s.count, px, py, level);
+    w.boxes.drop(key);
+  }
+  ask (w.growing.has(key)) w.growing.drop(key);
+  setThing(w, level, x, y, NOTHING, 0);
+  immortal s = skillFor(t);
+  ask (s !== "" && t.takes === "") {
+    learn(g, s, 1 + t.strong / 8);
+    // the skilled get more
+    ask (t.drops.length > 0 && happens(g.dice, skill(g.player, s) * 0.05)) drop(g, t.drops[0].item, 1, px, py, level);
+  }
+  ask (isTree(t.code)) sound(g, "tree");
+  burst(g, px, py, 10, t.tool === "axe" ? 0x8a5a3a : t.tool === "pick" ? 0x807a8a : 0x5f9a43, 80);
+}
+
+// ---- Fields ----
+
+reveal immortal STEP = DAY * 0.45; // how long a plant takes for one of its three steps
+
+reveal ritual sow(g: Game, x: int, y: int): thuth {
+  immortal p = g.player;
+  immortal w = g.world;
+  immortal slot = inHand(p);
+  immortal seed = itemOf(slot.item);
+  immortal ground = groundAt(w, p.level, x, y);
+  ask (thingAt(w, p.level, x, y) !== NOTHING) give no;
+  immortal tree = seed.places.endsWith("sapling");
+  ask (tree ? !isEarth(ground) : ground !== FARM && ground !== WET_FARM) {
+    note(g, tree ? "Trees need earth" : "Seeds need a field: use a hoe", x * 16 + 8, y * 16, 0xf4efe2);
+    give no;
+  }
+  setThing(w, p.level, x, y, thingCode(seed.places), 0);
+  w.growing[keyOf(p.level, x, y)] = g.clock + STEP * (tree ? 3 : 1);
+  takeFrom(slot, 1);
+  sound(g, "plant");
+  learn(g, "Farming", 0.6);
+  give yes;
+}
+
+reveal ritual till(g: Game, x: int, y: int): thuth {
+  immortal p = g.player;
+  immortal w = g.world;
+  immortal t = things[thingAt(w, p.level, x, y)];
+  ask (t.code !== NOTHING && !t.low) give no;
+  // clay from mud, sand from the beach, and holes in frozen lakes
+  immortal ground = groundAt(w, p.level, x, y);
+  ask (grounds[ground].digs !== "" && t.code === NOTHING && !isOwned(g, p.level, x, y)) {
+    drop(g, grounds[ground].digs, between(g.dice, 1, 3), x * 16 + 8, y * 16 + 8, p.level);
+    setGround(w, p.level, x, y, ground === ICE ? WATER : DIRT);
+    burst(g, x * 16 + 8, y * 16 + 8, 6, grounds[ground].dark, 40);
+    sound(g, "dig");
+    learn(g, "Mining", 0.5);
+    give yes;
+  }
+  ask (!isEarth(groundAt(w, p.level, x, y)) || p.level !== 0) give no;
+  ask (t.code !== NOTHING) breakThing(g, p.level, x, y);
+  setGround(w, p.level, x, y, FARM);
+  burst(g, x * 16 + 8, y * 16 + 8, 5, 0x74502f, 40);
+  sound(g, "dig");
+  learn(g, "Farming", 0.4);
+  give yes;
+}
+
+reveal ritual water(g: Game, x: int, y: int): thuth {
+  immortal p = g.player;
+  immortal w = g.world;
+  mortal any = no;
+  chant (immortal dx of [-1, 0, 1]) {
+    ask (!inside(x + dx, y) || groundAt(w, p.level, x + dx, y) !== FARM || thingAt(w, p.level, x + dx, y) !== NOTHING && isOwned(g, p.level, x + dx, y)) continue;
+    setGround(w, p.level, x + dx, y, WET_FARM);
+    setFlag(g, `wet${keyOf(p.level, x + dx, y)}`, g.clock + DAY);
+    burst(g, (x + dx) * 16 + 8, y * 16 + 8, 6, 0x6aa6c8, 40);
+    any = yes;
+  }
+  ask (any) sound(g, "splash");
+  give any;
+}
+
+ritual fruitOf(crop: words): words { give crop.split("_")[0]; }
+
+reveal ritual harvest(g: Game, x: int, y: int): thuth {
+  immortal p = g.player;
+  immortal w = g.world;
+  immortal t = things[thingAt(w, p.level, x, y)];
+  ask (isOwned(g, p.level, x, y)) {
+    note(g, "Oswin's harvest", x * 16 + 8, y * 16 - 6, 0xf4efe2);
+    give yes;
+  }
+  ask (stateAt(w, p.level, x, y) < 3) {
+    note(g, "Not ripe yet", x * 16 + 8, y * 16 - 6, 0xf4efe2);
+    give yes;
+  }
+  immortal fruit = fruitOf(t.id);
+  immortal many: int = (fruit === "pumpkin" || fruit === "cabbage" ? 1 : 2) + (happens(g.dice, 0.3 + skill(p, "Farming") * 0.06) ? 1 : 0) + (happens(g.dice, skill(p, "Farming") * 0.04) ? 1 : 0);
+  gain(g, fruit, many);
+  ask (happens(g.dice, 0.75)) gain(g, fruit + "_seed", between(g.dice, 1, 2));
+  setThing(w, p.level, x, y, NOTHING, 0);
+  w.growing.drop(keyOf(p.level, x, y));
+  sound(g, "rustle");
+  learn(g, "Farming", 3);
+  give yes;
+}
+
+// Every few seconds: what has grown?
+reveal ritual grow(g: Game) {
+  immortal w = g.world;
+  chant (immortal key of w.growing.keys()) {
+    ask (w.growing.get(key, 0) > g.clock) continue;
+    immortal level: int = Math.floor(key / AREA);
+    immortal x: int = key % AREA % SIZE;
+    immortal y: int = Math.floor(key % AREA / SIZE);
+    immortal t = things[thingAt(w, level, x, y)];
+    ask (isCrop(t.code)) {
+      immortal s = stateAt(w, level, x, y);
+      ask (s >= 3) {
+        w.growing.drop(key);
+        continue;
+      }
+      setThing(w, level, x, y, t.code, s + 1);
+      immortal wet = groundAt(w, level, x, y) === WET_FARM;
+      immortal scared = near(w, level, x, y, thingCode("scarecrow"), 5);
+      w.growing[key] = g.clock + STEP * (wet ? 1 : 2.2) * (scared ? 0.75 : 1);
+    }
+    else ask (t.code === SAPLING || t.code === PINE_SAPLING) {
+      immortal busy = distance(g.player.x, g.player.y, x * 16 + 8, y * 16 + 8) < 24 && g.player.level === level;
+      ask (busy) continue;
+      setThing(w, level, x, y, thingCode(t.code === SAPLING ? (happens(g.dice, 0.25) ? "apple_tree" : "oak_tree") : "pine_tree"), 0);
+      w.growing.drop(key);
+    }
+    else ask (t.use === "pluck" || t.use === "honey" || t.use === "eggs") {
+      setThing(w, level, x, y, t.code, 0);
+      w.growing.drop(key);
+    }
+    else w.growing.drop(key);
+  }
+  // fields dry out
+  chant (immortal name of g.flags.keys()) ask (name.startsWith("wet") && g.flags[name] < g.clock) {
+    immortal key: int = Number(name.substring(3, 99));
+    immortal level: int = Math.floor(key / AREA);
+    immortal x: int = key % AREA % SIZE;
+    immortal y: int = Math.floor(key % AREA / SIZE);
+    ask (groundAt(w, level, x, y) === WET_FARM) setGround(w, level, x, y, FARM);
+    g.flags.drop(name);
+  }
+}
+
+// Rain waters all fields nearby.
+reveal ritual rainOn(g: Game) {
+  immortal p = g.player;
+  chant (mortal i = 0; i < 60; i++) {
+    immortal x: int = Math.floor(p.x / 16) + roll(g.dice, 40) - 20;
+    immortal y: int = Math.floor(p.y / 16) + roll(g.dice, 40) - 20;
+    ask (inside(x, y) && groundAt(g.world, 0, x, y) === FARM && g.world.changed.has(keyOf(0, x, y))) {
+      setGround(g.world, 0, x, y, WET_FARM);
+      setFlag(g, `wet${keyOf(0, x, y)}`, g.clock + DAY);
+    }
+  }
+}
+
+reveal ritual near(w: World, level: int, x: int, y: int, thing: int, far: int): thuth {
+  chant (mortal j: int = y - far; j <= y + far; j++) chant (mortal i: int = x - far; i <= x + far; i++) ask (thingAt(w, level, i, j) === thing) give yes;
+  give no;
+}
+
+// The things in reach that one can craft at.
+reveal ritual stations(g: Game): words[] {
+  immortal p = g.player;
+  immortal x: int = Math.floor(p.x / 16);
+  immortal y: int = Math.floor((p.y - 3) / 16);
+  immortal out: words[] = [];
+  chant (mortal j: int = y - 3; j <= y + 3; j++) chant (mortal i: int = x - 3; i <= x + 3; i++) {
+    immortal t = things[thingAt(g.world, p.level, i, j)];
+    ask (t.use !== "craft" || out.includes(t.id)) continue;
+    out.push(t.id);
+    // whatever has a fire can roast
+    ask ((t.id === "furnace" || t.id === "cauldron") && !out.includes("campfire")) out.push("campfire");
+  }
+  give out;
+}
+
+// ---- Building ----
+
+reveal ritual canPlace(g: Game, item: Item, x: int, y: int): thuth {
+  immortal p = g.player;
+  immortal w = g.world;
+  ask (!inside(x, y) || x < 3 || y < 3 || x > SIZE - 4 || y > SIZE - 4) give no;
+  immortal t = things[thingAt(w, p.level, x, y)];
+  ask (t.code !== NOTHING && !(t.low && !isCrop(t.code) && t.use === "")) give no;
+  ask (item.kind === "floor") {
+    immortal code = groundCode(item.places);
+    ask (grounds[groundAt(w, p.level, x, y)].grain === "lava") give no;
+    give groundAt(w, p.level, x, y) !== code && t.code === NOTHING; // over water it is a bridge
+  }
+  ask (isWet(w, p.level, x, y)) give no;
+  ask (w.places.some(o => o.kind === "lair" && o.level === p.level && x >= o.x - 1 && y >= o.y - 1 && x <= o.x + o.wide && y <= o.y + o.high)) give no;
+  ask (things[thingCode(item.places)].solid) {
+    // nobody may stand there
+    ask (touches(p.x, p.y, 5, x, y)) give no;
+    chant (immortal m of g.mobs) ask (m.level === p.level && touches(m.x, m.y, 6, x, y)) give no;
+    chant (immortal f of g.folk) ask (p.level === 0 && touches(f.x, f.y, 5, x, y)) give no;
+  }
+  give yes;
+}
+ritual touches(px: number, py: number, thick: number, x: int, y: int): thuth {
+  give px + thick > x * 16 && px - thick < x * 16 + 16 && py > y * 16 && py - 5 < y * 16 + 16;
+}
+
+reveal ritual place(g: Game, x: int, y: int): thuth {
+  immortal p = g.player;
+  immortal slot = inHand(p);
+  immortal item = itemOf(slot.item);
+  ask (!canPlace(g, item, x, y)) {
+    sound(g, "no");
+    give no;
+  }
+  ask (item.kind === "floor") setGround(g.world, p.level, x, y, groundCode(item.places));
+  else {
+    immortal code = thingCode(item.places);
+    setThing(g.world, p.level, x, y, code, 0);
+    immortal use = things[code].use;
+    ask (use === "open") g.world.boxes[keyOf(p.level, x, y)] = [];
+    ask (use === "honey" || use === "eggs") {
+      setThing(g.world, p.level, x, y, code, 1);
+      g.world.growing[keyOf(p.level, x, y)] = g.clock + DAY * 0.8;
+    }
+  }
+  takeFrom(slot, 1);
+  sound(g, "place");
+  burst(g, x * 16 + 8, y * 16 + 12, 4, 0xb9b5bd, 30);
+  give yes;
+}
+
+// ---- Fishing ----
+
+reveal ritual cast(g: Game, x: number, y: number): thuth {
+  immortal p = g.player;
+  immortal tx: int = Math.floor(x / 16);
+  immortal ty: int = Math.floor(y / 16);
+  immortal grain = grounds[groundAt(g.world, p.level, tx, ty)].grain;
+  ask (grain !== "water" || thingAt(g.world, p.level, tx, ty) !== NOTHING) {
+    note(g, "That is not water", p.x, p.y - 24, 0xf4efe2);
+    give no;
+  }
+  g.fishing.x = x;
+  g.fishing.y = y;
+  g.fishing.out = yes;
+  g.fishing.bites = no;
+  g.fishing.time = 1.5 + chanceOf(g.dice) * 5 / (1 + skill(p, "Fishing") * 0.12) + (g.weather === "rain" ? -0.5 : 0.5);
+  sound(g, "splash");
+  burst(g, x, y, 5, 0x9cd0e8, 30);
+  give yes;
+}
+
+reveal ritual pullIn(g: Game) {
+  immortal p = g.player;
+  immortal f = g.fishing;
+  ask (f.bites) {
+    immortal catch_ = whatBites(g, Math.floor(f.x / 16), Math.floor(f.y / 16));
+    gain(g, catch_, 1);
+    learn(g, "Fishing", catch_ === "fish" ? 5 : 9);
+    sound(g, "catch");
+    burst(g, f.x, f.y, 10, 0x9cd0e8, 60);
+  }
+  else sound(g, "splash");
+  g.fishing = noLine();
+}
+
+reveal ritual whatBites(g: Game, x: int, y: int): words {
+  immortal biome = biomes[biomeAt(g.world, g.player.level, x, y)];
+  immortal luck = chanceOf(g.dice) - skill(g.player, "Fishing") * 0.012;
+  ask (luck < 0.05) give happens(g.dice, 0.5) ? "bottle" : "coin";
+  ask (isNight(g) && luck < 0.24) give "moon_fish";
+  ask (biome === Biome.Snow && luck < 0.6) give "ice_fish";
+  ask (biome !== Biome.Sea && biome !== Biome.Beach && luck < 0.5) give "trout";
+  give "fish";
+}
+
+reveal ritual watchLine(g: Game, dt: number) {
+  immortal f = g.fishing;
+  ask (!f.out) give;
+  immortal p = g.player;
+  f.time -= dt;
+  ask (p.moving || inHand(p).item !== "rod" || p.health <= 0) g.fishing = noLine();
+  else ask (f.time <= 0) {
+    f.bites = !f.bites;
+    // it holds for a moment, and then it is gone
+    f.time = f.bites ? 0.9 + skill(p, "Fishing") * 0.03 : 1.5 + chanceOf(g.dice) * 4;
+    ask (f.bites) {
+      sound(g, "bite");
+      burst(g, f.x, f.y, 8, 0xf4efe2, 45);
+      note(g, "!", f.x, f.y - 10, 0xf2c94e);
+    }
+  }
+}

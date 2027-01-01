@@ -1,0 +1,105 @@
+// A font of 5 by 7 pixels. Each letter has 5 columns, whose lowest bit is on top.
+
+summon { Screen, box } from "./sprite.rit";
+
+immortal columns = `
+0000000000 00005f0000 0007000700 147f147f14 242a7f2a12 2313086462 3649552250 0005030000 001c224100 0041221c00
+14083e0814 08083e0808 0050300000 0808080808 0060600000 2010080402 3e5149453e 00427f4000 4261514946 2141454b31
+1814127f10 2745454539 3c4a494930 0171090503 3649494936 064949291e 0036360000 0056360000 0814224100 1414141414
+0041221408 0201510906 324979413e 7e1111117e 7f49494936 3e41414122 7f4141221c 7f49494941 7f09090901 3e4149497a
+7f0808087f 00417f4100 2040413f01 7f08142241 7f40404040 7f020c027f 7f0408107f 3e4141413e 7f09090906 3e4151215e
+7f09192946 4649494931 01017f0101 3f4040403f 1f2040201f 3f4038403f 6314081463 0708700807 6151494543 007f414100
+0204081020 0041417f00 0402010204 4040404040 0001020400 2054545478 7f48444438 3844444420 384444487f 3854545418
+087e090102 0c5252523e 7f08040478 00447d4000 2040443d00 7f10284400 00417f4000 7c04180478 7c08040478 3844444438
+7c14141408 081414187c 7c08040408 4854545420 043f444020 3c4040207c 1c2040201c 3c4030403c 4428102844 0c5050503c
+4464544c44 0008364100 00007f0000 0041360800 1008081008
+`;
+
+ritual digit(c): int { give c >= 97 ? c - 87 : c - 48; }
+
+// For each letter: where it starts, how wide it is, and its columns.
+immortal shapes: int[][] = [];
+
+ritual load() {
+  chant (immortal word of columns.split("\n").join(" ").split(" ")) ask (word !== "") {
+    immortal all: int[] = range(5).map(i => digit(word.charCodeAt(i * 2)) * 16 + digit(word.charCodeAt(i * 2 + 1)));
+    mortal from = 0;
+    mortal to = 5;
+    chant (from < 5 && all[from] === 0) from++;
+    chant (to > from && all[to - 1] === 0) to--;
+    shapes.push(from === 5 ? [0, 0] : all.slice(from, to)); // a space is two wide
+  }
+}
+load();
+
+reveal immortal LINE = 9; // from one line to the next
+
+ritual shapeOf(c): int[] { give c >= 32 && c < 32 + shapes.length ? shapes[c - 32] : shapes[31]; }
+
+reveal ritual textWide(s: words): int {
+  mortal n: int = 0;
+  chant (mortal i = 0; i < s.length; i++) n += shapeOf(s.charCodeAt(i)).length + 1;
+  give Math.max(0, n - 1);
+}
+
+reveal ritual write(to: Screen, s: words, x: int, y: int, c: float4) {
+  immortal picture = to.picture;
+  mortal at: int = x;
+  chant (mortal i = 0; i < s.length; i++) {
+    immortal shape = shapeOf(s.charCodeAt(i));
+    chant (mortal column: int = 0; column < shape.length; column++) {
+      immortal bits: int = shape[column];
+      immortal px: int = at + column;
+      ask (bits !== 0 && px >= 0 && px < to.wide) chant (mortal row: int = 0; row < 7; row++) {
+        ask ((bits >> row & 1) !== 0 && y + row >= 0 && y + row < to.high) picture[y + row, px] = c;
+      }
+    }
+    at += shape.length + 1;
+  }
+}
+
+immortal dark = float4(0.07, 0.05, 0.09, 1);
+
+// With a shadow, for words over the world.
+reveal ritual writeOver(to: Screen, s: words, x: int, y: int, c: float4) {
+  write(to, s, x + 1, y + 1, dark);
+  write(to, s, x, y, c);
+}
+
+reveal ritual writeMiddle(to: Screen, s: words, x: int, y: int, c: float4) { writeOver(to, s, x - (textWide(s) >> 1), y, c); }
+reveal ritual writeRight(to: Screen, s: words, x: int, y: int, c: float4) { writeOver(to, s, x - textWide(s), y, c); }
+
+// Each pixel as a square, for titles.
+reveal ritual writeLarge(to: Screen, s: words, x: int, y: int, times: int, c: float4) {
+  mortal at: int = x;
+  chant (mortal i = 0; i < s.length; i++) {
+    immortal shape = shapeOf(s.charCodeAt(i));
+    chant (mortal column: int = 0; column < shape.length; column++) chant (mortal row: int = 0; row < 7; row++) {
+      ask ((shape[column] >> row & 1) !== 0) box(to, at + column * times, y + row * times, times, times, c);
+    }
+    at += (shape.length + 1) * times;
+  }
+}
+
+// Breaks words into lines that are not wider than this.
+reveal ritual wrap(s: words, wide: int): words[] {
+  immortal out: words[] = [];
+  chant (immortal part of s.split("\n")) {
+    mortal line = "";
+    chant (immortal word of part.split(" ")) {
+      immortal longer = line === "" ? word : line + " " + word;
+      ask (line !== "" && textWide(longer) > wide) {
+        out.push(line);
+        line = word;
+      } else line = longer;
+    }
+    out.push(line);
+  }
+  give out;
+}
+
+reveal ritual paragraph(to: Screen, s: words, x: int, y: int, wide: int, c: float4): int {
+  immortal lines = wrap(s, wide);
+  chant (immortal i, line of lines) write(to, line, x, y + i * LINE, c);
+  give y + lines.length * LINE;
+}

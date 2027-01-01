@@ -1,0 +1,253 @@
+// A game as bytes. The world is not in there, only its number and what has been changed about it.
+
+summon {
+  Reader, Writer, checksum, getByte, getCount, getNumber, getWords, newWriter, putByte, putCount, putNumber, putWords, readerOf
+} from "../base/bytes.rit";
+summon { AREA, SIZE, Slot, setGround, setThing } from "../world/world.rit";
+summon { makeWorld } from "../world/make.rit";
+summon { grounds } from "../data/grounds.rit";
+summon { things } from "../data/things.rit";
+summon { items } from "../data/items.rit";
+summon { beasts } from "../data/beasts.rit";
+summon { Game, Loose, newMob } from "./state.rit";
+summon { gameOf } from "./game.rit";
+
+immortal VERSION: int = 1;
+
+ritual putSlots(w: Writer, slots: Slot[]) {
+  putCount(w, slots.length);
+  chant (immortal s of slots) {
+    putWords(w, s.item);
+    putCount(w, s.count);
+  }
+}
+ritual getSlots(r: Reader): Slot[] falters words {
+  immortal n = getCount(r);
+  immortal out: Slot[] = [];
+  chant (immortal _ of range(n)) {
+    immortal item = getWords(r);
+    immortal count: int = getCount(r);
+    // what a later version no longer knows is left out
+    out.push(evoke Slot { item: items.has(item) ? item : "", count: items.has(item) ? count : 0 });
+  }
+  give out;
+}
+
+ritual putTome(w: Writer, t: tome<words, number>) {
+  putCount(w, t.length);
+  chant (immortal key, value := t) {
+    putWords(w, key);
+    putNumber(w, value);
+  }
+}
+ritual getTome(r: Reader, into: tome<words, number>) falters words {
+  chant (immortal key of into.keys()) into.drop(key);
+  immortal n = getCount(r);
+  chant (immortal _ of range(n)) {
+    immortal key = getWords(r);
+    into[key] = getNumber(r);
+  }
+}
+
+reveal ritual save(g: Game): byte[] {
+  immortal w = newWriter();
+  putByte(w, VERSION);
+  putCount(w, g.world.seed);
+  // for the list of saved games
+  putNumber(w, g.clock);
+  putNumber(w, g.time);
+
+  putCount(w, g.world.changed.length);
+  chant (immortal key of g.world.changed.keys()) {
+    immortal l = g.world.levels[Math.floor(key / AREA)];
+    immortal i: int = key % AREA;
+    putCount(w, key);
+    putByte(w, l.ground[i]);
+    putByte(w, l.thing[i]);
+    putByte(w, l.state[i]);
+  }
+  putCount(w, g.world.boxes.length);
+  chant (immortal key, slots := g.world.boxes) {
+    putCount(w, key);
+    putSlots(w, slots.filter(s => s.item !== ""));
+  }
+  putCount(w, g.world.signs.length);
+  chant (immortal key, text := g.world.signs) {
+    putCount(w, key);
+    putWords(w, text);
+  }
+  putCount(w, g.world.growing.length);
+  chant (immortal key, time := g.world.growing) {
+    putCount(w, key);
+    putNumber(w, time);
+  }
+  // what the map shows: how many tiles are alike, and then how many are not
+  chant (immortal l of g.world.levels) {
+    mortal last: int = 0;
+    mortal run: int = 0;
+    chant (mortal i: int = 0; i < AREA; i++) {
+      ask (l.seen[i] === last) run++;
+      else {
+        putCount(w, run);
+        last = l.seen[i];
+        run = 1;
+      }
+    }
+    putCount(w, run);
+  }
+
+  immortal p = g.player;
+  chant (immortal x of [p.x, p.y, p.level, p.way, p.health, p.most, p.food, p.breath, p.hand, p.coins, p.bedX, p.bedY, p.bedLevel, p.cold]) putNumber(w, x);
+  putSlots(w, p.bag);
+  putSlots(w, p.worn);
+  putTome(w, p.skills);
+  putTome(w, p.effects);
+  putTome(w, g.flags);
+  putTome(w, g.progress);
+  putTome(w, g.kills);
+  putTome(w, g.made);
+  putCount(w, g.quests.length);
+  chant (immortal key, value := g.quests) {
+    putWords(w, key);
+    putWords(w, value);
+  }
+  putWords(w, g.weather);
+  putNumber(w, g.weatherLeft);
+  immortal tame = g.mobs.filter(m => m.tame > 0);
+  putCount(w, tame.length);
+  chant (immortal m of tame) {
+    putWords(w, m.kind);
+    chant (immortal x of [m.x, m.y, m.level]) putNumber(w, x);
+  }
+  putCount(w, g.loose.length);
+  chant (immortal l of g.loose) {
+    putWords(w, l.item);
+    putCount(w, l.count);
+    chant (immortal x of [l.x, l.y, l.level]) putNumber(w, x);
+  }
+  immortal check = checksum(w.bytes, w.bytes.length);
+  chant (immortal shift of [0, 8, 16, 24]) putByte(w, check >> shift);
+  give w.bytes;
+}
+
+reveal archetype Summary { day: int, hours: number }
+
+// What the title says about a saved game, without building its world.
+reveal ritual summaryOf(bytes: byte[]): Summary falters words {
+  immortal r = readerOf(bytes);
+  ask (getByte(r) !== VERSION) falter "it is from another version";
+  getCount(r);
+  immortal clock = getNumber(r);
+  give evoke Summary { day: Math.floor((clock + 180) / 720) + 1, hours: getNumber(r) / 3600 };
+}
+
+reveal ritual load(bytes: byte[]): Game falters words {
+  ask (bytes.length < 40) falter "it is too short";
+  immortal end = readerOf(bytes);
+  end.at = bytes.length - 4;
+  mortal check: int = 0;
+  chant (immortal shift of [0, 8, 16, 24]) check = check | getByte(end) << shift;
+  ask (check !== checksum(bytes, bytes.length - 4)) falter "it is damaged";
+  immortal r = readerOf(bytes);
+  ask (getByte(r) !== VERSION) falter "it is from another version";
+  immortal seed: int = getCount(r);
+  immortal clock = getNumber(r);
+  immortal time = getNumber(r);
+  immortal world = makeWorld(seed);
+  immortal changes = getCount(r);
+  chant (immortal _ of range(changes)) {
+    immortal key: int = getCount(r);
+    immortal ground = getByte(r);
+    immortal thing = getByte(r);
+    immortal state = getByte(r);
+    ask (key < 0 || key >= AREA * 3 || ground >= grounds.length || thing >= things.length) falter "a tile makes no sense";
+    immortal level: int = Math.floor(key / AREA);
+    setGround(world, level, key % AREA % SIZE, Math.floor(key % AREA / SIZE), ground);
+    setThing(world, level, key % AREA % SIZE, Math.floor(key % AREA / SIZE), thing, state);
+  }
+  world.boxes = {};
+  immortal boxes = getCount(r);
+  chant (immortal _ of range(boxes)) {
+    immortal key = getCount(r);
+    world.boxes[key] = getSlots(r);
+  }
+  immortal signs = getCount(r);
+  chant (immortal _ of range(signs)) {
+    immortal key = getCount(r);
+    world.signs[key] = getWords(r);
+  }
+  immortal growing = getCount(r);
+  chant (immortal _ of range(growing)) {
+    immortal key = getCount(r);
+    world.growing[key] = getNumber(r);
+  }
+  chant (immortal l of world.levels) {
+    mortal at: int = 0;
+    mortal value: int = 0;
+    chant (at < AREA) {
+      immortal run: int = getCount(r);
+      ask (at + run > AREA) falter "the map makes no sense";
+      ask (value === 1) chant (immortal i of range(run)) l.seen[at + i] = 1;
+      at += run;
+      value = 1 - value;
+      ask (run === 0 && at >= AREA) banish;
+    }
+  }
+
+  immortal g = gameOf(world);
+  g.clock = clock;
+  g.time = time;
+  immortal p = g.player;
+  immortal n: number[] = [];
+  chant (immortal _ of range(14)) n.push(getNumber(r));
+  p.x = n[0];
+  p.y = n[1];
+  p.level = n[2];
+  p.way = n[3];
+  p.health = n[4];
+  p.most = n[5];
+  p.food = n[6];
+  p.breath = n[7];
+  p.hand = n[8];
+  p.coins = n[9];
+  p.bedX = n[10];
+  p.bedY = n[11];
+  p.bedLevel = n[12];
+  p.cold = n[13];
+  p.bag = getSlots(r);
+  p.worn = getSlots(r);
+  getTome(r, p.skills);
+  getTome(r, p.effects);
+  getTome(r, g.flags);
+  getTome(r, g.progress);
+  getTome(r, g.kills);
+  getTome(r, g.made);
+  immortal quests = getCount(r);
+  chant (immortal _ of range(quests)) {
+    immortal key = getWords(r);
+    g.quests[key] = getWords(r);
+  }
+  g.weather = getWords(r);
+  g.weatherLeft = getNumber(r);
+  immortal tame = getCount(r);
+  chant (immortal _ of range(tame)) {
+    immortal kind = getWords(r);
+    immortal x = getNumber(r);
+    immortal y = getNumber(r);
+    immortal level = getNumber(r);
+    ask (!beasts.has(kind)) continue;
+    immortal m = newMob(g, kind, level, x, y, -1);
+    m.tame = 1;
+    g.mobs.push(m);
+  }
+  immortal lying = getCount(r);
+  chant (immortal _ of range(lying)) {
+    immortal item = getWords(r);
+    immortal count: int = getCount(r);
+    immortal x = getNumber(r);
+    immortal y = getNumber(r);
+    immortal level: int = getNumber(r);
+    ask (items.has(item)) g.loose.push(evoke Loose { item, count, x, y, level, age: 1, fromX: x, fromY: y });
+  }
+  give g;
+}

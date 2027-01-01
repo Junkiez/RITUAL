@@ -1,0 +1,6 @@
+{
+  "listen": "localhost:8095",
+  "services": {
+    "grimoire": { "source": "server/service.rit", "public": true, "files": "./data", "memoryMB": 1024, "timeoutMs": 60000 }
+  }
+}

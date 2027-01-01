@@ -1,0 +1,398 @@
+// B-trees: entries in the order of their keys. Tables and indexes are made of these.
+//
+// A key is a list of values, and so is what belongs to it. A shorter key stands for all that start
+// with it when looking for something.
+
+summon { Fault, Trouble, fail } from "../base/fault.rit";
+summon { Type, Value, compare, compareRows, whole } from "../base/values.rit";
+summon { PAGE, Page, Store, Tree, Txn, freePage, newPage, pageOf, pageToChange, sizeOfRow } from "./pages.rit";
+
+reveal immortal none: Value[] = []; // what belongs to a key in an index
+
+ritual insertAt<T>(list: T[], at, x: T) {
+  list.push(x);
+  chant (mortal i: int = list.length - 1; i > at; i--) list[i] = list[i - 1];
+  list[at] = x;
+}
+
+ritual removeAt<T>(list: T[], at) {
+  chant (mortal i: int = at; i < list.length - 1; i++) list[i] = list[i + 1];
+  list.pop();
+}
+
+// Compares only as many values as the bound has.
+ritual compareStart(key: Value[], bound: Value[]): number {
+  chant (mortal i: int = 0; i < bound.length; i++) {
+    ask (i >= key.length) give -1;
+    immortal c = compare(key[i], bound[i]);
+    ask (c !== 0) give c;
+  }
+  give 0;
+}
+
+// How many keys come before the bound; with "after", also those that start with it.
+ritual before(keys: Value[][], bound: Value[], after: thuth): number {
+  mortal low: int = 0;
+  mortal high: int = keys.length;
+  chant (low < high) {
+    immortal mid: int = low + high >> 1;
+    immortal c = compareStart(keys[mid], bound);
+    ask (c < 0 || after && c === 0) low = mid + 1;
+    else high = mid;
+  }
+  give low;
+}
+
+// ---- All trees ----
+
+// The tree with number 0 has the others: their number, and where they start.
+reveal ritual treeOf(t: Txn, id): Tree falters Fault {
+  ask (t.trees.has(id)) give t.trees[id];
+  immortal row = find(t, t.root, [whole(id)]);
+  ask (row === void) fail(Trouble.Damaged, `there is no tree ${id}`);
+  immortal r = row ?? none;
+  immortal out = evoke Tree { id, root: r[0].num, count: r[1].num, next: r[2].num, epoch: 0 };
+  t.trees[id] = out;
+  give out;
+}
+
+reveal ritual newTree(t: Txn): number falters Fault { // gives its number
+  mortal id = 1;
+  ask (t.root !== 0) {
+    immortal c = last(t, t.root);
+    ask (!c.over) id = keyAt(c)[0].num + 1;
+  }
+  chant (immortal known of t.trees.keys()) id = Math.max(id, known + 1);
+  immortal out = evoke Tree { id, root: 0, count: 0, next: 1, epoch: 0 };
+  t.trees[id] = out;
+  save(t, out);
+  give id;
+}
+
+// Writes down where a tree starts now.
+ritual save(t: Txn, x: Tree) falters Fault {
+  t.root = putAt(t, t.root, [whole(x.id)], [whole(x.root), whole(x.count), whole(x.next)]);
+}
+
+// Before a commit: trees change all the time, but they are only written down once.
+reveal ritual saveTrees(t: Txn) falters Fault {
+  chant (immortal id of t.trees.keys()) {
+    immortal x = t.trees[id];
+    ask (x.epoch !== 0) save(t, x);
+    x.epoch = 0;
+  }
+}
+
+reveal ritual dropTree(t: Txn, id) falters Fault {
+  clear(t, id);
+  t.trees.drop(id);
+  t.root = removeFrom(t, t.root, [whole(id)]);
+}
+
+ritual freeAll(t: Txn, id) falters Fault {
+  ask (id === 0) give;
+  immortal p = pageOf(t.store, id);
+  chant (immortal kid of p.kids) freeAll(t, kid);
+  freePage(t, id);
+}
+
+// Removes everything, without looking at each entry.
+reveal ritual clear(t: Txn, id) falters Fault {
+  immortal x = treeOf(t, id);
+  freeAll(t, x.root);
+  x.root = 0;
+  x.count = 0;
+  x.epoch = t.epoch;
+}
+
+// ---- Finding ----
+
+// What belongs to a key, or nothing.
+reveal ritual find(t: Txn, root, key: Value[]): Value[]? falters Fault {
+  ask (root === 0) give void;
+  mortal p = pageOf(t.store, root);
+  chant (!p.leaf) p = pageOf(t.store, p.kids[before(p.keys, key, yes)]);
+  immortal i = before(p.keys, key, no);
+  ask (i < p.keys.length && compareRows(p.keys[i], key) === 0) give p.rows[i];
+  give void;
+}
+
+// A place in a tree. It stays valid only as long as the tree does not change.
+reveal archetype Cursor { store: Store, path: Page[], places: int[], over: thuth }
+
+// Goes to the first entry at or after a bound, or after all that start with it.
+reveal ritual seek(t: Txn, root, bound: Value[], after: thuth): Cursor falters Fault {
+  immortal c = evoke Cursor { store: t.store, path: [], places: [], over: root === 0 };
+  ask (c.over) give c;
+  mortal p = pageOf(t.store, root);
+  chant (!p.leaf) {
+    immortal i = before(p.keys, bound, after);
+    c.path.push(p);
+    c.places.push(i);
+    p = pageOf(t.store, p.kids[i]);
+  }
+  c.path.push(p);
+  c.places.push(before(p.keys, bound, after));
+  ask (c.places[c.places.length - 1] >= p.keys.length) leave(c, 1);
+  give c;
+}
+
+reveal ritual first(t: Txn, root): Cursor falters Fault { give seek(t, root, none, no); }
+
+reveal ritual last(t: Txn, root): Cursor falters Fault {
+  immortal c = evoke Cursor { store: t.store, path: [], places: [], over: root === 0 };
+  ask (!c.over) descend(c, root, no);
+  give c;
+}
+
+// The last entry before the first one that seek would find.
+reveal ritual seekBack(t: Txn, root, bound: Value[], after: thuth): Cursor falters Fault {
+  immortal c = seek(t, root, bound, after);
+  ask (c.over) give last(t, root);
+  back(c);
+  give c;
+}
+
+// Goes down to the first or last entry below a page.
+ritual descend(c: Cursor, id, toFirst: thuth) falters Fault {
+  mortal p = pageOf(c.store, id);
+  chant {
+    c.path.push(p);
+    c.places.push(toFirst ? 0 : p.leaf ? p.keys.length - 1 : p.kids.length - 1);
+    ask (p.leaf) banish;
+    p = pageOf(c.store, p.kids[c.places[c.places.length - 1]]);
+  }
+  ask (p.keys.length === 0) c.over = yes;
+}
+
+// The page is used up: goes up until there is a next one, and down from there.
+ritual leave(c: Cursor, by) falters Fault {
+  c.path.pop();
+  c.places.pop();
+  chant (c.path.length > 0) {
+    immortal p = c.path[c.path.length - 1];
+    immortal i = c.places[c.places.length - 1] + by;
+    ask (i >= 0 && i < p.kids.length) {
+      c.places[c.places.length - 1] = i;
+      descend(c, p.kids[i], by > 0);
+      give;
+    }
+    c.path.pop();
+    c.places.pop();
+  }
+  c.over = yes;
+}
+
+reveal ritual keyAt(c: Cursor): Value[] { give c.path[c.path.length - 1].keys[c.places[c.places.length - 1]]; }
+reveal ritual rowAt(c: Cursor): Value[] { give c.path[c.path.length - 1].rows[c.places[c.places.length - 1]]; }
+
+reveal ritual forth(c: Cursor) falters Fault {
+  immortal i = c.places.length - 1;
+  c.places[i] += 1;
+  ask (c.places[i] >= c.path[i].keys.length) leave(c, 1);
+}
+
+reveal ritual back(c: Cursor) falters Fault {
+  immortal i = c.places.length - 1;
+  c.places[i] -= 1;
+  ask (c.places[i] < 0) leave(c, -1);
+}
+
+// ---- Adding ----
+
+// A page that became two: where the right one starts, and its number.
+archetype Split { key: Value[], page }
+mortal split: Split? = void; // what the last insertAt below has made
+mortal added = no;           // and whether the key is new
+
+// Puts an entry into a tree, or replaces it. Gives whether it is new.
+reveal ritual put(t: Txn, id, key: Value[], row: Value[]): thuth falters Fault {
+  immortal x = treeOf(t, id);
+  x.root = putAt(t, x.root, key, row);
+  x.epoch = t.epoch;
+  ask (added) x.count++;
+  give added;
+}
+
+ritual putAt(t: Txn, root, key: Value[], row: Value[]): number falters Fault {
+  added = no;
+  ask (root === 0) {
+    immortal p = newPage(t, yes);
+    p.keys.push(key);
+    p.rows.push(row);
+    p.size += sizeOfRow(key) + sizeOfRow(row);
+    added = yes;
+    give p.id;
+  }
+  immortal left = putBelow(t, root, key, row);
+  immortal s = split;
+  ask (s === void) give left;
+  split = void;
+  immortal top = newPage(t, no);
+  top.keys.push(s.key);
+  top.kids.push(left);
+  top.kids.push(s.page);
+  top.size += sizeOfRow(s.key) + 8;
+  give top.id;
+}
+
+ritual putBelow(t: Txn, id, key: Value[], row: Value[]): number falters Fault {
+  immortal p = pageToChange(t, id);
+  ask (p.leaf) {
+    immortal i = before(p.keys, key, no);
+    ask (i < p.keys.length && compareRows(p.keys[i], key) === 0) {
+      p.size += sizeOfRow(row) - sizeOfRow(p.rows[i]);
+      p.rows[i] = row;
+    } else {
+      insertAt(p.keys, i, key);
+      insertAt(p.rows, i, row);
+      p.size += sizeOfRow(key) + sizeOfRow(row);
+      added = yes;
+    }
+    ask (p.size > PAGE && p.keys.length > 1) divide(t, p, i === p.keys.length - 1);
+    give p.id;
+  }
+  immortal i = before(p.keys, key, yes);
+  p.kids[i] = putBelow(t, p.kids[i], key, row);
+  ask (immortal s := split) {
+    split = void;
+    insertAt(p.keys, i, s.key);
+    insertAt(p.kids, i + 1, s.page);
+    p.size += sizeOfRow(s.key) + 4;
+    ask (p.size > PAGE && p.keys.length > 3) divide(t, p, i === p.keys.length - 1);
+  }
+  give p.id;
+}
+
+ritual sizeOf(p: Page): number {
+  mortal n = 1;
+  chant (immortal k of p.keys) n += sizeOfRow(k);
+  chant (immortal r of p.rows) n += sizeOfRow(r);
+  give n + p.kids.length * 4;
+}
+
+// The right half becomes a page of its own. If entries come in order, the left one stays full.
+ritual divide(t: Txn, p: Page, atEnd: thuth) falters Fault {
+  immortal n = p.keys.length;
+  mortal half = 1;
+  mortal size = 0;
+  immortal wanted = p.size * (atEnd ? 0.9 : 0.5);
+  chant (half < n - 1) {
+    size += sizeOfRow(p.keys[half - 1]) + (p.leaf ? sizeOfRow(p.rows[half - 1]) : 4);
+    ask (size >= wanted) banish;
+    half++;
+  }
+  immortal right = newPage(t, p.leaf);
+  mortal key = p.keys[half];
+  ask (p.leaf) {
+    right.keys = p.keys.slice(half, n);
+    right.rows = p.rows.slice(half, n);
+    p.rows = p.rows.slice(0, half);
+    p.keys = p.keys.slice(0, half);
+  } else { // the key in the middle goes up
+    half = Math.min(half, n - 2);
+    key = p.keys[half];
+    right.keys = p.keys.slice(half + 1, n);
+    right.kids = p.kids.slice(half + 1, n + 1);
+    p.keys = p.keys.slice(0, half);
+    p.kids = p.kids.slice(0, half + 1);
+  }
+  p.size = sizeOf(p);
+  right.size = sizeOf(right);
+  split = evoke Split { key, page: right.id };
+}
+
+// ---- Removing ----
+
+mortal removed = no;
+
+// Gives whether it was there.
+reveal ritual remove(t: Txn, id, key: Value[]): thuth falters Fault {
+  immortal x = treeOf(t, id);
+  immortal there = find(t, x.root, key);
+  ask (there === void) give no; // so that nothing is copied for it
+  x.root = removeFrom(t, x.root, key);
+  x.epoch = t.epoch;
+  x.count--;
+  give yes;
+}
+
+ritual removeFrom(t: Txn, root, key: Value[]): number falters Fault {
+  removed = no;
+  immortal id = removeBelow(t, root, key);
+  immortal p = pageOf(t.store, id);
+  ask (p.leaf ? p.keys.length > 0 : p.kids.length > 1) give id;
+  freePage(t, id);
+  give p.leaf ? 0 : p.kids[0];
+}
+
+ritual removeBelow(t: Txn, id, key: Value[]): number falters Fault {
+  immortal p = pageToChange(t, id);
+  ask (p.leaf) {
+    immortal i = before(p.keys, key, no);
+    ask (i >= p.keys.length || compareRows(p.keys[i], key) !== 0) give p.id;
+    p.size -= sizeOfRow(p.keys[i]) + sizeOfRow(p.rows[i]);
+    removeAt(p.keys, i);
+    removeAt(p.rows, i);
+    removed = yes;
+    give p.id;
+  }
+  immortal i = before(p.keys, key, yes);
+  p.kids[i] = removeBelow(t, p.kids[i], key);
+  immortal kid = pageOf(t.store, p.kids[i]);
+  ask (kid.size < PAGE / 4 || kid.keys.length === 0) {
+    ask (i > 0) unite(t, p, i - 1);
+    else ask (p.kids.length > 1) unite(t, p, 0);
+  }
+  give p.id;
+}
+
+// Makes one page of two neighbours, if they fit.
+ritual unite(t: Txn, p: Page, i) falters Fault {
+  immortal a = pageOf(t.store, p.kids[i]);
+  immortal b = pageOf(t.store, p.kids[i + 1]);
+  immortal between = p.keys[i];
+  ask (a.size + b.size + sizeOfRow(between) > PAGE && a.keys.length > 0 && b.keys.length > 0) give;
+  immortal l = pageToChange(t, a.id);
+  ask (!l.leaf) l.keys.push(between);
+  chant (immortal k of b.keys) l.keys.push(k);
+  chant (immortal r of b.rows) l.rows.push(r);
+  chant (immortal kid of b.kids) l.kids.push(kid);
+  l.size = sizeOf(l);
+  freePage(t, b.id);
+  p.kids[i] = l.id;
+  removeAt(p.keys, i);
+  removeAt(p.kids, i + 1);
+  p.size = sizeOf(p);
+}
+
+// ---- Checking ----
+
+// Goes through a whole tree and says what is wrong with it. Notes every page.
+reveal ritual examine(t: Txn, id, seen: tome<number, thuth>, wrong: words[]) falters Fault {
+  immortal x = id === 0 ? evoke Tree { id: 0, root: t.root, count: -1, next: 0, epoch: 0 } : treeOf(t, id);
+  immortal n = x.root === 0 ? 0 : examineBelow(t, x, x.root, void, void, seen, wrong);
+  ask (x.count >= 0 && n !== x.count) wrong.push(`tree ${id} has ${n} entries instead of ${x.count}`);
+}
+
+ritual examineBelow(t: Txn, x: Tree, id, low: Value[]?, high: Value[]?, seen: tome<number, thuth>, wrong: words[]): number falters Fault {
+  ask (seen.has(id)) {
+    wrong.push(`page ${id} is in two places`);
+    give 0;
+  }
+  seen[id] = yes;
+  immortal p = pageOf(t.store, id);
+  chant (immortal i, k of p.keys) {
+    ask (i > 0 && compareRows(p.keys[i - 1], k) >= 0) wrong.push(`page ${id} is not in order`);
+    ask (low !== void) ask (compareRows(k, low) < 0) wrong.push(`page ${id} has a key that is too small`);
+    ask (high !== void) ask (compareRows(k, high) >= 0) wrong.push(`page ${id} has a key that is too large`);
+  }
+  ask (p.leaf) {
+    ask (p.rows.length !== p.keys.length) wrong.push(`page ${id} has ${p.rows.length} rows for ${p.keys.length} keys`);
+    give p.keys.length;
+  }
+  ask (p.kids.length !== p.keys.length + 1) wrong.push(`page ${id} has ${p.kids.length} pages for ${p.keys.length} keys`);
+  mortal n = 0;
+  chant (immortal i, kid of p.kids) n += examineBelow(t, x, kid, i === 0 ? low : p.keys[i - 1], i === p.keys.length ? high : p.keys[i], seen, wrong);
+  give n;
+}

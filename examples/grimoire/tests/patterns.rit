@@ -1,0 +1,78 @@
+// LIKE, GLOB and regular expressions.
+
+summon { same, finish } from "./check.rit";
+summon { fits, globPieces, likePieces } from "../query/pattern.rit";
+summon { compile, match, replace } from "../query/regex.rit";
+summon { times } from "../base/text.rit";
+
+ritual like(s: words, pattern: words, want: thuth) {
+  same(`${s} LIKE ${pattern}`, fits(s, likePieces(pattern, "\\") salvage (f) { doom f.text; }), want);
+}
+like("abc", "abc", yes);
+like("abc", "a%", yes);
+like("abc", "%c", yes);
+like("abc", "%b%", yes);
+like("abc", "a_c", yes);
+like("abc", "a_", no);
+like("abc", "____", no);
+like("", "%", yes);
+like("", "", yes);
+like("a%c", "a\\%c", yes);
+like("abc", "a\\%c", no);
+like("aXbXc", "a%X_", yes);
+like("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaab", "%a%a%a%a%a%a%a%a%c", no);
+like("mississippi", "%iss%pi", yes);
+like("mississippi", "m%si%s_p%i", yes);
+same("glob", fits("src/main.rit", globPieces("*/m??n.*")), yes);
+same("glob", fits("src/main.rit", globPieces("*.md")), no);
+
+// The match with its groups between |, or what is wrong with the pattern.
+ritual find(pattern: words, s: words): words {
+  immortal x = compile(pattern, no) salvage (f) { give f.text; };
+  immortal m = match(x, s, 0);
+  ask (m.length === 0) give "-";
+  give range(x.groups).map(i => m[i * 2] < 0 ? "?" : s.substring(m[i * 2], m[i * 2 + 1])).join("|");
+}
+ritual regex(pattern: words, s: words, want: words) { same(`${pattern} in ${s}`, find(pattern, s), want); }
+regex("abc", "xabcx", "abc");
+regex("^abc$", "xabcx", "-");
+regex("a|bc|d", "xbcd", "bc");
+regex("(a|ab)(c|bcd)(d*)", "abcd", "abcd|a|bcd|");
+regex("a*", "aaab", "aaa");
+regex("a+?", "aaab", "a");
+regex("a*?b", "aaab", "aaab");
+regex("(a+)(b?)", "aab", "aab|aa|b");
+regex("x{2,3}", "xxxxx", "xxx");
+regex("x{2,3}?", "xxxxx", "xx");
+regex("^(ab){2}$", "abab", "abab|ab");
+regex("(ab){3}", "abab", "-");
+regex("x{0,2}y", "xxxy", "xxy");
+regex("x{0}y", "xy", "y");
+regex("x{2,}", "axxxx", "xxxx");
+regex("[a-c]+", "xxabcabd", "abcab");
+regex("[^a-c ]+", "ab xyz", "xyz");
+regex("[]x]+", "a]x]", "]x]");
+regex("[\\d.]+", "v 1.25!", "1.25");
+regex("\\w+@\\w+\\.com", "to ada@site.com now", "ada@site.com");
+regex("\\bcat\\b", "concat cat", "cat");
+regex("\\Bcat", "cat concat", "cat");
+regex("(\\d{4})-(\\d\\d)", "on 2024-05-06", "2024-05|2024|05");
+regex("(?:a|b)+(c)", "ababc", "ababc|c");
+regex("(a)|(b)", "b", "b|?|b");
+regex("a.c", "a\nc abc", "abc");
+regex("(a*)*b", times("a", 40), "-");
+regex("(x+x+)+y", times("x", 60), "-");
+regex("a**", "b", "this pattern has a \"*\" with nothing to repeat");
+regex("(a", "a", "this pattern has a \"(\" without \")\"");
+regex("a)", "a", "this pattern has a \")\" too many");
+regex("[a", "a", "this pattern has a \"[\" without \"]\"");
+regex("((((a|b)|c)|d)|e)+", "xabcdex", "abcde|e|d|c|b");
+regex("", "abc", "");
+regex("$", "abc", "");
+regex("a|", "b", "");
+
+ritual replaced(pattern: words, s: words, by: words): words { give replace(compile(pattern, yes) salvage (f) { doom f.text; }, s, by, yes); }
+same("replace", replaced("(\\w+) (\\w+)", "Hello World and more", "\\2 \\1"), "World Hello more and");
+same("replace nothing", replaced("x*", "abc", "-"), "-a-b-c-");
+same("replace blind", replaced("L+", "Hello", "[\\0]"), "He[ll]o");
+finish("patterns");

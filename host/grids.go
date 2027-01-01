@@ -314,6 +314,19 @@ func numbers(v reflect.Value, shape []int, add func(float64)) error {
 		}
 		return nil
 	}
+	if v.IsValid() && v.Type() == reflect.TypeFor[Grid]() { // all rows from here on
+		g := v.Interface().(Grid)
+		if len(g.Shape) != len(shape) {
+			return errors.New("expected rows of numbers")
+		}
+		for i, n := range g.Shape {
+			if shape[i] >= 0 && shape[i] != n {
+				return errRows
+			}
+			shape[i] = n
+		}
+		return numbers(reflect.ValueOf(g.data()), []int{-1}, add)
+	}
 	if !v.IsValid() || v.Kind() != reflect.Slice && v.Kind() != reflect.Array {
 		return errors.New("expected rows of numbers")
 	}

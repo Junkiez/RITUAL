@@ -1,0 +1,37 @@
+// Hands for the tests: somebody who presses keys and uses the mouse.
+
+summon { Input, noInput } from "../base/input.rit";
+
+reveal ritual newInput(): Input { give noInput(); }
+
+reveal ritual release(i: Input) {
+  i.held = {};
+  i.typed = [];
+  i.down = no;
+  i.clicked = no;
+  i.other = no;
+  i.otherClicked = no;
+  i.wheel = 0;
+}
+
+// Walks into that direction.
+reveal ritual lean(i: Input, dx: number, dy: number) {
+  ask (dx > 1.5) i.held["d"] = yes;
+  ask (dx < -1.5) i.held["a"] = yes;
+  ask (dy > 1.5) i.held["s"] = yes;
+  ask (dy < -1.5) i.held["w"] = yes;
+}
+
+// What is always true, or else words about what is not.
+reveal ritual sane(g: Game): words {
+  immortal p = g.player;
+  ask (!(p.x >= 0 && p.y >= 0 && p.x < SIZE * 16 && p.y < SIZE * 16)) give `the player is at ${p.x} ${p.y}`;
+  ask (!(p.health <= p.most && p.food >= 0 && p.food <= 100 && p.breath >= 0 && p.breath <= 100 && p.coins >= 0)) give `health ${p.health}, food ${p.food}, breath ${p.breath}, coins ${p.coins}`;
+  chant (immortal s of p.bag) ask ((s.item === "") !== (s.count === 0) || s.count < 0 || s.item !== "" && s.count > items[s.item].stack) give `a slot with ${s.count} "${s.item}"`;
+  chant (immortal s of p.worn) ask ((s.item === "") !== (s.count === 0)) give `worn: ${s.count} "${s.item}"`;
+  give "";
+}
+
+summon { Game } from "../play/state.rit";
+summon { SIZE } from "../world/world.rit";
+summon { items } from "../data/items.rit";

@@ -1,0 +1,24 @@
+// What something leaves behind, written as "stick:1-3 apple:1:0.5": one to three sticks, and an apple
+// every other time.
+
+summon { Dice, between, happens } from "../base/random.rit";
+
+reveal archetype Drop { item: words, least: int, most: int, chance }
+reveal archetype Heap { item: words, count: int }
+
+reveal ritual dropsOf(s: words): Drop[] {
+  immortal out: Drop[] = [];
+  chant (immortal part of s.split(" ")) ask (part !== "") {
+    immortal bits = part.split(":");
+    immortal range_ = bits.length > 1 ? bits[1].split("-") : ["1"];
+    immortal least: int = Number(range_[0]);
+    out.push(evoke Drop { item: bits[0], least, most: range_.length > 1 ? Number(range_[1]) : least, chance: bits.length > 2 ? Number(bits[2]) : 1 });
+  }
+  give out;
+}
+
+reveal ritual rollDrops(d: Dice, list: Drop[]): Heap[] {
+  immortal out: Heap[] = [];
+  chant (immortal x of list) ask (x.chance >= 1 || happens(d, x.chance)) out.push(evoke Heap { item: x.item, count: between(d, x.least, x.most) });
+  give out;
+}

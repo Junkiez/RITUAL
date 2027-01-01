@@ -1,0 +1,207 @@
+// Trees grow by themselves: a trunk, and leaves in round clumps with light from the upper left.
+
+summon { Sprite, newSprite, pixel, setPixel } from "./sprite.rit";
+summon { INK, rgb } from "./palette.rit";
+summon { Dice, around, at, chanceOf, happens, newDice, roll } from "../base/random.rit";
+
+archetype Clump { x, y, r }
+
+// Everything that has a color gets a dark line around it.
+reveal ritual outlined(s: Sprite) {
+  immortal edge: int[] = [];
+  chant (mortal y: int = 0; y < s.high; y++) chant (mortal x: int = 0; x < s.wide; x++) {
+    ask (pixel(s, x, y).w === 0 && (pixel(s, x - 1, y).w > 0 || pixel(s, x + 1, y).w > 0 || pixel(s, x, y - 1).w > 0 || pixel(s, x, y + 1).w > 0)) edge.push(y * s.wide + x);
+  }
+  chant (immortal i of edge) s.pixels[i] = INK;
+}
+
+// shades: from light to dark, four of them
+ritual leaves(s: Sprite, clumps: Clump[], shades: float4[], seed: int) {
+  chant (mortal y: int = 0; y < s.high; y++) chant (mortal x: int = 0; x < s.wide; x++) {
+    mortal best = -9;
+    chant (immortal i, c of clumps) {
+      immortal dx = (x + 0.5 - c.x) / c.r;
+      immortal dy = (y + 0.5 - c.y) / c.r;
+      immortal d = dx * dx + dy * dy;
+      // the later ones are in front
+      ask (d <= 1) best = -(dx * 0.55 + dy * 0.85) - d * 0.25 + i * 0.001;
+    }
+    ask (best > -9) {
+      immortal light = best + (at(x, y, seed) - 0.5) * 0.45;
+      setPixel(s, x, y, light > 0.42 ? shades[0] : light > -0.02 ? shades[1] : light > -0.5 ? shades[2] : shades[3]);
+    }
+  }
+}
+
+ritual trunk(s: Sprite, middle: int, top: int, wide: int, light: int, dark: int) {
+  chant (mortal y: int = top; y < s.high - 1; y++) {
+    immortal more: int = y > s.high - 4 ? 1 : 0; // roots
+    chant (mortal x: int = -more; x < wide + more; x++) {
+      immortal left = x < wide / 2;
+      setPixel(s, middle - (wide >> 1) + x, y, rgb((x + y * 3) % 5 === 0 ? dark : left ? light : dark));
+    }
+  }
+}
+
+ritual shadesOf(a: int, b: int, c: int, d: int): float4[] { give [rgb(a), rgb(b), rgb(c), rgb(d)]; }
+
+// A broad tree of round clumps.
+ritual broad(seed: int, shades: float4[], light: int, dark: int, fruit: int): Sprite {
+  immortal s = newSprite(32, 40);
+  immortal d = newDice(seed);
+  trunk(s, 16, 24, 5, light, dark);
+  immortal clumps: Clump[] = [];
+  chant (immortal i of range(5)) {
+    immortal a = i / 5 * Math.PI * 2 + chanceOf(d);
+    clumps.push(evoke Clump { x: 16 + Math.cos(a) * 8, y: 15 + Math.sin(a) * 6, r: 7 + chanceOf(d) * 1.6 });
+  }
+  clumps.push(evoke Clump { x: 16 + around(d, 1), y: 12 + around(d, 1), r: 9 });
+  leaves(s, clumps, shades, seed);
+  ask (fruit !== 0) chant (immortal i of range(7)) {
+    immortal x: int = 7 + roll(d, 18);
+    immortal y: int = 6 + roll(d, 17);
+    ask (pixel(s, x, y).w > 0 && pixel(s, x + 1, y + 1).w > 0) {
+      setPixel(s, x, y, rgb(fruit));
+      setPixel(s, x + 1, y, rgb(fruit));
+      setPixel(s, x, y + 1, rgb(fruit));
+      setPixel(s, x + 1, y + 1, rgb(0x7e2535));
+    }
+  }
+  outlined(s);
+  give s;
+}
+
+// Layers of needles, wider and wider.
+ritual pointed(seed: int, shades: float4[], snow: thuth): Sprite {
+  immortal s = newSprite(32, 44);
+  trunk(s, 16, 34, 4, 0x6b4430, 0x442a20);
+  chant (immortal layer of range(4)) {
+    immortal top = 1 + layer * 8;
+    immortal high = 14;
+    chant (mortal y: int = 0; y < high; y++) {
+      immortal wide = (y + 1) / high * (5 + layer * 2.6) + (y % 3 === 2 ? 1 : 0);
+      chant (mortal x: int = 0; x < 32; x++) {
+        immortal off = x + 0.5 - 16;
+        ask (Math.abs(off) <= wide && top + y < 38) {
+          immortal light = -off / 10 - y / high * 0.9 + 0.5 + (at(x, top + y, seed) - 0.5) * 0.5;
+          immortal white = snow && y < high * 0.55 && light > 0.05;
+          setPixel(s, x, top + y, white ? rgb(light > 0.35 ? 0xf4f6ff : 0xc6d2e8) : light > 0.45 ? shades[0] : light > 0.05 ? shades[1] : light > -0.35 ? shades[2] : shades[3]);
+        }
+      }
+    }
+  }
+  outlined(s);
+  give s;
+}
+
+ritual palm(seed: int): Sprite {
+  immortal s = newSprite(32, 40);
+  chant (mortal y: int = 12; y < 39; y++) {
+    immortal x: int = Math.round(13 + (y - 12) * (y - 12) / 180);
+    chant (mortal i: int = 0; i < 4; i++) setPixel(s, x + i, y, rgb(y % 4 === 0 ? 0x7a5434 : i < 2 ? 0xc99a66 : 0x9c7044));
+  }
+  immortal shades = shadesOf(0xa3cf5c, 0x6fae48, 0x3f8040, 0x2a5a38);
+  chant (immortal i of range(8)) {
+    immortal a = i / 8 * Math.PI * 2 + 0.2;
+    chant (immortal step of range(14)) {
+      immortal x: int = Math.round(15 + Math.cos(a) * step);
+      immortal y: int = Math.round(11 + Math.sin(a) * step * 0.55 + step * step * 0.045);
+      chant (immortal j of range(3)) setPixel(s, x, y + j, shades[Math.min(3, j + (Math.sin(a) > 0 ? 1 : 0))]);
+    }
+  }
+  setPixel(s, 14, 14, rgb(0x6b4430));
+  setPixel(s, 17, 14, rgb(0x6b4430));
+  outlined(s);
+  give s;
+}
+
+// Without leaves: branches that fork.
+ritual branch(s: Sprite, x, y, a, long, wide, d: Dice, color: int) {
+  chant (immortal i of range(Math.ceil(long))) {
+    immortal px: int = Math.round(x + Math.cos(a) * i);
+    immortal py: int = Math.round(y + Math.sin(a) * i);
+    chant (mortal j: int = 0; j < wide; j++) setPixel(s, px + j, py, rgb(j === 0 ? color : 0x3c3038));
+  }
+  ask (long < 4) give;
+  immortal nx = x + Math.cos(a) * long;
+  immortal ny = y + Math.sin(a) * long;
+  branch(s, nx, ny, a - 0.4 - chanceOf(d) * 0.4, long * 0.72, Math.max(1, wide - 1), d, color);
+  branch(s, nx, ny, a + 0.4 + chanceOf(d) * 0.4, long * 0.72, Math.max(1, wide - 1), d, color);
+}
+ritual bare(seed: int): Sprite {
+  immortal s = newSprite(32, 40);
+  branch(s, 14, 38, -Math.PI / 2, 12, 4, newDice(seed), 0x6c5a5c);
+  outlined(s);
+  give s;
+}
+
+immortal LOOKS = 3; // so many of each kind
+
+reveal ritual treesOf(kind: words): Sprite[] {
+  give range(LOOKS).map(i => treeOf(kind, i * 31 + 7));
+}
+
+ritual treeOf(kind: words, seed: int): Sprite {
+  divine (kind) {
+    "oak" => give broad(seed, shadesOf(0x9cc957, 0x6aa348, 0x43763f, 0x2c5237), 0x8a5a3a, 0x553526, 0);
+    "apple" => give broad(seed, shadesOf(0xa9d060, 0x72ab4a, 0x4a7c40, 0x305838), 0x8a5a3a, 0x553526, 0xd8463a);
+    "birch" => give broad(seed, shadesOf(0xe2d66a, 0xb9b84e, 0x86903e, 0x566a34), 0xe6e0d4, 0x8d8790, 0);
+    "maple" => give broad(seed, shadesOf(0xf2a350, 0xd9703a, 0xa84a30, 0x742f30), 0x7a5040, 0x4b3028, 0);
+    "dark" => give broad(seed, shadesOf(0x5f7f6a, 0x3c5a54, 0x283f44, 0x1d2c38), 0x4f3d42, 0x32262e, 0);
+    "pine" => give pointed(seed, shadesOf(0x74a860, 0x46804e, 0x2e5c46, 0x20423a), no);
+    "snow_pine" => give pointed(seed, shadesOf(0x74a08c, 0x467a6c, 0x2e5a58, 0x20404a), yes);
+    "palm" => give palm(seed);
+    else => give bare(seed);
+  }
+}
+
+// ---- Crops: four steps from the seed to the harvest ----
+
+reveal ritual cropsOf(kind: words): Sprite[] {
+  immortal leaf = kind === "wheat" ? 0xc9b04a : kind === "cabbage" ? 0x8fc458 : 0x5f9a43;
+  immortal fruit = kind === "wheat" ? 0xf2d060 : kind === "carrot" ? 0xe0803a : kind === "potato" ? 0xc99a66 : kind === "corn" ? 0xf2c94e : kind === "pumpkin" ? 0xe8883a : 0xb5de70;
+  give range(4).map(i => crop(kind, i, leaf, fruit));
+}
+
+ritual crop(kind: words, step: int, leaf: int, fruit: int): Sprite {
+  immortal s = newSprite(16, 20);
+  immortal high = kind === "corn" ? [2, 6, 11, 14][step] : kind === "wheat" ? [2, 5, 9, 11][step] : [2, 4, 6, 7][step];
+  immortal green = rgb(step === 3 ? leaf : 0x5f9a43);
+  immortal dark = rgb(0x33613a);
+  chant (immortal i of range(3)) {
+    immortal x: int = 3 + i * 5;
+    chant (mortal y: int = 0; y < high; y++) {
+      setPixel(s, x, 17 - y, y % 3 === 0 ? dark : green);
+      ask (y % 2 === 1 && kind !== "wheat") {
+        setPixel(s, x - 1, 17 - y, green);
+        setPixel(s, x + 1, 17 - y - 1, green);
+      }
+      ask (kind === "wheat" && step === 3 && y > 5) {
+        setPixel(s, x - 1 + y % 2 * 2, 17 - y, rgb(fruit));
+        setPixel(s, x, 17 - y, rgb(fruit));
+      }
+    }
+    ask (step === 3) divine (kind) {
+      "carrot", "potato" => {
+        setPixel(s, x, 17, rgb(fruit));
+        setPixel(s, x + 1, 17, rgb(fruit));
+        setPixel(s, x, 18, rgb(fruit));
+      }
+      "corn" => chant (immortal j of range(4)) {
+        setPixel(s, x + 1, 8 + j, rgb(fruit));
+        setPixel(s, x + 2, 8 + j, rgb(0xb07a2a));
+      }
+      else => { }
+    }
+  }
+  ask (step >= 2 && (kind === "pumpkin" || kind === "cabbage")) {
+    immortal r = step === 3 ? 5.5 : 3;
+    chant (mortal y: int = 0; y < 20; y++) chant (mortal x: int = 0; x < 16; x++) {
+      immortal dx = (x + 0.5 - 8) / r;
+      immortal dy = (y + 0.5 - 18 + r) / r;
+      ask (dx * dx + dy * dy <= 1) setPixel(s, x, y, rgb(kind === "pumpkin" ? (x % 4 === 0 ? 0xb8602c : dy < -0.2 ? 0xf0a050 : fruit) : (x + y * 3) % 7 < 2 ? 0x6fa348 : dy < 0 ? 0xc8ea88 : fruit));
+    }
+  }
+  ask (step >= 2 && (kind === "pumpkin" || kind === "cabbage")) outlined(s);
+  give s;
+}

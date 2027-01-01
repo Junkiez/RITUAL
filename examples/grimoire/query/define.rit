@@ -1,0 +1,408 @@
+// CREATE, DROP and ALTER. The catalog keeps SQL, so every change makes new SQL for it.
+
+summon { Fault, Trouble, fail, failAt } from "../base/fault.rit";
+summon { hint } from "../base/text.rit";
+summon { Type, Value, compare, isNothing, nothing, show } from "../base/values.rit";
+summon {
+  AddColumn, Alter, CheckRule, Column, ColumnDef, CreateIndex, CreateTable, CreateView, Drop, DropColumn, Expr, ForeignRule, PrimaryRule, RenameColumn, RenameTable, Rule,
+  UniqueRule
+} from "../sql/tree.rit";
+summon { exprsIn } from "../sql/walk.rit";
+summon { dropTree, first, forth, keyAt, newTree, none, put, rowAt, seek, treeOf } from "../store/btree.rit";
+summon {
+  Catalog, Index_, Spread, Stats, Table, columnOf, erase, findTable, isTaken, load, prepare, ruleIndexes, tableFrom, writeIndex, writeStats, writeTable, writeView
+} from "./catalog.rit";
+summon { bindQuery, into } from "./bind.rit";
+summon { Work, checkParents, insertRows, newWork, referred } from "./change.rit";
+summon { collect, next, open, valueOf } from "./run.rit";
+summon { Binder, newLevel, slot } from "./scope.rit";
+
+ritual free(c: Catalog, name: words, place) falters Fault {
+  ask (isTaken(c, name)) failAt(Trouble.Exists, `there is already something called "${name}"`, place);
+}
+
+// The catalog as it is now.
+ritual refresh(w: Work) falters Fault {
+  w.b.catalog = load(w.b.txn);
+  w.rules = {};
+}
+
+// ---- Tables ----
+
+reveal ritual createTable(w: Work, s: CreateTable): thuth falters Fault {
+  ask (s.ifMissing && w.b.catalog.tables.has(s.name)) give no;
+  free(w.b.catalog, s.name, s.place);
+  immortal txn = w.b.txn;
+  mortal rows: Value[][] = [];
+  ask (immortal q := s.query) { // CREATE TABLE … AS SELECT …
+    immortal b = bindQuery(w.b, q, newLevel(void), void);
+    chant (immortal c of b.columns) {
+      s.columns.push(evoke ColumnDef {
+        place: s.place, name: c.name, type: c.type === Type.Nothing ? Type.Text : c.type, notNull: no, primary: no, unique: no, counts: no, initial: void, check: void, refers: void
+      });
+    }
+    open(b.node, w.run, none);
+    rows = collect(b.node, w.run);
+  }
+  ask (s.columns.length === 0) failAt(Trouble.Syntax, "a table needs at least one column", s.place);
+  prepare(txn);
+  immortal t = tableFrom(s, newTree(txn));
+  writeTable(txn, t);
+  chant (immortal i of ruleIndexes(t)) {
+    ask (isTaken(w.b.catalog, i.name)) failAt(Trouble.Exists, `there is already something called "${i.name}"`, s.place);
+    i.tree = newTree(txn);
+    writeIndex(txn, i);
+  }
+  refresh(w);
+  immortal made = w.b.catalog.tables[s.name];
+  checkForeign(w, made, s.place);
+  ask (rows.length > 0) {
+    immortal full: Value[][] = [];
+    chant (immortal row of rows) {
+      immortal out = row.slice(0, row.length);
+      ask (t.rowid < 0) out.push(nothing);
+      full.push(out);
+    }
+    insertRows(w, made, full);
+  }
+  // every rule has to make sense, even if there are no rows yet
+  tryRules(w, made);
+  give yes;
+}
+
+ritual tryRules(w: Work, t: Table) falters Fault { insertRows(w, t, []); rulesOf(w, t); }
+summon { rulesOf } from "./change.rit";
+
+ritual checkForeign(w: Work, t: Table, place) falters Fault {
+  chant (immortal f of t.foreign) {
+    immortal parent = findTable(w.b.catalog, f.refers.table, place);
+    chant (immortal c of f.refers.columns) ask (columnOf(parent, c) < 0) failAt(Trouble.Unknown, `"${parent.name}" has no column "${c}"`, place);
+    immortal columns = referred(w, f);
+    ask (columns.length !== f.columns.length) {
+      failAt(Trouble.Syntax, columns.length === 0 ? `"${parent.name}" has no PRIMARY KEY to refer to` : "a FOREIGN KEY needs as many columns on both sides", place);
+    }
+    immortal unique = columns.length === 1 && columns[0] === parent.rowid
+      || parent.indexes.some(i => i.unique && i.columns.length === columns.length && columns.every(c => i.columns.includes(c)));
+    ask (!unique) failAt(Trouble.Constraint, `a FOREIGN KEY can only refer to columns of "${parent.name}" that are UNIQUE or its PRIMARY KEY`, place);
+    chant (immortal i, c of f.columns) {
+      immortal a = t.columns[c];
+      immortal b = parent.columns[columns[i]];
+      ask (a.type !== b.type) failAt(Trouble.Mismatch, `"${t.name}.${a.name}" and "${parent.name}.${b.name}" have different types`, place);
+    }
+  }
+}
+
+// ---- Indexes ----
+
+ritual fill(w: Work, t: Table, i: Index_) falters Fault {
+  immortal txn = w.b.txn;
+  immortal c = first(txn, treeOf(txn, t.tree).root);
+  chant (!c.over) {
+    immortal row = rowAt(c);
+    immortal key = i.columns.map(x => row[x]);
+    ask (i.unique && !key.some(v => isNothing(v))) {
+      immortal at = seek(txn, treeOf(txn, i.tree).root, key, no);
+      ask (!at.over) ask (keyAt(at).slice(0, key.length).every((v, j) => compare(v, key[j]) === 0)) {
+        fail(Trouble.Constraint, `"${t.name}" has more than one row with ${i.columns.map(x => t.columns[x].name).join(", ")} = ${key.map(v => show(v)).join(", ")}`);
+      }
+    }
+    key.push(row[t.keyAt]);
+    put(txn, i.tree, key, none);
+    forth(c);
+  }
+}
+
+reveal ritual createIndex(w: Work, s: CreateIndex): thuth falters Fault {
+  ask (s.ifMissing && w.b.catalog.indexes.has(s.name)) give no;
+  immortal t = findTable(w.b.catalog, s.table, s.place);
+  immortal columns: number[] = [];
+  chant (immortal name of s.columns) {
+    immortal i = columnOf(t, name);
+    ask (i < 0) failAt(Trouble.Unknown, `"${t.name}" has no column "${name}"${hint(name, t.columns.map(c => c.name))}`, s.place);
+    ask (columns.includes(i)) failAt(Trouble.Syntax, `"${name}" is there twice`, s.place);
+    columns.push(i);
+  }
+  immortal name = s.name === "" ? `${t.name}_${s.columns.join("_")}_idx` : s.name;
+  free(w.b.catalog, name, s.place);
+  immortal i = evoke Index_ { name, table: t.name, columns, unique: s.unique, tree: newTree(w.b.txn), rule: no };
+  fill(w, t, i);
+  writeIndex(w.b.txn, i);
+  refresh(w);
+  give yes;
+}
+
+// ---- Views ----
+
+reveal ritual createView(w: Work, s: CreateView) falters Fault {
+  immortal c = w.b.catalog;
+  ask (!(s.replace && c.views.has(s.name))) free(c, s.name, s.place);
+  immortal b = bindQuery(w.b, s.query, newLevel(void), void);
+  ask (s.columns.length > 0 && s.columns.length !== b.columns.length) {
+    failAt(Trouble.Syntax, `the query has ${b.columns.length} columns, and here are ${s.columns.length} names`, s.place);
+  }
+  immortal names = s.columns.length > 0 ? s.columns : b.columns.map(x => x.name);
+  chant (immortal i, name of names) ask (names.indexOf(name) !== i) failAt(Trouble.Exists, `a view cannot have two columns "${name}"`, s.place);
+  prepare(w.b.txn);
+  writeView(w.b.txn, s);
+  refresh(w);
+  checkViews(w, "this view");
+}
+
+// Whether all views still work after a change.
+ritual checkViews(w: Work, what: words) falters Fault {
+  chant (immortal v of w.b.catalog.views.values()) {
+    immortal b = evoke Binder { txn: w.b.txn, catalog: w.b.catalog, params: [], views: 0 };
+    bindQuery(b, v.def.query, newLevel(void), void) salvage (f) {
+      fail(Trouble.Constraint, `the view "${v.name}" would not work with ${what}: ${f.text}`);
+    };
+  }
+}
+
+// ---- DROP ----
+
+reveal ritual drop_(w: Work, s: Drop): thuth falters Fault {
+  immortal c = w.b.catalog;
+  immortal txn = w.b.txn;
+  immortal there = s.what === "TABLE" ? c.tables.has(s.name) : s.what === "VIEW" ? c.views.has(s.name) : c.indexes.has(s.name);
+  ask (!there) {
+    ask (s.ifThere) give no;
+    immortal known = s.what === "TABLE" ? c.tables.keys() : s.what === "VIEW" ? c.views.keys() : c.indexes.keys();
+    failAt(Trouble.Unknown, `there is no ${s.what} "${s.name}"${hint(s.name, known)}`, s.place);
+  }
+  divine (s.what) {
+    "TABLE" => {
+      immortal t = c.tables[s.name];
+      chant (immortal other of c.tables.values()) ask (other.name !== t.name) chant (immortal f of other.foreign) ask (f.refers.table === t.name) {
+        failAt(Trouble.Constraint, `"${other.name}" refers to "${t.name}" (${f.name})`, s.place);
+      }
+      chant (immortal i of t.indexes) {
+        dropTree(txn, i.tree);
+        erase(txn, "index", i.name);
+      }
+      dropTree(txn, t.tree);
+      erase(txn, "table", t.name);
+      erase(txn, "stats", t.name);
+    }
+    "VIEW" => erase(txn, "view", s.name);
+    else => {
+      immortal i = c.indexes[s.name];
+      ask (i.rule) failAt(Trouble.Constraint, `"${i.name}" belongs to a PRIMARY KEY or UNIQUE of "${i.table}"`, s.place);
+      dropTree(txn, i.tree);
+      erase(txn, "index", i.name);
+    }
+  }
+  refresh(w);
+  ask (s.what !== "INDEX") checkViews(w, `"${s.name}" gone`);
+  give yes;
+}
+
+// ---- ALTER ----
+
+ritual inColumns(e: Expr, name: words): thuth {
+  ask (e is Column) give e.name === name;
+  give exprsIn(e).some(x => inColumns(x, name));
+}
+
+ritual renameIn(e: Expr, from: words, to: words) {
+  ask (e is Column) ask (e.name === from) e.name = to;
+  chant (immortal x of exprsIn(e)) renameIn(x, from, to);
+}
+
+ritual renamedList(names: words[], from: words, to: words): words[] { give names.map(n => n === from ? to : n); }
+
+ritual renameRules(def: CreateTable, from: words, to: words) {
+  chant (immortal c of def.columns) {
+    ask (c.name === from) c.name = to;
+    ask (immortal x := c.check) renameIn(x, from, to);
+  }
+  chant (immortal r of def.rules) divine (r) {
+    PrimaryRule x => x.columns = renamedList(x.columns, from, to);
+    UniqueRule x => x.columns = renamedList(x.columns, from, to);
+    CheckRule x => renameIn(x.x, from, to);
+    ForeignRule x => x.columns = renamedList(x.columns, from, to);
+  }
+}
+
+// Other tables may refer to what has another name now.
+ritual renameReferences(w: Work, table: words, newTable: words, from: words, to: words) falters Fault {
+  chant (immortal t of w.b.catalog.tables.values()) {
+    mortal other = no;
+    chant (immortal f of t.foreign) ask (f.refers.table === table) {
+      f.refers.table = newTable; // the definition has the same reference
+      f.refers.columns = renamedList(f.refers.columns, from, to);
+      other = yes;
+    }
+    ask (other) writeTable(w.b.txn, t);
+  }
+}
+
+reveal ritual alter(w: Work, s: Alter) falters Fault {
+  immortal t = findTable(w.b.catalog, s.table, s.place);
+  immortal c = s.change;
+  divine (c) {
+    AddColumn x => addColumn(w, t, x.column);
+    DropColumn x => dropColumn(w, t, x.name, x.place);
+    RenameColumn x => {
+      ask (columnOf(t, x.from) < 0) failAt(Trouble.Unknown, `"${t.name}" has no column "${x.from}"${hint(x.from, t.columns.map(d => d.name))}`, x.place);
+      ask (columnOf(t, x.to) >= 0) failAt(Trouble.Exists, `"${t.name}" has a column "${x.to}" already`, x.place);
+      renameRules(t.def, x.from, x.to);
+      writeTable(w.b.txn, t);
+      renameReferences(w, t.name, t.name, x.from, x.to);
+    }
+    RenameTable x => {
+      free(w.b.catalog, x.to, s.place);
+      immortal old = t.name;
+      erase(w.b.txn, "table", old);
+      erase(w.b.txn, "stats", old);
+      t.def.name = x.to;
+      t.name = x.to;
+      writeTable(w.b.txn, t);
+      renameReferences(w, old, x.to, "", "");
+      chant (immortal i of t.indexes) {
+        i.table = x.to;
+        writeIndex(w.b.txn, i);
+      }
+    }
+  }
+  refresh(w);
+  checkViews(w, "this change");
+}
+
+// Writes all rows of a table again, in another form.
+ritual rewrite(w: Work, t: Table, rows: Value[][]) falters Fault {
+  chant (immortal row of rows) put(w.b.txn, t.tree, [row[t.keyAt]], row);
+}
+
+ritual allRows(w: Work, t: Table): Value[][] falters Fault {
+  immortal out: Value[][] = [];
+  immortal c = first(w.b.txn, treeOf(w.b.txn, t.tree).root);
+  chant (!c.over) {
+    out.push(rowAt(c));
+    forth(c);
+  }
+  give out;
+}
+
+ritual addColumn(w: Work, t: Table, c: ColumnDef) falters Fault {
+  ask (columnOf(t, c.name) >= 0) failAt(Trouble.Exists, `"${t.name}" has a column "${c.name}" already`, c.place);
+  ask (c.primary) failAt(Trouble.Unsupported, "a PRIMARY KEY cannot be added to a table that is there already", c.place);
+  immortal rows = allRows(w, t);
+  ask (c.notNull && c.initial === void && rows.length > 0) failAt(Trouble.Constraint, `"${c.name}" would be NULL in all rows; it needs a DEFAULT`, c.place);
+  immortal n = t.columns.length; // the definition has the same list
+  t.def.columns.push(c);
+  writeTable(w.b.txn, t);
+  ask (c.unique) {
+    immortal i = evoke Index_ { name: `${t.name}_${c.name}_key`, table: t.name, columns: [n], unique: yes, tree: newTree(w.b.txn), rule: yes };
+    free(w.b.catalog, i.name, c.place);
+    writeIndex(w.b.txn, i);
+  }
+  erase(w.b.txn, "stats", t.name);
+  refresh(w);
+  immortal now = w.b.catalog.tables[t.name];
+  checkForeign(w, now, c.place);
+  immortal initial = rulesOf(w, now).initial[now.columns.length - 1];
+  immortal news: Value[][] = [];
+  chant (immortal row of rows) {
+    immortal out = row.slice(0, n);
+    out.push(initial === void ? nothing : valueOf(initial, none, w.run));
+    ask (now.rowid < 0) out.push(row[t.keyAt]);
+    checkRow(w, now, out);
+    news.push(out);
+  }
+  rewrite(w, now, news);
+  checkParents(w, now, news);
+  chant (immortal i of now.indexes) ask (i.columns[0] === now.columns.length - 1) fill(w, now, i);
+}
+summon { checkRow } from "./change.rit";
+
+ritual ruleUses(r: Rule, name: words): thuth {
+  divine (r) {
+    PrimaryRule x => give x.columns.includes(name);
+    UniqueRule x => give x.columns.includes(name);
+    CheckRule x => give inColumns(x.x, name);
+    ForeignRule x => give x.columns.includes(name);
+  }
+}
+
+ritual dropColumn(w: Work, t: Table, name: words, place) falters Fault {
+  immortal at = columnOf(t, name);
+  ask (at < 0) failAt(Trouble.Unknown, `"${t.name}" has no column "${name}"${hint(name, t.columns.map(d => d.name))}`, place);
+  ask (t.columns.length === 1) failAt(Trouble.Constraint, "a table needs at least one column", place);
+  ask (t.primary.includes(at)) failAt(Trouble.Constraint, `"${name}" belongs to the PRIMARY KEY`, place);
+  ask (t.def.rules.some(r => ruleUses(r, name))) failAt(Trouble.Constraint, `a rule of "${t.name}" needs "${name}"`, place);
+  chant (immortal c of t.columns) ask (c.name !== name) ask (immortal x := c.check) {
+    ask (inColumns(x, name)) failAt(Trouble.Constraint, `the CHECK of "${c.name}" needs "${name}"`, place);
+  }
+  chant (immortal o of w.b.catalog.tables.values()) chant (immortal f of o.foreign) ask (f.refers.table === t.name && f.refers.columns.includes(name)) {
+    failAt(Trouble.Constraint, `"${o.name}" refers to "${name}" (${f.name})`, place);
+  }
+  immortal rows = allRows(w, t);
+  chant (immortal i of t.indexes) {
+    ask (i.columns.includes(at)) {
+      ask (i.columns.length > 1) failAt(Trouble.Constraint, `the index "${i.name}" needs "${name}"`, place);
+      dropTree(w.b.txn, i.tree);
+      erase(w.b.txn, "index", i.name);
+      continue;
+    }
+    i.columns = i.columns.map(c => c > at ? c - 1 : c);
+    writeIndex(w.b.txn, i);
+  }
+  t.def.columns = t.def.columns.filter((_, i) => i !== at);
+  writeTable(w.b.txn, t);
+  erase(w.b.txn, "stats", t.name);
+  refresh(w);
+  rewrite(w, w.b.catalog.tables[t.name], rows.map(r => r.filter((_, i) => i !== at)));
+}
+
+// ---- ANALYZE ----
+
+// Counts how many different values each column has, for the planner. Up to so many rows, it looks at
+// all of them.
+immortal SAMPLE = 20000;
+
+reveal ritual analyze(w: Work, name: words, place) falters Fault {
+  immortal tables = name === "" ? w.b.catalog.tables.values() : [findTable(w.b.catalog, name, place)];
+  chant (immortal t of tables) {
+    immortal txn = w.b.txn;
+    immortal count = treeOf(txn, t.tree).count;
+    immortal every = Math.max(1, Math.ceil(count / SAMPLE));
+    immortal seen: tome<words, number>[] = t.columns.map(_ => emptyCount());
+    immortal spreads = t.columns.map(_ => evoke Spread { different: 0, nothings: 0, low: nothing, high: nothing });
+    immortal c = first(txn, treeOf(txn, t.tree).root);
+    mortal n = 0;
+    mortal looked = 0;
+    chant (!c.over) {
+      ask (n++ % every === 0) {
+        looked++;
+        immortal row = rowAt(c);
+        chant (immortal i, s of spreads) {
+          immortal v = row[i];
+          ask (isNothing(v)) {
+            s.nothings++;
+            continue;
+          }
+          immortal k = keyOf(v);
+          seen[i][k] = seen[i].get(k, 0) + 1;
+          ask (isNothing(s.low) || compare(v, s.low) < 0) s.low = v;
+          ask (isNothing(s.high) || compare(v, s.high) > 0) s.high = v;
+        }
+      }
+      forth(c);
+    }
+    chant (immortal i, s of spreads) {
+      immortal found = seen[i].length;
+      // values that were seen once in a sample are likely to go on like this
+      immortal once = seen[i].values().filter(x => x === 1).length;
+      s.different = every === 1 ? found : Math.floor(Math.min(count, found + once * (every - 1)));
+      s.nothings = Math.floor(s.nothings * every);
+      ask (s.low.type === Type.Text) s.low = short(s.low);
+      ask (s.high.type === Type.Text) s.high = short(s.high);
+    }
+    writeStats(txn, t.name, evoke Stats { rows: count, columns: spreads });
+  }
+  refresh(w);
+}
+summon { keyOf, text } from "../base/values.rit";
+
+ritual emptyCount(): tome<words, number> { give {}; }
+ritual short(v: Value): Value { give v.text.length > 40 ? text(v.text.substring(0, 40)) : v; }

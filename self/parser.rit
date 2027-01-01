@@ -43,6 +43,9 @@ ritual at(p: Parser, text: words): thuth { give isMark(p.toks[p.i], text); }
 // Whether reveal(json, text) comes next, rather than a declaration.
 ritual revealCall(p: Parser): thuth { give at(p, "reveal") && isMark(p.toks[p.i + 1], "("); }
 
+// Whether "else =>" comes next: that belongs to the divine around an ask, not to the ask.
+ritual elseArm(p: Parser): thuth { give at(p, "else") && isMark(p.toks[p.i + 1], "=>"); }
+
 ritual accept(p: Parser, text: words): thuth {
   ask (!at(p, text)) give no;
   p.i++;
@@ -942,7 +945,7 @@ ritual askStmt(p: Parser): Stmt falters Problem {
     cond = binary(pos, "!==", ident(n.pos, n.text), voidLit(pos));
   } else cond = parenthesized(p);
   immortal s = evoke If { cond: cond ?? voidLit(first.pos), then: statement(p), other: void, divined: void };
-  ask (accept(p, "else")) s.other = statement(p);
+  ask (!elseArm(p) && accept(p, "else")) s.other = statement(p);
   ask (immortal decl := d) give evoke Block { body: [decl, s] };
   give s;
 }

@@ -1,0 +1,93 @@
+// The foundation: words, bytes, dates and the order of values.
+
+summon { same, holds, finish } from "./check.rit";
+summon { Trouble, Fault, explain } from "../base/fault.rit";
+summon { distance, lower, padStart, replaceAll, reverse, times, trim, upper, compareWords } from "../base/text.rit";
+summon {
+  checksum, getCount, getNumber, getWhole, getWords, newWriter, putCount, putNumber, putWhole, putWords, readerOf, sizeOfCount, sizeOfWhole, sizeOfWords
+} from "../base/bytes.rit";
+summon {
+  Type, Value, cast, compare, dayOf, daysOf, getValue, moment, nothing, putValue, readMoment, real, show, showDate, sizeOfValue, store, text, truth, whole
+} from "../base/values.rit";
+
+same("lower", lower("ÀÉ Straße ЖУК ΩMEGA"), "àé straße жук ωmega");
+same("upper", upper("àé жук ωmega ÿ"), "ÀÉ ЖУК ΩMEGA ÿ");
+same("trim", `[${trim("  \n a b\t ")}]`, "[a b]");
+same("pad", padStart("7", 3, "ab"), "ab7");
+same("times", times("ab", 5), "ababababab");
+same("replace", replaceAll("a.b.c", ".", "--"), "a--b--c");
+same("reverse", reverse("ab😀c"), "c😀ba");
+same("distance", distance("kitten", "sitting"), 3);
+same("compare", [compareWords("a", "b"), compareWords("ab", "a"), compareWords("", ""), compareWords("B", "a")].map(String).join(" "), "-1 1 0 -1");
+same("explain", explain(evoke Fault { kind: Trouble.Syntax, text: "what", place: 9 }, "SELECT\n  x y"), "Syntax: what, in line 2\n    x y\n    ^");
+
+// Numbers survive the way through bytes, with the size that was promised.
+ritual bytes() falters Fault {
+  immortal numbers = [0, 1, -1, 63, 64, 127, 128, -128, 300, 16383, 16384, 2 ** 31, -(2 ** 31), 2 ** 40 + 7, 9007199254740991, -9007199254740991];
+  chant (immortal n of numbers) {
+    immortal w = newWriter();
+    putWhole(w, n);
+    same("size of a whole", sizeOfWhole(n), w.bytes.length);
+    same("whole", getWhole(readerOf(w.bytes)), n);
+    immortal c = newWriter();
+    putCount(c, Math.abs(n));
+    same("size of a count", sizeOfCount(Math.abs(n)), c.bytes.length);
+    same("count", getCount(readerOf(c.bytes)), Math.abs(n));
+  }
+  chant (immortal n of [0.1, -0, 1e300, -1e-300, Math.PI, 5e-324, 1 / 3]) {
+    immortal w = newWriter();
+    putNumber(w, n);
+    same("number", getNumber(readerOf(w.bytes)), n);
+  }
+  chant (immortal s of ["", "plain", "żółć", "漢字", "😀 and 😀", times("x", 500)]) {
+    immortal w = newWriter();
+    putWords(w, s);
+    same("size of words", sizeOfWords(s), w.bytes.length);
+    same("words", getWords(readerOf(w.bytes)), s);
+  }
+  chant (immortal v of [nothing, whole(5), whole(-70000), real(2.5), text("hé"), truth(yes), truth(no), moment(1e12)]) {
+    immortal w = newWriter();
+    putValue(w, v);
+    same("size of a value", sizeOfValue(v), w.bytes.length);
+    immortal back = getValue(readerOf(w.bytes));
+    same("value", `${back.type} ${show(back)}`, `${v.type} ${show(v)}`);
+  }
+  immortal short: byte[] = [3, 200];
+  getValue(readerOf(short)) salvage (f) { same("cut off", f.kind, Trouble.Damaged); give; };
+  same("cut off", "nothing", "a fault");
+}
+bytes() salvage (f) { doom f.text; };
+same("checksum", checksum(toUtf8("123456789"), 0, 9), 0xCBF43926 | 0);
+
+// Dates, for every day of 1200 years.
+ritual dates(): thuth {
+  mortal before = daysOf(1599, 12, 31);
+  chant (mortal d = before + 1; d < 306000; d++) {
+    immortal x = dayOf(d);
+    ask (daysOf(x.year, x.month, x.day) !== d || d !== before + 1) give no;
+    before = d;
+  }
+  give yes;
+}
+holds("dates", dates());
+same("date", showDate(0) + " " + showDate(daysOf(2024, 2, 29) + 1) + " " + showDate(-1), "1970-01-01 2024-03-01 1969-12-31");
+
+ritual changed(v: Value, to: Type): words {
+  immortal out = cast(v, to) salvage (f) { give `${f.kind}`; };
+  give show(out);
+}
+same("cast", [
+  changed(text(" 12.7 "), Type.Whole), changed(text("12x"), Type.Whole), changed(text("0x10"), Type.Whole), changed(real(-2.9), Type.Whole), changed(text("1e3"), Type.Real),
+  changed(text("yes"), Type.Truth), changed(text("2023-02-29"), Type.Date), changed(text("2024-02-29 23:59:59.5"), Type.Date),
+  changed(text("2024-02-29T01:02:03Z"), Type.Moment), changed(real(1e20), Type.Whole), changed(whole(3), Type.Real), changed(text(""), Type.Whole)
+].join(","), "12,Mismatch,Mismatch,-2,1000.0,true,Mismatch,2024-02-29,2024-02-29 01:02:03,Range,3.0,Mismatch");
+
+ritual kept(v: Value, to: Type): words {
+  immortal out = store(v, to) salvage (f) { give `${f.kind}`; };
+  give show(out);
+}
+same("store", [kept(real(2), Type.Whole), kept(real(2.5), Type.Whole), kept(whole(2), Type.Real), kept(whole(2), Type.Text), kept(text("7"), Type.Whole)].join(","), "2,Mismatch,2.0,Mismatch,7");
+
+immortal ordered = [nothing, truth(no), truth(yes), real(-1.5), whole(0), real(0.5), whole(1), text(""), text("a")];
+chant (immortal i, a of ordered) chant (immortal j, b of ordered) same(`order ${i} ${j}`, compare(a, b), i < j ? -1 : i > j ? 1 : 0);
+finish("base");

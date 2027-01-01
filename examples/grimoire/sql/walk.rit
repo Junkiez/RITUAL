@@ -1,0 +1,77 @@
+// Looks through the SQL of a value without knowing what it means.
+
+summon { Expr, Order } from "./tree.rit";
+
+reveal immortal aggregates = [
+  "count", "sum", "avg", "min", "max", "string_agg", "group_concat", "every", "bool_and", "bool_or", "variance", "var_samp", "stddev", "stddev_samp"
+];
+
+// The values that a value is made of. Queries inside of it are not looked at.
+reveal ritual exprsIn(e: Expr): Expr[] {
+  divine (e) {
+    Literal, Column, Param, Exists, Scalar => { immortal none: Expr[] = []; give none; }
+    Unary x => give [x.x];
+    Binary x => give [x.l, x.r];
+    IsNull x => give [x.x];
+    IsTruth x => give [x.x];
+    Differs x => give [x.l, x.r];
+    Between x => give [x.x, x.low, x.high];
+    InList x => {
+      immortal out = [x.x];
+      chant (immortal y of x.list) out.push(y);
+      give out;
+    }
+    InQuery x => give [x.x];
+    Match x => {
+      immortal out = [x.x, x.pattern];
+      ask (immortal y := x.escape) out.push(y);
+      give out;
+    }
+    Case x => {
+      immortal out: Expr[] = [];
+      ask (immortal y := x.of_) out.push(y);
+      chant (immortal w of x.whens) {
+        out.push(w.cond);
+        out.push(w.then);
+      }
+      ask (immortal y := x.other) out.push(y);
+      give out;
+    }
+    Cast x => give [x.x];
+    Apply x => {
+      immortal out = x.args.slice(0, x.args.length);
+      ask (immortal y := x.filter) out.push(y);
+      ask (immortal w := x.over) {
+        chant (immortal y of w.partition) out.push(y);
+        chant (immortal o of w.order) out.push(o.x);
+      }
+      give out;
+    }
+  }
+}
+
+// Whether there is an aggregate, which is not the one of a window.
+reveal ritual hasAggregate(e: Expr): thuth {
+  ask (e is Apply) ask (e.over === void && aggregates.includes(e.name)) give yes;
+  give exprsIn(e).some(x => hasAggregate(x));
+}
+
+reveal ritual hasWindow(e: Expr): thuth {
+  ask (e is Apply) ask (e.over !== void) give yes;
+  give exprsIn(e).some(x => hasWindow(x));
+}
+
+reveal ritual hasQuery(e: Expr): thuth {
+  ask (e is Exists || e is Scalar || e is InQuery) give yes;
+  give exprsIn(e).some(x => hasQuery(x));
+}
+
+// Takes a AND b apart.
+reveal ritual splitExpr(e: Expr, out: Expr[]) {
+  ask (e is Binary) ask (e.op === "AND") {
+    splitExpr(e.l, out);
+    splitExpr(e.r, out);
+    give;
+  }
+  out.push(e);
+}

@@ -1,0 +1,340 @@
+// Puts the game into the picture: who is where, what they carry, light and weather.
+
+summon { Look, Screen, Sprite, box, plain, put, stamp, stampAs, shade } from "../art/sprite.rit";
+summon { INK, rgb } from "../art/palette.rit";
+summon { textWide, writeMiddle, writeOver } from "../art/font.rit";
+summon { DOWN, LEFT, RIGHT, UP } from "../art/people.rit";
+summon { beastArt, personArt } from "../art/looks.rit";
+summon { icon } from "../art/icons.rit";
+summon { at } from "../base/random.rit";
+summon { smooth } from "../base/noise.rit";
+summon { beasts } from "../data/beasts.rit";
+summon { villagers } from "../data/people.rit";
+summon { itemOf } from "../data/items.rit";
+summon { grounds, WATER } from "../data/grounds.rit";
+summon { things } from "../data/things.rit";
+summon { AREA, Biome, SIZE, SURFACE, biomeAt, biomes, groundAt, inside, isWet, placeAt, thingAt } from "../world/world.rit";
+summon { DAY, Game, Mob, flag, hourOf, under } from "../play/state.rit";
+summon { inHand } from "../play/bag.rit";
+summon { colorFor, isBoss } from "../play/fight.rit";
+summon { finished, offers } from "../play/quests.rit";
+summon { targetOf, touchable, tileX, tileY, ARM } from "../play/hero.rit";
+summon { canPlace } from "../play/touch.rit";
+summon { Camera, Shown, drawWorld } from "./view.rit";
+summon { Lamp, brightAt, darken, glowOf } from "./light.rit";
+summon { itemArt } from "./kit.rit";
+
+immortal HERO = "q>6b3f2a Q>432619 u>4a7fc4 U>2c4475 v>6b5a4a V>4a3c32";
+
+// ---- Where the picture is ----
+
+reveal ritual cameraOf(g: Game, wide: int, high: int): Camera {
+  immortal p = g.player;
+  immortal shake = g.shake > 0 ? Math.min(4, g.shake * 7) : 0;
+  immortal x = p.x - wide / 2 + Math.sin(g.time * 71) * shake;
+  immortal y = p.y - 8 - high / 2 + Math.cos(g.time * 83) * shake;
+  give evoke Camera { x: Math.floor(Math.max(0, Math.min(SIZE * 16 - wide, x))), y: Math.floor(Math.max(0, Math.min(SIZE * 16 - high, y))), wide, high };
+}
+
+// ---- The color of the light ----
+
+archetype Hour { at: number, color: float4 }
+immortal hours = [
+  evoke Hour { at: 0, color: float4(0.2, 0.23, 0.44, 1) },
+  evoke Hour { at: 4.5, color: float4(0.22, 0.25, 0.46, 1) },
+  evoke Hour { at: 6, color: float4(0.68, 0.56, 0.6, 1) },
+  evoke Hour { at: 7.5, color: float4(1, 0.94, 0.86, 1) },
+  evoke Hour { at: 9, color: float4(1, 1, 1, 1) },
+  evoke Hour { at: 16.5, color: float4(1, 1, 1, 1) },
+  evoke Hour { at: 18.5, color: float4(1, 0.82, 0.62, 1) },
+  evoke Hour { at: 20, color: float4(0.6, 0.45, 0.6, 1) },
+  evoke Hour { at: 21.5, color: float4(0.22, 0.25, 0.46, 1) },
+  evoke Hour { at: 24, color: float4(0.2, 0.23, 0.44, 1) }
+];
+
+reveal ritual skyOf(g: Game): float4 {
+  immortal p = g.player;
+  mortal c = float4(1);
+  ask (p.level === SURFACE) {
+    immortal h = hourOf(g);
+    chant (mortal i = 1; i < hours.length; i++) ask (h <= hours[i].at) {
+      immortal a = hours[i - 1];
+      immortal b = hours[i];
+      immortal t = (h - a.at) / (b.at - a.at);
+      c = a.color * (1 - t) + b.color * t;
+      banish;
+    }
+    immortal gray = g.wet * (g.weather === "storm" ? 0.42 : 0.24);
+    c = c * (float4(1) * (1 - gray) + float4(0.55, 0.62, 0.8, 1) * gray);
+    ask (flag(g, "flash") > 0.2 || flag(g, "flash") > 0.05 && flag(g, "flash") < 0.12) c = float4(1.1, 1.1, 1.25, 1);
+  }
+  else {
+    immortal place = placeAt(g.world, p.level, p.x / 16, p.y / 16);
+    c = p.level === 1 ? float4(0.15, 0.14, 0.2, 1) : float4(0.12, 0.09, 0.14, 1);
+    ask (place !== void && place.id.startsWith("frost")) c = float4(0.2, 0.25, 0.36, 1);
+    ask (place !== void && place.id.startsWith("sand")) c = float4(0.24, 0.19, 0.15, 1);
+  }
+  ask (under(p, "night")) c = max(c, float4(0.6, 0.66, 0.62, 1));
+  give c;
+}
+
+// ---- Everybody ----
+
+ritual lookOf(flip: thuth, flash: number, sunk: int, seen: number, tint: float4): Look { give evoke Look { flip, tint, flash, sunk, seen }; }
+
+ritual mobShown(g: Game, m: Mob): Shown {
+  immortal b = beasts[m.kind];
+  immortal person = b.art === "person" || b.art === "bones";
+  immortal moving = m.mood === "walk" || m.mood === "chase" || m.mood === "flee" || m.mood === "hit";
+  immortal step: int = moving ? Math.floor(m.walked / (person ? 7 : 9)) : b.moves === "fly" ? Math.floor(g.time * 9) : 0;
+  immortal s = beastArt(m.kind, m.way, step);
+  immortal wet = b.moves !== "fly" && b.moves !== "ghost" && isWet(g.world, m.level, Math.floor(m.x / 16), Math.floor((m.y - 2) / 16));
+  mortal lift: int = 0;
+  ask (b.moves === "fly") lift = 8 + Math.round(Math.sin(g.time * 5 + m.id) * 2);
+  else ask (b.moves === "ghost") lift = 3 + Math.round(Math.sin(g.time * 2.5 + m.id) * 2);
+  else ask (b.moves === "hop" && moving) lift = Math.round(Math.max(0, Math.sin(m.walked % 26 / 18 * Math.PI)) * 6);
+  ask (m.mood === "hit" && b.fights === "leap") lift += 5;
+  // about to hit: it trembles
+  immortal shiver: int = m.mood === "ready" ? Math.round(Math.sin(g.time * 60) * 1.2) : 0;
+  immortal tint = m.slow > 0 ? float4(0.6, 0.85, 1.2, 1) : m.mood === "ready" ? float4(1.3, 0.85, 0.75, 1) : float4(1);
+  give evoke Shown {
+    sprite: s, x: Math.round(m.x) + shiver, y: Math.round(m.y), look: lookOf(m.way === LEFT, m.hurt > 0 ? 0.8 : 0, wet ? 5 : 0, m.kind === "ghost" ? 0.7 : 1, tint),
+    shadow: Math.round(b.thick * 2 + 2), lift
+  };
+}
+
+reveal ritual heroShown(g: Game): Shown {
+  immortal p = g.player;
+  immortal step: int = p.moving ? [0, 1, 0, 2][Math.floor(p.walked / 8) % 4] : 0;
+  immortal coat = p.worn[1].item;
+  // the coat one wears can be seen
+  immortal metal = coat === "" ? "" : itemOf(coat).metal;
+  immortal hat = p.worn[0].item === "" ? "" : itemOf(p.worn[0].item).metal;
+  immortal swaps = HERO + (metal === "" ? "" : ` u>${metal} U>${metal}2`) + (hat === "" ? "" : ` q>${hat} Q>${hat}2`);
+  immortal wet = isWet(g.world, p.level, Math.floor(p.x / 16), Math.floor((p.y - 2) / 16));
+  immortal blink = p.hurt > 0 && p.roll <= 0 && Math.floor(g.time * 14) % 2 === 0;
+  immortal squeezed = p.roll > 0;
+  give evoke Shown {
+    sprite: personArt("hero " + metal + " " + hat, swaps, no, no, p.way, squeezed ? 1 + Math.floor(g.time * 16) % 2 : step), x: Math.round(p.x), y: Math.round(p.y),
+    look: lookOf(p.way === LEFT, 0, wet ? 6 : squeezed ? 3 : 0, blink ? 0.45 : 1, p.cold > 0.7 ? float4(0.8, 0.9, 1.2, 1) : float4(1)), shadow: 12, lift: squeezed ? 2 : 0
+  };
+}
+
+// The tool in the hand, turned around the shoulder. angle 0 points to the right.
+ritual drawTurned(to: Screen, s: Sprite, cx: number, cy: number, angle: number, far: number) {
+  // icons point to the upper right, so an eighth of a turn is already in them
+  immortal a = angle + Math.PI / 4;
+  immortal c = Math.cos(a);
+  immortal d = Math.sin(a);
+  immortal half = s.wide / 2;
+  immortal mx = cx + Math.cos(angle) * far;
+  immortal my = cy + Math.sin(angle) * far;
+  chant (mortal y: int = -12; y <= 12; y++) chant (mortal x: int = -12; x <= 12; x++) {
+    immortal u: int = Math.floor(x * c + y * d + half);
+    immortal v: int = Math.floor(-x * d + y * c + s.high / 2);
+    ask (u < 0 || v < 0 || u >= s.wide || v >= s.high) continue;
+    immortal color = s.pixels[v * s.wide + u];
+    ask (color.w > 0) box(to, Math.floor(mx) + x, Math.floor(my) + y, 1, 1, color);
+  }
+}
+
+ritual drawHand(to: Screen, g: Game, c: Camera) {
+  immortal p = g.player;
+  immortal slot = inHand(p);
+  ask (slot.item === "" || p.roll > 0 || p.health <= 0) give;
+  immortal i = itemOf(slot.item);
+  immortal x = p.x - c.x;
+  immortal y = p.y - c.y - 8;
+  immortal s = itemArt(slot.item);
+  ask (p.swing > 0) {
+    immortal t = 1 - p.swing / p.swingLong;
+    immortal a = Math.atan2(p.swingY, p.swingX);
+    ask (i.tool === "spear") drawTurned(to, s, x, y, a, 7 + Math.sin(t * Math.PI) * 14);
+    else drawTurned(to, s, x, y, a + (t - 0.5) * 2.5 * (p.swingX < 0 ? -1 : 1), 12);
+    // the trail of the blade
+    ask (i.tool !== "spear") chant (immortal k of range(7)) {
+      immortal b = a + (t - 0.5 - k * 0.05) * 2.5 * (p.swingX < 0 ? -1 : 1);
+      box(to, Math.floor(x + Math.cos(b) * 19), Math.floor(y + Math.sin(b) * 19), 2, 2, float4(1, 1, 1, 0.5 - k * 0.07));
+    }
+    give;
+  }
+  ask (i.kind === "bow" && p.wait > 0) {
+    give;
+  }
+  ask (p.way === UP) give; // it is hidden behind the back
+  ask (s.wide <= 13 && (i.tool !== "" || slot.item === "torch")) stamp(to, s, Math.floor(x) + (p.way === LEFT ? -13 : 1), Math.floor(y) - 6, p.way === LEFT);
+}
+
+// ---- Weather ----
+
+ritual drawWeather(to: Screen, g: Game, c: Camera) {
+  ask (g.player.level !== SURFACE || g.wet < 0.02) give;
+  immortal biome = biomes[biomeAt(g.world, 0, tileX(g.player), tileY(g.player))];
+  ask (g.weather === "fog" || g.weather === "clear" && g.wet > 0 && flag(g, "fog") > 0) {
+    ask (g.weather === "fog") setFog(g, 1);
+    chant (mortal y: int = 0; y < to.high; y += 2) chant (mortal x: int = 0; x < to.wide; x += 2) {
+      immortal n = smooth((x + c.x + g.time * 9) / 60, (y + c.y) / 34, 77);
+      box(to, x, y, 2, 2, float4(0.8, 0.84, 0.9, n * 0.55 * g.wet));
+    }
+    give;
+  }
+  setFog(g, 0);
+  ask (biome === Biome.Desert) give;
+  immortal snow = biome === Biome.Snow;
+  immortal many = Math.floor((g.weather === "storm" ? 190 : 110) * g.wet);
+  chant (immortal i of range(many)) {
+    immortal a = at(i, 1, 5);
+    immortal b = at(i, 2, 5);
+    immortal pace = snow ? 38 + b * 26 : 330 + b * 130;
+    immortal y = (b * 997 + g.time * pace - c.y) % (to.high + 20);
+    immortal x = (a * 1777 + (snow ? Math.sin(g.time * 1.4 + i) * 12 : -g.time * 60) - c.x) % (to.wide + 20);
+    immortal px: int = Math.floor(x < 0 ? x + to.wide + 20 : x);
+    immortal py: int = Math.floor(y < 0 ? y + to.high + 20 : y);
+    ask (snow) box(to, px, py, b > 0.6 ? 2 : 1, b > 0.6 ? 2 : 1, float4(1, 1, 1, 0.85));
+    else {
+      box(to, px, py, 1, 6, float4(0.7, 0.82, 1, 0.45));
+      ask (i % 5 === 0) box(to, px - 1, py + 6, 3, 1, float4(0.8, 0.9, 1, 0.4));
+    }
+  }
+}
+ritual setFog(g: Game, value: number) { g.flags["fog"] = value; }
+
+// ---- All of it ----
+
+ritual drawShots(to: Screen, g: Game, c: Camera) {
+  chant (immortal s of g.shots) {
+    ask (s.level !== g.player.level) continue;
+    immortal x: int = Math.floor(s.x) - c.x;
+    immortal y: int = Math.floor(s.y) - c.y;
+    ask (s.kind.endsWith("arrow")) {
+      immortal long = Math.sqrt(s.dx * s.dx + s.dy * s.dy);
+      chant (immortal i of range(9)) box(to, Math.floor(x - s.dx / long * i), Math.floor(y - s.dy / long * i), 1, 1, i < 2 ? rgb(s.kind === "silver_arrow" ? 0xd9f4ff : 0xe4e2e8) : i > 6 ? rgb(0xf4efe2) : rgb(0x8a5a3a));
+      continue;
+    }
+    immortal color = rgb(colorFor(s.kind));
+    box(to, x - 3, y - 2, 7, 5, INK);
+    box(to, x - 2, y - 3, 5, 7, INK);
+    box(to, x - 2, y - 2, 5, 5, color);
+    box(to, x - 1, y - 1, 2, 2, float4(1, 1, 1, 0.8));
+  }
+}
+
+// What the hand would do: the frame around a tile.
+ritual drawAim(to: Screen, g: Game, c: Camera, aimX: number, aimY: number) {
+  immortal p = g.player;
+  immortal i = itemOf(inHand(p).item);
+  ask (i.kind === "place" || i.kind === "floor" || i.kind === "seed") {
+    immortal t = targetOf(g, aimX, aimY, ARM);
+    immortal able = i.kind === "seed" || canPlace(g, i, t[0], t[1]);
+    ask (i.kind === "place" && able) {
+      immortal s = itemArt(i.id);
+      stampAs(to, s, t[0] * 16 - c.x + (16 - s.wide >> 1), t[1] * 16 - c.y + 16 - s.high, lookOf(no, 0, 0, 0.6, float4(1)));
+    }
+    corners(to, t[0] * 16 - c.x, t[1] * 16 - c.y, able ? float4(1, 1, 1, 0.8) : float4(1, 0.35, 0.3, 0.8));
+    give;
+  }
+  immortal t = targetOf(g, aimX, aimY, 34);
+  immortal thing = things[thingAt(g.world, p.level, t[0], t[1])];
+  ask ((i.tool === "axe" || i.tool === "pick" || i.tool === "hoe" || i.tool === "can") && (thing.strong > 0 || i.tool === "hoe" || i.tool === "can")) corners(to, t[0] * 16 - c.x, t[1] * 16 - c.y, float4(1, 1, 1, 0.55));
+}
+ritual corners(to: Screen, x: int, y: int, c: float4) {
+  chant (immortal i of range(4)) {
+    immortal px: int = i % 2 === 0 ? x : x + 12;
+    immortal py: int = i < 2 ? y : y + 15;
+    box(to, px, py, 4, 1, c);
+    box(to, i % 2 === 0 ? x : x + 15, i < 2 ? y + 1 : y + 12, 1, 3, c);
+  }
+}
+
+// Little cracks in what has been hit.
+ritual drawDamage(to: Screen, g: Game, c: Camera) {
+  chant (immortal key, much := g.damage) {
+    ask (Math.floor(key / AREA) !== g.player.level) continue;
+    immortal x: int = key % AREA % SIZE;
+    immortal y: int = Math.floor(key % AREA / SIZE);
+    immortal t = things[thingAt(g.world, g.player.level, x, y)];
+    ask (t.strong <= 1) continue;
+    immortal px: int = x * 16 - c.x;
+    immortal py: int = y * 16 - c.y;
+    ask (px < -16 || py < -16 || px > to.wide || py > to.high) continue;
+    box(to, px + 1, py + 17, 14, 3, INK);
+    box(to, px + 2, py + 18, Math.round(12 * Math.max(0, 1 - much / t.strong)), 1, rgb(0xf2c94e));
+  }
+}
+
+reveal ritual drawScene(to: Screen, g: Game, aimX: number, aimY: number, busy: thuth) {
+  immortal p = g.player;
+  immortal c = cameraOf(g, to.wide, to.high);
+  immortal hero = heroShown(g);
+  immortal shown: Shown[] = [];
+  ask (p.health > 0 || g.fade > 0) shown.push(hero);
+  chant (immortal m of g.mobs) {
+    ask (m.level !== p.level || m.mood === "under" || Math.abs(m.x - p.x) > to.wide / 2 + 30 || Math.abs(m.y - p.y) > to.high / 2 + 40) continue;
+    shown.push(mobShown(g, m));
+  }
+  ask (p.level === SURFACE) chant (immortal f of g.folk) {
+    ask (Math.abs(f.x - p.x) > to.wide / 2 + 30 || Math.abs(f.y - p.y) > to.high / 2 + 40) continue;
+    immortal v = villagers[f.id];
+    immortal walking = [0, 1, 0, 2][Math.floor(f.walked / 7) % 4];
+    shown.push(evoke Shown { sprite: personArt(f.id, v.swaps, v.long, v.inDress, f.way, walking), x: Math.round(f.x), y: Math.round(f.y), look: lookOf(f.way === LEFT, 0, 0, 1, float4(1)), shadow: 12, lift: 0 });
+  }
+  chant (immortal l of g.loose) {
+    ask (l.level !== p.level || Math.abs(l.x - p.x) > to.wide / 2 + 20 || Math.abs(l.y - p.y) > to.high / 2 + 20) continue;
+    immortal t = Math.min(1, l.age / 0.4);
+    immortal high: int = Math.round(l.age < 0.4 ? Math.sin(t * Math.PI) * 12 : 1 + Math.sin(g.time * 3 + l.x) * 1.4);
+    shown.push(evoke Shown { sprite: itemArt(l.item), x: Math.round(l.fromX + (l.x - l.fromX) * t), y: Math.round(l.fromY + (l.y - l.fromY) * t), look: plain, shadow: 8, lift: Math.max(0, high) });
+  }
+  drawWorld(to, g.world, p.level, c, shown, hero, g.time);
+  drawHand(to, g, c);
+  drawShots(to, g, c);
+  ask (g.fishing.out) {
+    immortal fx: int = Math.floor(g.fishing.x) - c.x;
+    immortal fy: int = Math.floor(g.fishing.y) - c.y + (g.fishing.bites ? 2 : Math.round(Math.sin(g.time * 3)));
+    immortal hx = p.x - c.x + (p.way === LEFT ? -9 : 9);
+    immortal hy = p.y - c.y - 16;
+    chant (immortal i of range(20)) box(to, Math.floor(hx + (fx - hx) * i / 20), Math.floor(hy + (fy - hy) * i / 20 + Math.sin(i / 20 * Math.PI) * 5), 1, 1, float4(1, 1, 1, 0.6));
+    box(to, fx - 1, fy - 2, 3, 2, rgb(0xc8413b));
+    box(to, fx - 1, fy, 3, 1, rgb(0xf4efe2));
+  }
+  chant (immortal s of g.sparks) box(to, Math.floor(s.x) - c.x, Math.floor(s.y) - c.y, s.size, s.size, rgb(s.color));
+
+  // ---- light ----
+  immortal lamps: Lamp[] = [];
+  immortal hand = inHand(p).item;
+  immortal shine = hand === "torch" || hand === "lantern" ? 7 : under(p, "light") ? 6.5 : p.level > 0 ? 3.6 : 0;
+  ask (shine > 0) lamps.push(evoke Lamp { x: p.x / 16, y: (p.y - 6) / 16, power: shine + Math.sin(g.time * 9) * 0.15 });
+  chant (immortal s of g.shots) ask (s.level === p.level && !s.kind.endsWith("arrow")) lamps.push(evoke Lamp { x: s.x / 16, y: s.y / 16, power: 3 });
+  chant (immortal m of g.mobs) ask (m.level === p.level && (m.kind === "wisp" || m.kind === "lava_slime" || m.kind === "imp" || isBoss(m))) lamps.push(evoke Lamp { x: m.x / 16, y: m.y / 16, power: isBoss(m) ? 5 : 3.4 });
+  immortal glow = glowOf(g.world, p.level, Math.floor(c.x / 16), Math.floor(c.y / 16), Math.ceil(to.wide / 16) + 2, Math.ceil(to.high / 16) + 2, lamps);
+  darken(to, glow, c.x, c.y, skyOf(g));
+  drawWeather(to, g, c);
+
+  // ---- what is said over it ----
+  ask (!busy) drawAim(to, g, c, aimX, aimY);
+  drawDamage(to, g, c);
+  chant (immortal m of g.mobs) {
+    immortal b = beasts[m.kind];
+    ask (m.level !== p.level || m.health >= b.health || b.fights === "boss" || m.health <= 0) continue;
+    immortal x: int = Math.round(m.x) - c.x - 9;
+    immortal y: int = Math.round(m.y) - c.y - (b.art === "person" || b.art === "bones" ? 26 : 22);
+    box(to, x, y, 18, 4, INK);
+    box(to, x + 1, y + 1, Math.max(1, Math.round(16 * m.health / b.health)), 2, rgb(0xc8413b));
+  }
+  ask (p.level === SURFACE && p.health > 0) chant (immortal f of g.folk) {
+    ask (Math.abs(f.x - p.x) > to.wide / 2 || Math.abs(f.y - p.y) > to.high / 2) continue;
+    immortal done = finished(g, f.id).length > 0;
+    immortal x: int = Math.round(f.x) - c.x;
+    immortal y: int = Math.round(f.y) - c.y - 30 + Math.round(Math.sin(g.time * 4) * 1.5);
+    ask (done) writeMiddle(to, "?", x, y, rgb(0xf2c94e));
+    else ask (offers(g, f.id).length > 0) writeMiddle(to, "!", x, y, rgb(0xf2c94e));
+  }
+  chant (immortal n of g.notes) writeMiddle(to, n.text, Math.round(n.x) - c.x, Math.round(n.y - n.age * 16) - c.y, float4(rgb(n.color).xyz, 1));
+  ask (!busy && g.fade <= 0) {
+    immortal t = touchable(g, aimX, aimY);
+    ask (t.length > 0) {
+      immortal thing = things[thingAt(g.world, p.level, t[0], t[1])];
+      immortal name = thing.name.startsWith("a ") || thing.name.startsWith("the ") ? thing.name.substring(thing.name.indexOf(" ") + 1, 99) : thing.name;
+      ask (thing.use !== "harvest") writeMiddle(to, `E: ${name}`, t[0] * 16 + 8 - c.x, t[1] * 16 - c.y + 20, rgb(0xf4efe2));
+    }
+  }
+}

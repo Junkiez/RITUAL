@@ -1,0 +1,11 @@
+// The sounds as a program of its own: the page runs it beside the game, so that nothing stutters while a
+// piece of music is being made.
+
+summon { makeSound, soundNames } from "./sound/sounds.rit";
+summon { makeMusic } from "./sound/music.rit";
+summon { RATE } from "./sound/synth.rit";
+
+reveal ritual names(): words[] { give soundNames; }
+reveal ritual soundOf(name: words): float[] { give makeSound(name); }
+reveal ritual musicOf(name: words): float[] { give makeMusic(name); }
+reveal ritual rate(): number { give RATE; }

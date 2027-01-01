@@ -1,0 +1,153 @@
+// Turns SQL into tokens.
+
+summon { Fault, Trouble, failAt } from "../base/fault.rit";
+summon { isDigit, isLetter, isSpace, lower, upper } from "../base/text.rit";
+
+reveal glyph Kind {
+  End,
+  Name,      // also keywords: whether a word is one depends on where it is
+  Quoted,    // "a name" in quotes, which is never a keyword
+  Whole,
+  Real,
+  Words,
+  Param,     // ?, ?2 or :name
+  Mark
+}
+
+// A name has its small letters in text and the large ones in key. Others have what they stand for.
+reveal archetype Token { kind: Kind, text: words, key: words, num, place, end }
+
+immortal pairs = ["<=", ">=", "<>", "!=", "||", "::", "==", "->"];
+
+ritual token(kind: Kind, text: words, place, end): Token {
+  give evoke Token { kind, text, key: "", num: 0, place, end };
+}
+
+// Where the words in quotes end that start at a place; twice the mark means the mark itself.
+ritual closing(sql: words, from, mark): number falters Fault {
+  mortal i = from + 1;
+  chant (i < sql.length) {
+    ask (sql.charCodeAt(i) === mark) {
+      ask (i + 1 >= sql.length || sql.charCodeAt(i + 1) !== mark) give i;
+      i++;
+    }
+    i++;
+  }
+  failAt(Trouble.Syntax, "these quotes are never closed", from);
+  give -1;
+}
+
+// Skips spaces and comments. Those between /* and */ may contain others.
+ritual skip(sql: words, from): number falters Fault {
+  mortal i = from;
+  chant (i < sql.length) {
+    immortal c = sql.charCodeAt(i);
+    immortal next = i + 1 < sql.length ? sql.charCodeAt(i + 1) : 0;
+    ask (isSpace(c)) i++;
+    else ask (c === 45 && next === 45) {
+      chant (i < sql.length && sql.charCodeAt(i) !== 10) i++;
+    } else ask (c === 47 && next === 42) {
+      immortal start = i;
+      mortal depth = 0;
+      do {
+        ask (i + 1 >= sql.length) failAt(Trouble.Syntax, "this comment is never closed", start);
+        immortal two = sql.substring(i, i + 2);
+        ask (two === "/*") { depth++; i += 2; }
+        else ask (two === "*/") { depth--; i += 2; }
+        else i++;
+      } chant (depth > 0);
+    } else banish;
+  }
+  give i;
+}
+
+ritual numberAt(sql: words, from): Token falters Fault {
+  mortal i = from;
+  mortal isReal = no;
+  chant (i < sql.length && isDigit(sql.charCodeAt(i))) i++;
+  ask (i < sql.length && sql.charCodeAt(i) === 46) {
+    isReal = yes;
+    i++;
+    chant (i < sql.length && isDigit(sql.charCodeAt(i))) i++;
+  }
+  ask (i < sql.length && (sql.charCodeAt(i) | 32) === 101) {
+    mortal j = i + 1;
+    ask (j < sql.length && (sql.charCodeAt(j) === 43 || sql.charCodeAt(j) === 45)) j++;
+    ask (j < sql.length && isDigit(sql.charCodeAt(j))) {
+      isReal = yes;
+      chant (j < sql.length && isDigit(sql.charCodeAt(j))) j++;
+      i = j;
+    }
+  }
+  ask (i < sql.length && isLetter(sql.charCodeAt(i))) failAt(Trouble.Syntax, "a name cannot start with a digit", from);
+  immortal t = token(isReal ? Kind.Real : Kind.Whole, sql.substring(from, i), from, i);
+  t.num = Number(t.text);
+  ask (!isReal && t.num > 9007199254740991) t.kind = Kind.Real;
+  give t;
+}
+
+ritual nameEnd(sql: words, from): number {
+  mortal i = from;
+  chant (i < sql.length && (isLetter(sql.charCodeAt(i)) || isDigit(sql.charCodeAt(i)))) i++;
+  give i;
+}
+
+ritual next(sql: words, from, params): Token falters Fault {
+  immortal i = skip(sql, from);
+  ask (i >= sql.length) give token(Kind.End, "the end", sql.length, sql.length);
+  immortal c = sql.charCodeAt(i);
+  immortal after = i + 1 < sql.length ? sql.charCodeAt(i + 1) : 0;
+  ask (isLetter(c)) {
+    immortal end = nameEnd(sql, i);
+    immortal t = token(Kind.Name, lower(sql.substring(i, end)), i, end);
+    t.key = upper(t.text);
+    give t;
+  }
+  ask (isDigit(c) || c === 46 && isDigit(after)) give numberAt(sql, i);
+  ask (c === 39 || c === 34) {
+    immortal end = closing(sql, i, c);
+    immortal mark = c === 39 ? "'" : "\"";
+    immortal inside = sql.substring(i + 1, end).split(mark + mark).join(mark);
+    ask (c === 34 && inside === "") failAt(Trouble.Syntax, "a name cannot be empty", i);
+    give token(c === 39 ? Kind.Words : Kind.Quoted, inside, i, end + 1);
+  }
+  ask (c === 63) {
+    mortal end = i + 1;
+    chant (end < sql.length && isDigit(sql.charCodeAt(end))) end++;
+    immortal t = token(Kind.Param, "", i, end);
+    t.num = end > i + 1 ? Number(sql.substring(i + 1, end)) : params + 1;
+    ask (t.num < 1 || t.num > 999) failAt(Trouble.Syntax, "parameters have numbers from 1 to 999", i);
+    give t;
+  }
+  ask (c === 58 && isLetter(after)) {
+    immortal end = nameEnd(sql, i + 1);
+    give token(Kind.Param, sql.substring(i + 1, end), i, end);
+  }
+  immortal two = sql.substring(i, Math.min(i + 2, sql.length));
+  ask (pairs.includes(two)) give token(Kind.Mark, two === "!=" ? "<>" : two === "==" ? "=" : two, i, i + 2);
+  immortal one = sql.substring(i, i + 1);
+  ask (!"()[],;.+-*/%<>=".includes(one)) failAt(Trouble.Syntax, `"${one}" means nothing here`, i);
+  give token(Kind.Mark, one, i, i + 1);
+}
+
+// All tokens, with one for the end. Parameters that have only a name get the number of the first
+// one with it.
+reveal ritual tokensOf(sql: words): Token[] falters Fault {
+  immortal out: Token[] = [];
+  immortal named: tome<words, number> = {};
+  mortal at = 0;
+  mortal params = 0;
+  chant {
+    immortal t = next(sql, at, params);
+    ask (t.kind === Kind.Param) {
+      ask (t.text !== "") {
+        ask (!named.has(t.text)) named[t.text] = params + 1;
+        t.num = named[t.text];
+      }
+      params = Math.max(params, t.num);
+    }
+    out.push(t);
+    ask (t.kind === Kind.End) give out;
+    at = t.end;
+  }
+}

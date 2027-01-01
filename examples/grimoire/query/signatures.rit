@@ -1,0 +1,178 @@
+// The functions of SQL: their names, what they take, and what they give.
+
+summon { Type } from "../base/values.rit";
+
+reveal glyph Fn {
+  // words
+  Length, Bytes, Upper, Lower, Initcap, Trim, TrimStart, TrimEnd, Substr, Replace, Reverse, Repeat, PadStart, PadEnd, Left, Right, Position,
+  Concat, ConcatWith, SplitPart, StartsWith, EndsWith, Code, FromCode, Quote, Hex, Translate, Distance, Overlay,
+  RegexReplace, RegexExtract, RegexCount, RegexPosition, Soundex, Word,
+  // numbers
+  Abs, Sign, Ceil, Floor, Round, Trunc, Sqrt, Cbrt, Power, Exp, Ln, Log10, Log2, Log, Sin, Cos, Tan, Asin, Acos, Atan, Atan2, Sinh, Cosh, Tanh,
+  Degrees, Radians, Pi, Mod, Div, Gcd, Lcm, Factorial, Random, Greatest, Least, Bucket, IsNaN,
+  BitAnd, BitOr, BitXor, BitNot, ShiftLeft, ShiftRight,
+  // dates
+  Part, Year, Month, Day, Hour, Minute, Second, Weekday, DayOfYear, Week, Quarter, MakeDate, MakeMoment, Truncate, AddUnits, DiffUnits, Format, LastDay,
+  Epoch, FromEpoch, Now, Today,
+  // JSON
+  JsonGet, JsonKind, JsonValid, JsonLength, JsonKeys, JsonList, JsonObject, JsonPut, JsonQuote,
+  // others
+  TypeOf
+}
+
+// A letter for each value that a function takes: t words, i whole numbers, n any numbers, d dates
+// and moments, a anything. The last letter repeats if there may be more. The result has a letter as
+// well: r for REAL, b for BOOLEAN, D for DATE, M for TIMESTAMP, or 1 for the type of the first value.
+reveal archetype Signature { fn: Fn, takes: words, least, most, gives: words, about: words }
+
+ritual s(fn: Fn, takes: words, least, gives: words, about: words): Signature {
+  give evoke Signature { fn, takes, least, most: takes.length, gives, about };
+}
+ritual many(fn: Fn, takes: words, least, gives: words, about: words): Signature {
+  give evoke Signature { fn, takes, least, most: 100, gives, about };
+}
+
+reveal immortal functions: tome<words, Signature> = {
+  "length": s(Fn.Length, "t", 1, "i", "how many characters there are"),
+  "octet_length": s(Fn.Bytes, "t", 1, "i", "how many bytes the words take as UTF-8"),
+  "upper": s(Fn.Upper, "t", 1, "t", "in large letters"),
+  "lower": s(Fn.Lower, "t", 1, "t", "in small letters"),
+  "initcap": s(Fn.Initcap, "t", 1, "t", "every word with a large letter first"),
+  "trim": s(Fn.Trim, "tt", 1, "t", "without spaces, or other characters, at both ends"),
+  "ltrim": s(Fn.TrimStart, "tt", 1, "t", "without spaces, or other characters, at the start"),
+  "rtrim": s(Fn.TrimEnd, "tt", 1, "t", "without spaces, or other characters, at the end"),
+  "substr": s(Fn.Substr, "tii", 2, "t", "a part from a place on, which starts with 1, with so many characters"),
+  "replace": s(Fn.Replace, "ttt", 3, "t", "with every such part replaced"),
+  "reverse": s(Fn.Reverse, "t", 1, "t", "from back to front"),
+  "repeat": s(Fn.Repeat, "ti", 2, "t", "so many times in a row"),
+  "lpad": s(Fn.PadStart, "tit", 2, "t", "filled up at the start"),
+  "rpad": s(Fn.PadEnd, "tit", 2, "t", "filled up at the end"),
+  "left": s(Fn.Left, "ti", 2, "t", "the first characters, or without the last ones"),
+  "right": s(Fn.Right, "ti", 2, "t", "the last characters, or without the first ones"),
+  "instr": s(Fn.Position, "tt", 2, "i", "where a part is, or 0"),
+  "concat": many(Fn.Concat, "a", 1, "t", "everything in a row, without what is NULL"),
+  "concat_ws": many(Fn.ConcatWith, "ta", 2, "t", "everything in a row with something between, without what is NULL"),
+  "split_part": s(Fn.SplitPart, "tti", 3, "t", "one of the parts between separators"),
+  "starts_with": s(Fn.StartsWith, "tt", 2, "b", "whether the words start with others"),
+  "ends_with": s(Fn.EndsWith, "tt", 2, "b", "whether the words end with others"),
+  "ascii": s(Fn.Code, "t", 1, "i", "the code of the first character"),
+  "chr": s(Fn.FromCode, "i", 1, "t", "the character with a code"),
+  "quote": s(Fn.Quote, "a", 1, "t", "as it would be written in SQL"),
+  "hex": s(Fn.Hex, "a", 1, "t", "the bytes of words, or a whole number, with the digits 0 to F"),
+  "translate": s(Fn.Translate, "ttt", 3, "t", "each of some characters replaced by the one at the same place"),
+  "levenshtein": s(Fn.Distance, "tt", 2, "i", "how many characters have to change"),
+  "overlay": s(Fn.Overlay, "ttii", 3, "t", "with a part from a place on replaced"),
+  "soundex": s(Fn.Soundex, "t", 1, "t", "a code for how an English name sounds"),
+  "word": s(Fn.Word, "ti", 2, "t", "the word at a place, counted from 1"),
+  "regexp_replace": s(Fn.RegexReplace, "tttt", 3, "t", "with matches replaced; \\1 is the first group, and 'g' replaces all of them"),
+  "regexp_extract": s(Fn.RegexExtract, "tti", 2, "t", "the first match, or one of its groups"),
+  "regexp_count": s(Fn.RegexCount, "tt", 2, "i", "how many matches there are"),
+  "regexp_instr": s(Fn.RegexPosition, "tt", 2, "i", "where the first match is, or 0"),
+
+  "abs": s(Fn.Abs, "n", 1, "1", "without the sign"),
+  "sign": s(Fn.Sign, "n", 1, "i", "-1, 0 or 1"),
+  "ceil": s(Fn.Ceil, "n", 1, "1", "the next whole number above"),
+  "floor": s(Fn.Floor, "n", 1, "1", "the next whole number below"),
+  "round": s(Fn.Round, "ni", 1, "1", "rounded, to so many digits behind the point"),
+  "trunc": s(Fn.Trunc, "ni", 1, "1", "cut off, after so many digits behind the point"),
+  "sqrt": s(Fn.Sqrt, "n", 1, "r", "the square root"),
+  "cbrt": s(Fn.Cbrt, "n", 1, "r", "the cube root"),
+  "power": s(Fn.Power, "nn", 2, "r", "the first number to the power of the second"),
+  "exp": s(Fn.Exp, "n", 1, "r", "e to the power of a number"),
+  "ln": s(Fn.Ln, "n", 1, "r", "the natural logarithm"),
+  "log10": s(Fn.Log10, "n", 1, "r", "the logarithm to the base 10"),
+  "log2": s(Fn.Log2, "n", 1, "r", "the logarithm to the base 2"),
+  "log": s(Fn.Log, "nn", 1, "r", "the logarithm to the base 10, or to a given one: log(base, x)"),
+  "sin": s(Fn.Sin, "n", 1, "r", "the sine"),
+  "cos": s(Fn.Cos, "n", 1, "r", "the cosine"),
+  "tan": s(Fn.Tan, "n", 1, "r", "the tangent"),
+  "asin": s(Fn.Asin, "n", 1, "r", "the angle with this sine"),
+  "acos": s(Fn.Acos, "n", 1, "r", "the angle with this cosine"),
+  "atan": s(Fn.Atan, "n", 1, "r", "the angle with this tangent"),
+  "atan2": s(Fn.Atan2, "nn", 2, "r", "the angle of the point x, y: atan2(y, x)"),
+  "sinh": s(Fn.Sinh, "n", 1, "r", "the hyperbolic sine"),
+  "cosh": s(Fn.Cosh, "n", 1, "r", "the hyperbolic cosine"),
+  "tanh": s(Fn.Tanh, "n", 1, "r", "the hyperbolic tangent"),
+  "degrees": s(Fn.Degrees, "n", 1, "r", "an angle in degrees"),
+  "radians": s(Fn.Radians, "n", 1, "r", "an angle in radians"),
+  "pi": s(Fn.Pi, "", 0, "r", "3.14159…"),
+  "mod": s(Fn.Mod, "nn", 2, "1", "the rest of a division"),
+  "div": s(Fn.Div, "nn", 2, "i", "a division without its rest"),
+  "gcd": s(Fn.Gcd, "ii", 2, "i", "the greatest common divisor"),
+  "lcm": s(Fn.Lcm, "ii", 2, "i", "the least common multiple"),
+  "factorial": s(Fn.Factorial, "i", 1, "i", "the product of all numbers up to this one"),
+  "random": s(Fn.Random, "", 0, "r", "a random number from 0 to 1"),
+  "greatest": many(Fn.Greatest, "a", 1, "1", "the largest of the values that are not NULL"),
+  "least": many(Fn.Least, "a", 1, "1", "the smallest of the values that are not NULL"),
+  "width_bucket": s(Fn.Bucket, "nnni", 4, "i", "in which of so many equal parts between two numbers a number is"),
+  "isnan": s(Fn.IsNaN, "n", 1, "b", "whether it is no number at all"),
+  "bit_and": s(Fn.BitAnd, "ii", 2, "i", "the bits that both have; up to 32 bits"),
+  "bit_or": s(Fn.BitOr, "ii", 2, "i", "the bits that one of them has; up to 32 bits"),
+  "bit_xor": s(Fn.BitXor, "ii", 2, "i", "the bits that only one of them has; up to 32 bits"),
+  "bit_not": s(Fn.BitNot, "i", 1, "i", "all bits turned around; up to 32 bits"),
+  "shift_left": s(Fn.ShiftLeft, "ii", 2, "i", "the bits moved to the left; up to 32 bits"),
+  "shift_right": s(Fn.ShiftRight, "ii", 2, "i", "the bits moved to the right; up to 32 bits"),
+
+  "date_part": s(Fn.Part, "td", 2, "r", "a part of a date: 'year', 'month', 'day', 'hour', 'dow', 'epoch' …"),
+  "year": s(Fn.Year, "d", 1, "i", "the year"),
+  "month": s(Fn.Month, "d", 1, "i", "the month, from 1 to 12"),
+  "day": s(Fn.Day, "d", 1, "i", "the day of the month"),
+  "hour": s(Fn.Hour, "d", 1, "i", "the hour"),
+  "minute": s(Fn.Minute, "d", 1, "i", "the minute"),
+  "second": s(Fn.Second, "d", 1, "i", "the second"),
+  "weekday": s(Fn.Weekday, "d", 1, "i", "the day of the week: 0 is Sunday"),
+  "day_of_year": s(Fn.DayOfYear, "d", 1, "i", "the day of the year, from 1 on"),
+  "week": s(Fn.Week, "d", 1, "i", "the week of the year, as ISO 8601 counts them"),
+  "quarter": s(Fn.Quarter, "d", 1, "i", "the quarter, from 1 to 4"),
+  "make_date": s(Fn.MakeDate, "iii", 3, "D", "a date of a year, a month and a day"),
+  "make_timestamp": s(Fn.MakeMoment, "iiiiin", 6, "M", "a moment of its parts"),
+  "date_trunc": s(Fn.Truncate, "td", 2, "2", "the start of the year, the month, the hour and so on"),
+  "date_add": s(Fn.AddUnits, "dit", 3, "1", "later by so many days, months, hours and so on"),
+  "date_diff": s(Fn.DiffUnits, "tdd", 3, "i", "how many whole days, months, hours and so on are between two dates"),
+  "to_char": s(Fn.Format, "dt", 2, "t", "a date in words: YYYY, MM, DD, HH24, MI, SS, Mon, Month, Dy, Day"),
+  "last_day": s(Fn.LastDay, "d", 1, "D", "the last day of the month"),
+  "epoch": s(Fn.Epoch, "d", 1, "r", "seconds since 1970"),
+  "to_timestamp": s(Fn.FromEpoch, "n", 1, "M", "the moment so many seconds after 1970"),
+  "now": s(Fn.Now, "", 0, "M", "the moment at which the statement began"),
+  "today": s(Fn.Today, "", 0, "D", "the date at which the statement began"),
+
+  "json_extract": s(Fn.JsonGet, "tt", 2, "t", "what is at a path such as $.people[0].name, or NULL"),
+  "json_type": s(Fn.JsonKind, "tt", 1, "t", "null, boolean, integer, real, text, array or object, of all of it or at a path"),
+  "json_valid": s(Fn.JsonValid, "t", 1, "b", "whether the words are JSON"),
+  "json_length": s(Fn.JsonLength, "tt", 1, "i", "how many items or fields there are, in all of it or at a path"),
+  "json_keys": s(Fn.JsonKeys, "tt", 1, "t", "the names of the fields as a list, of all of it or at a path"),
+  "json_array": many(Fn.JsonList, "a", 0, "t", "a list of the values"),
+  "json_object": many(Fn.JsonObject, "a", 0, "t", "an object: json_object(name, value, name, value …)"),
+  "json_set": s(Fn.JsonPut, "tta", 3, "t", "the same JSON with another value at a path"),
+  "json_quote": s(Fn.JsonQuote, "a", 1, "t", "a value as JSON"),
+
+  "typeof": s(Fn.TypeOf, "a", 1, "t", "the name of the type"),
+};
+
+// Other names for the same.
+immortal others: tome<words, words> = {
+  "char_length": "length", "character_length": "length", "len": "length", "ucase": "upper", "lcase": "lower", "btrim": "trim", "substring": "substr", "strpos": "instr",
+  "position": "instr", "unicode": "ascii", "char": "chr", "ceiling": "ceil", "pow": "power", "extract": "date_part", "strftime": "to_char", "current_timestamp": "now",
+  "current_date": "today", "editdist": "levenshtein", "dayofweek": "weekday", "dayofmonth": "day", "dayofyear": "day_of_year", "max_of": "greatest", "min_of": "least", "json_array_length": "json_length",
+};
+
+reveal ritual signatureOf(name: words): Signature? {
+  immortal real = others.get(name, name);
+  ask (functions.has(real)) give functions[real];
+  give void;
+}
+
+reveal ritual allNames(): words[] { give functions.keys(); }
+
+// The type for a letter.
+reveal ritual typeFor(letter: words): Type {
+  divine (letter) {
+    "t" => give Type.Text;
+    "i" => give Type.Whole;
+    "n", "r" => give Type.Real;
+    "b" => give Type.Truth;
+    "D" => give Type.Date;
+    "d", "M" => give Type.Moment;
+    else => give Type.Nothing;
+  }
+}

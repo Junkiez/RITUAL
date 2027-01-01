@@ -1,0 +1,91 @@
+// The cheapest way from one place to another over a square map.
+
+reveal archetype Heap { costs: float[], places: int[], length: int }
+
+reveal ritual newHeap(): Heap { give evoke Heap { costs: [], places: [], length: 0 }; }
+
+reveal ritual push(h: Heap, cost: float, place: int) {
+  mortal i: int = h.length;
+  h.length++;
+  ask (i === h.costs.length) {
+    h.costs.push(cost);
+    h.places.push(place);
+  }
+  chant (i > 0) {
+    immortal up: int = i - 1 >> 1;
+    ask (h.costs[up] <= cost) banish;
+    h.costs[i] = h.costs[up];
+    h.places[i] = h.places[up];
+    i = up;
+  }
+  h.costs[i] = cost;
+  h.places[i] = place;
+}
+
+// Takes the cheapest place out. There has to be one.
+reveal ritual pull(h: Heap): int {
+  immortal out: int = h.places[0];
+  h.length--;
+  immortal n: int = h.length;
+  immortal cost = h.costs[n];
+  immortal place = h.places[n];
+  mortal i: int = 0;
+  chant {
+    mortal kid: int = i * 2 + 1;
+    ask (kid >= n) banish;
+    ask (kid + 1 < n && h.costs[kid + 1] < h.costs[kid]) kid++;
+    ask (h.costs[kid] >= cost) banish;
+    h.costs[i] = h.costs[kid];
+    h.places[i] = h.places[kid];
+    i = kid;
+  }
+  h.costs[i] = cost;
+  h.places[i] = place;
+  give out;
+}
+
+// What each step costs; less than 0 means that nobody gets through. The answer has all places from the
+// start to the goal, or nothing if there is no way. most: how many places are looked at before giving up.
+reveal ritual wayTo(costs: float[], size: int, from: int, to: int, most: int): int[] {
+  immortal before: tome<number, number> = {};
+  immortal total: tome<number, number> = {};
+  immortal heap = newHeap();
+  immortal tx: int = to % size;
+  immortal ty: int = Math.floor(to / size);
+  total[from] = 0;
+  before[from] = from;
+  push(heap, 0, from);
+  mortal looked: int = 0;
+  chant (heap.length > 0 && looked < most) {
+    immortal here = pull(heap);
+    looked++;
+    ask (here === to) {
+      immortal out: int[] = [];
+      mortal at: int = to;
+      chant (at !== from) {
+        out.push(at);
+        at = before[at];
+      }
+      out.push(from);
+      give range(out.length).map(i => out[out.length - 1 - i]);
+    }
+    immortal x: int = here % size;
+    immortal y: int = Math.floor(here / size);
+    immortal sofar = total[here];
+    chant (mortal d: int = 0; d < 4; d++) {
+      immortal nx: int = x + (d === 0 ? 1 : d === 1 ? -1 : 0);
+      immortal ny: int = y + (d === 2 ? 1 : d === 3 ? -1 : 0);
+      ask (nx < 0 || ny < 0 || nx >= size || ny >= size) continue;
+      immortal next: int = ny * size + nx;
+      immortal step = costs[next];
+      ask (step < 0) continue;
+      immortal cost = sofar + step;
+      ask (cost < total.get(next, 1e9)) {
+        total[next] = cost;
+        before[next] = here;
+        push(heap, cost + Math.abs(nx - tx) + Math.abs(ny - ty), next);
+      }
+    }
+  }
+  give [];
+}

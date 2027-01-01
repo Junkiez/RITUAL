@@ -1,0 +1,154 @@
+// Fights with everything there is. A player who is neither quick nor clever plays against every creature,
+// and against the four behind the doors with what one carries by then.
+
+summon { check, finish, same } from "./check.rit";
+summon { lean, newInput, release } from "./hands.rit";
+summon { Input } from "../base/input.rit";
+summon { beasts } from "../data/beasts.rit";
+summon { itemOf } from "../data/items.rit";
+summon { placeOf, middleX, middleY } from "../world/world.rit";
+summon { Game, Mob, distance, newMob, skill } from "../play/state.rit";
+summon { advance, newGame } from "../play/game.rit";
+summon { gain, countOf } from "../play/bag.rit";
+summon { fits } from "../play/moves.rit";
+summon { lairOf } from "../play/bosses.rit";
+summon { isBoss } from "../play/fight.rit";
+
+immortal g = newGame(12);
+immortal i = newInput();
+
+ritual dress(sword: words, wears: words[], health: number, potions: int) {
+  immortal p = g.player;
+  chant (immortal s of p.bag) { s.item = ""; s.count = 0; }
+  chant (immortal s of p.worn) { s.item = ""; s.count = 0; }
+  p.bag[0].item = sword;
+  p.bag[0].count = 1;
+  p.bag[1].item = "potion_health";
+  p.bag[1].count = potions;
+  chant (immortal w of wears) {
+    immortal at = ["head", "body", "feet", "hand", "charm"].indexOf(itemOf(w).slot);
+    p.worn[at].item = w;
+    p.worn[at].count = 1;
+  }
+  p.most = health;
+  p.health = health;
+  p.food = 90;
+  p.breath = 100;
+  p.cold = 0;
+  p.hurt = 0;
+  p.hand = 0;
+}
+
+archetype Result { won: thuth, seconds: number, left: number, drunk: int, took: number }
+
+// Plays until one of them has fallen, or the time is over.
+ritual fight(m: Mob, most: number): Result {
+  immortal p = g.player;
+  immortal potions = countOf(p.bag, "potion_health");
+  mortal time = 0;
+  mortal took = 0;
+  immortal kills = g.kills.get(m.kind, 0);
+  chant (time < most && p.health > 0 && g.kills.get(m.kind, 0) === kills) {
+    release(i);
+    immortal far = distance(m.x, m.y, p.x, p.y);
+    immortal before = p.health;
+    // drinks when it gets serious
+    ask (p.health < p.most * 0.4 && countOf(p.bag, "potion_health") > 0 && p.wait <= 0) {
+      p.hand = 1;
+      i.clicked = yes;
+    }
+    else {
+      p.hand = 0;
+      ask (m.mood === "ready" && far < 40 && p.breath > 40 && Math.floor(time * 60) % 20 === 0 && Math.floor(time * 0.7) % 3 === 0) {
+        // away from what is coming, sometimes
+        lean(i, p.x - m.x, p.y - m.y);
+        i.typed = ["shift"];
+      }
+      else ask (far > 20) lean(i, m.x - p.x, m.y - p.y);
+      ask (far < 32) i.down = yes;
+    }
+    advance(g, i, m.x, m.y - 7, 1 / 60);
+    took += Math.max(0, before - p.health);
+    time += 1 / 60;
+  }
+  give evoke Result { won: g.kills.get(m.kind, 0) > kills, seconds: time, left: p.health, drunk: potions - countOf(p.bag, "potion_health"), took };
+}
+
+ritual sorted(n: number): words { give `${Math.round(n * 10) / 10}`; }
+
+// ---- On the square of the village, at noon ----
+
+immortal home = placeOf(g.world, "hearthwood");
+ritual meet(kind: words): Mob {
+  g.mobs = [];
+  g.loose = [];
+  g.shots = [];
+  g.player.level = 0;
+  g.player.x = middleX(home) * 16 + 8;
+  g.player.y = (middleY(home) + 5) * 16;
+  g.clock = 100;
+  g.fade = 0;
+  immortal m = newMob(g, kind, 0, g.player.x + 50, g.player.y, 1);
+  m.mood = "chase";
+  m.angry = yes;
+  g.mobs.push(m);
+  give m;
+}
+
+mortal hardest = "";
+mortal most_ = 0;
+chant (immortal b of beasts.values()) ask (b.fights !== "boss") {
+  dress("iron_sword", ["iron_coat", "iron_helm", "iron_shield"], 80, 4);
+  immortal r = fight(meet(b.id), 60);
+  ask (r.took > most_) {
+    most_ = r.took;
+    hardest = b.id;
+  }
+  ask (b.hurts > 0) {
+    check(`${b.id}: ${r.won ? "won" : "not won"} after ${sorted(r.seconds)} s, ${sorted(r.took)} damage`, r.won);
+    check(`${b.id} is over too soon`, r.seconds > 0.3);
+  }
+}
+tell(`the hardest is ${hardest} with ${sorted(most_)} damage`);
+
+// Without anything one should rather run from a bear, but a slime is no problem.
+dress("stone_sword", [], 60, 0);
+check("a slime with a stone sword", fight(meet("slime"), 40).won);
+
+// ---- The four ----
+
+// level: of fighting, which one has by then
+ritual against(kind: words, sword: words, wears: words[], health: number, potions: int, level: int) {
+  mortal won = 0;
+  mortal seconds = 0;
+  mortal drunk = 0;
+  chant (immortal round of range(4)) {
+    immortal lair = lairOf(g, kind);
+    g.mobs = [];
+    g.loose = [];
+    g.shots = [];
+    g.fade = 0;
+    dress(sword, wears, health, potions);
+    g.player.skills["Fighting"] = level * level * 20;
+    g.player.level = lair.level;
+    g.player.x = middleX(lair) * 16 + 8;
+    g.player.y = (middleY(lair) + 4) * 16;
+    chant (!fits(g.world, lair.level, g.player.x, g.player.y, 5)) g.player.y -= 8;
+    immortal m = newMob(g, kind, lair.level, middleX(lair) * 16 + 8, (middleY(lair) - 2) * 16, 1);
+    m.mood = "wait";
+    g.mobs.push(m);
+    immortal r = fight(m, 240);
+    ask (r.won) won++;
+    seconds += r.seconds / 4;
+    drunk += r.drunk;
+  }
+  tell(`${kind}: ${won} of 4 won, ${sorted(seconds)} s, ${drunk / 4} potions`);
+  check(`${kind} can be beaten`, won > 0);
+  check(`${kind} is a fight`, seconds > 12);
+}
+against("barrow_king", "copper_sword", ["leather_coat", "leather_helm", "wood_shield"], 76, 6, 4);
+against("frost_warden", "iron_sword", ["iron_coat", "iron_helm", "wood_shield"], 88, 8, 7);
+against("sand_worm", "iron_sword", ["iron_coat", "iron_helm", "iron_shield", "iron_boots"], 96, 9, 9);
+against("hollow_king", "silver_sword", ["silver_coat", "silver_helm", "iron_shield", "iron_boots", "ring_strong"], 104, 10, 11);
+
+finish("fights");

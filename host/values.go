@@ -536,9 +536,17 @@ func (l *lowerer) archetype(v reflect.Value, t string, fields [][2]string) (uint
 	for _, f := range fields {
 		size += sizeOf(f[1])
 	}
+	tag := slices.Index(l.p.types.Kinds, t) + 1
+	if tag > 0 { // it may be used as a spirit, which has to know what it is; see compiler/spirits.go
+		size += 8
+	}
 	ptr, err := l.alloc(int(size))
 	if err != nil {
 		return 0, err
+	}
+	if tag > 0 {
+		l.p.setU32(ptr, uint32(tag))
+		ptr += 8
 	}
 	at := ptr
 	if key.t != "" {

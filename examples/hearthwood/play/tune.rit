@@ -1,0 +1,17 @@
+// Which music fits.
+
+summon { Biome, SURFACE, biomeAt, biomes, placeAt } from "../world/world.rit";
+summon { Game, isNight } from "./state.rit";
+summon { fought } from "./bosses.rit";
+summon { tileX, tileY } from "./hero.rit";
+
+reveal ritual tuneFor(g: Game): words {
+  immortal p = g.player;
+  ask (fought(g) !== void) give "boss";
+  ask (p.level !== SURFACE) give "cave";
+  immortal place = placeAt(g.world, 0, p.x / 16, p.y / 16);
+  ask (place !== void && (place.kind === "village" || place.kind === "house")) give isNight(g) ? "night" : "home";
+  ask (isNight(g)) give "night";
+  immortal b = biomes[biomeAt(g.world, 0, tileX(p), tileY(p))];
+  give b === Biome.Snow ? "snow" : b === Biome.Desert || b === Biome.Dryland ? "desert" : "day";
+}

@@ -1,0 +1,22 @@
+// Numbers as words and back: most take a shortcut in runtime.c, which has to give the same digits.
+
+immortal zeros = ["", "0", "00", "000", "0000", "00000", "000000", "0000000", "00000000"];
+mortal x = 12345.678;
+ritual num(s: words): number { give reveal(json, s) salvage (why) { doom why; }; }
+mortal bad = 0;
+chant (immortal i := range(6000)) {
+  x = (x * 16807.3 + 0.1234567) % 2147483647;
+  immortal k = i % 13; immortal d = 10 ** (i % 9);
+  immortal a = Math.round(x) / 10 ** k; immortal b = x / d / 1000; immortal c = Math.round(x * 1e5) / 1e5;
+  immortal f: float[] = [x / 64 / d, Math.round(x / 1e4) / d, Math.round(x) / 16 / d, i / 4, 2097152 + i / 4, i * 0.1, 16777216 * (i % 99) / 7];
+  immortal t = "" + a; immortal u = "" + b;
+  tell(a, b, 0 - c, f, num((t.includes("e") ? "-7.25" : t) + "e" + (i % 50 - 25)), Number(u.includes("e") ? u : u + "0e-3"), Number("0." + zeros[i % 9] + Math.round(x)));
+  ask (num(t) != a || Number(u) != b) bad++;
+}
+tell(bad);
+
+// Every power of two, and what is next to it
+{ mortal x = 5e-324; chant (x < Infinity) { tell(x, -x, x * (1 + 2 ** -52), x * (1 - 2 ** -53)); x *= 2; } }
+// Halfway between two
+chant (immortal s := ["9007199254740991.5", "9007199254740991.49999999999999999999999", "9007199254740992.9999", "9007199254740993", "9007199254740993.000000000000000000001", "4503599627370495.75", "4503599627370495.7499999999999999", "2.845131199340899e-160", "2.2250738585072011e-308", "2.2250738585072014e-308", "1.7976931348623158e308", "1.7976931348623159e308", "4.9406564584124654e-324", "2.4703282292062327e-324", "2.4703282292062328e-324"])
+  tell(s, Number(s));

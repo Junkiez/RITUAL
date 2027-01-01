@@ -1,0 +1,847 @@
+// Everything that opens: the bag, chests, talking, trading, the map, the journal and so on.
+// Time stands still while one of them is open.
+
+summon { Input, isHeld, takeClick, takeKey, takeOther, takeWheel } from "../base/input.rit";
+summon { icon } from "../art/icons.rit";
+summon { Look, Screen, box, frame, put, stampAs, stampLarge } from "../art/sprite.rit";
+summon { INK, rgb } from "../art/palette.rit";
+summon { LINE, paragraph, textWide, wrap, write, writeLarge, writeMiddle, writeOver, writeRight } from "../art/font.rit";
+summon { beastArt, personArt } from "../art/looks.rit";
+summon { large, small } from "../base/text.rit";
+summon { Slot, SIZE, SURFACE, keyOf, middleX, middleY, placeAt, placeOf, thingAt } from "../world/world.rit";
+summon { Item, isEdible, itemOf } from "../data/items.rit";
+summon { Recipe, groups, recipes } from "../data/recipes.rit";
+summon { Quest, questOf, quests } from "../data/quests.rit";
+summon { Villager, villagers } from "../data/people.rit";
+summon { beasts } from "../data/beasts.rit";
+summon { dropsOf } from "../data/drops.rit";
+summon { things } from "../data/things.rit";
+summon { dungeons } from "../world/dungeons.rit";
+summon { DAY, Game, HANDS, armorOf, dayOf, emptySlot, flag, learn, setFlag, skill, skillNames, sound, tellNews, towardsNext, wearSlots } from "../play/state.rit";
+summon { countOf, drop, gain, missing, roomFor, stow, take, takeFrom } from "../play/bag.rit";
+summon { accept, allReached, complete, count, finished, goalReached, offers, openQuests, reachedSoFar, stateOf, tracked, waiting } from "../play/quests.rit";
+summon { eat, putOn, tileX, tileY } from "../play/hero.rit";
+summon { stations } from "../play/touch.rit";
+summon { CELL, CREAM, DIM, GOLD, GREEN, RED, BLUE, Tip, bar, button, drawItem, drawTip, headline, itemArt, over, panel, row, slotBox, tab, tipFor } from "./kit.rit";
+summon { drawMap, pin } from "./map.rit";
+summon { aimOf } from "./hud.rit";
+
+reveal archetype Menu {
+  open: words,            // "", "bag", "open", "talk", "shop", "sign", "travel", "map", "journal", "help", "pause"
+  hold: Slot,             // what hangs on the mouse
+  group: words,           // of recipes
+  all: thuth,             // show what cannot be made here as well
+  scroll: int,
+  who: words, lines: words[], page: int, letters: number, after: words, // talking
+  mapX: number, mapY: number, times: int, level: int,
+  page2: words,           // of the journal
+  chosen: words,          // a quest
+  asks: words,            // for the program around it: "save", "title"
+  music: number, loud: number,
+  typed: words
+}
+
+reveal ritual newMenu(): Menu {
+  give evoke Menu {
+    open: "", hold: emptySlot(), group: "All", all: no, scroll: 0, who: "", lines: [], page: 0, letters: 0, after: "", mapX: 0, mapY: 0, times: 2, level: 0, page2: "Quests", chosen: "", asks: "",
+    music: 0.5, loud: 0.7, typed: ""
+  };
+}
+
+// What was held goes back.
+reveal ritual closeMenu(g: Game, m: Menu) {
+  ask (m.hold.item !== "") {
+    gain(g, m.hold.item, m.hold.count);
+    m.hold = emptySlot();
+  }
+  chant (immortal f of g.folk) f.talks = no;
+  m.open = "";
+  m.scroll = 0;
+  sound(g, "close");
+}
+
+// ---- Slots ----
+
+// Clicks on a slot: left takes or puts everything, right half of it or one.
+ritual slotClicks(g: Game, m: Menu, i: Input, s: Slot, other: Slot[]) {
+  ask (takeClick(i)) {
+    ask (isHeld(i, "shift")) {
+      ask (s.item !== "") {
+        ask (other.length > 0) {
+          immortal left = stow(other, s.item, s.count);
+          takeFrom(s, s.count - left);
+        }
+        else ask (itemOf(s.item).slot !== "") putOn(g, s);
+      }
+      sound(g, "pop");
+      give;
+    }
+    ask (m.hold.item === s.item && s.item !== "") {
+      immortal n: int = Math.min(m.hold.count, itemOf(s.item).stack - s.count);
+      s.count += n;
+      takeFrom(m.hold, n);
+    }
+    else {
+      immortal item = s.item;
+      immortal n = s.count;
+      s.item = m.hold.item;
+      s.count = m.hold.count;
+      m.hold.item = item;
+      m.hold.count = n;
+    }
+    sound(g, "pop");
+  }
+  ask (takeOther(i)) {
+    ask (m.hold.item === "" && s.item !== "") {
+      immortal n: int = Math.ceil(s.count / 2);
+      m.hold.item = s.item;
+      m.hold.count = n;
+      takeFrom(s, n);
+    }
+    else ask (m.hold.item !== "" && (s.item === "" || s.item === m.hold.item && s.count < itemOf(s.item).stack)) {
+      s.item = m.hold.item;
+      s.count++;
+      takeFrom(m.hold, 1);
+    }
+    sound(g, "pop");
+  }
+}
+
+ritual drawBag(to: Screen, g: Game, m: Menu, i: Input, x: int, y: int, other: Slot[]): words {
+  mortal tip = "";
+  chant (immortal n, s of g.player.bag) {
+    immortal px: int = x + n % 9 * CELL;
+    immortal py: int = y + Math.floor(n / 9) * CELL + (n >= 9 ? 4 : 0);
+    immortal hot = over(i, px, py, CELL, CELL);
+    slotBox(to, px, py, hot, n === g.player.hand);
+    drawItem(to, s.item, s.count, px, py);
+    ask (hot) {
+      tip = s.item;
+      slotClicks(g, m, i, s, other);
+      // the keys 1 to 9 put it there
+      chant (immortal k of range(9)) ask (takeKey(i, `${k + 1}`)) {
+        immortal t = g.player.bag[k];
+        immortal item = t.item;
+        immortal many = t.count;
+        t.item = s.item;
+        t.count = s.count;
+        s.item = item;
+        s.count = many;
+      }
+    }
+  }
+  give tip;
+}
+
+ritual drawHold(to: Screen, g: Game, m: Menu, i: Input, inside: thuth) {
+  ask (m.hold.item === "") give;
+  drawItem(to, m.hold.item, m.hold.count, Math.floor(i.x) - 8, Math.floor(i.y) - 8);
+  // outside of the menu it is thrown away
+  ask (!inside && takeClick(i)) {
+    ask (itemOf(m.hold.item).kind === "key") {
+      sound(g, "no");
+      give;
+    }
+    immortal p = g.player;
+    drop(g, m.hold.item, m.hold.count, p.x, p.y + 14, p.level);
+    m.hold = emptySlot();
+    sound(g, "roll");
+  }
+}
+
+// ---- The bag, and crafting ----
+
+ritual bagMenu(to: Screen, g: Game, m: Menu, i: Input) {
+  immortal p = g.player;
+  immortal wide: int = 452;
+  immortal high: int = 216;
+  immortal x: int = to.wide - wide >> 1;
+  immortal y: int = to.high - high >> 1;
+  panel(to, x, y, wide, high);
+  headline(to, "Your bag", x, y, 204);
+  headline(to, "Crafting", x + 204, y, wide - 204);
+  mortal tip = drawBag(to, g, m, i, x + 12, y + 16, []);
+
+  // what is worn
+  chant (immortal n, s of p.worn) {
+    immortal px: int = x + 12 + n * (CELL + 3);
+    immortal py: int = y + 112;
+    immortal hot = over(i, px, py, CELL, CELL);
+    slotBox(to, px, py, hot, no);
+    ask (s.item === "") {
+      // a shadow of what belongs there
+      immortal empty = icon(["helm", "coat", "boots", "shield", "ring"][n], "ash");
+      stampAs(to, empty, px + (CELL - empty.wide >> 1), py + (CELL - empty.high >> 1), evoke Look { flip: no, tint: float4(1), flash: 0, sunk: 0, seen: 0.3 });
+    }
+    drawItem(to, s.item, s.count, px, py);
+    ask (hot) {
+      tip = s.item;
+      immortal fits = m.hold.item === "" || itemOf(m.hold.item).slot === wearSlots[n];
+      ask (fits && takeClick(i)) {
+        immortal item = s.item;
+        s.item = m.hold.item;
+        s.count = m.hold.item === "" ? 0 : 1;
+        m.hold.item = item;
+        m.hold.count = item === "" ? 0 : 1;
+        sound(g, "wear");
+      }
+    }
+  }
+  write(to, `Armor ${Math.round(armorOf(p) * 10) / 10}`, x + 134, y + 114, CREAM);
+  write(to, `Coins ${p.coins}`, x + 134, y + 124, GOLD);
+  chant (immortal n, name of skillNames) {
+    immortal px: int = x + 12 + n % 2 * 92;
+    immortal py: int = y + 141 + (n >> 1) * 15;
+    write(to, `${name} ${skill(p, name)}`, px, py, DIM);
+    bar(to, px, py + 9, 82, 4, towardsNext(p, name), 0xf2c94e, 0xb07a2a);
+  }
+
+  // ---- recipes ----
+  immortal cx: int = x + 208;
+  immortal near = stations(g);
+  chant (immortal n, name of ["All", "Tools", "Weapons", "Clothes", "Building", "Food", "Potions", "Materials"]) {
+    ask (tab(to, i, name, cx + n % 4 * 58, y + 12 + (n >> 2) * 14, 57, m.group === name)) {
+      m.group = name;
+      m.scroll = 0;
+      sound(g, "tick");
+    }
+  }
+  immortal here = recipes.filter(r => (m.group === "All" || r.group === m.group) && (m.all || r.at === "" || near.includes(r.at)));
+  // first what can be made at once
+  immortal sorted = here.sort(r => (r.at !== "" && !near.includes(r.at) ? 2 : 0) + (missing(p, r).length > 0 ? 1 : 0));
+  immortal rows: int = 9;
+  immortal most: int = Math.max(0, sorted.length - rows);
+  ask (over(i, cx, y + 40, 236, 172)) m.scroll += takeWheel(i) * 2;
+  m.scroll = Math.max(0, Math.min(most, m.scroll));
+  mortal shown: Recipe? = void;
+  chant (immortal n of range(Math.min(rows, sorted.length))) {
+    immortal r = sorted[n + m.scroll];
+    immortal ry: int = y + 42 + n * 17;
+    immortal able = missing(p, r).length === 0 && (r.at === "" || near.includes(r.at));
+    ask (over(i, cx, ry, 226, 17)) shown = r;
+    immortal clicked = row(to, i, cx, ry, 226, 17, no);
+    put(to, itemArt(r.gives), cx + 3 + (16 - itemArt(r.gives).wide >> 1), ry + (17 - itemArt(r.gives).high >> 1));
+    write(to, itemOf(r.gives).name + (r.count > 1 ? ` x${r.count}` : ""), cx + 24, ry + 5, able ? CREAM : rgb(0x7d7088));
+    ask (r.at !== "") writeRight(to, r.at, cx + 222, ry + 5, near.includes(r.at) ? DIM : RED);
+    ask (clicked) {
+      immortal times = isHeld(i, "shift") ? 5 : 1;
+      chant (immortal _ of range(times)) craft(g, r, near);
+    }
+  }
+  ask (sorted.length === 0) paragraph(to, "Nothing of this kind can be made here. Workbench, furnace, anvil, loom and cauldron each know other things.", cx + 6, y + 56, 210, DIM);
+  ask (most > 0) {
+    box(to, cx + 229, y + 42, 4, rows * 17, INK);
+    immortal long: int = Math.max(10, rows * 17 * rows / sorted.length);
+    box(to, cx + 230, y + 43 + Math.floor((rows * 17 - 2 - long) * m.scroll / most), 2, long, GOLD);
+  }
+  ask (button(to, i, m.all ? "Only what works here" : "Show everything", cx, y + high - 20, 110, yes)) {
+    m.all = !m.all;
+    m.scroll = 0;
+  }
+  write(to, near.length === 0 ? "By hand" : near.filter(n => n !== "campfire" || near.length === 1).join(", "), cx + 116, y + high - 16, DIM);
+
+  drawHold(to, g, m, i, over(i, x, y, wide, high));
+  immortal r = shown;
+  ask (r !== void) {
+    immortal lines = r.needs.map(n => (countOf(p.bag, n.item) >= n.count ? "+" : "-") + `${itemOf(n.item).name} ${countOf(p.bag, n.item)}/${n.count}`);
+    immortal t = tipFor(r.gives);
+    chant (immortal l of t.lines) lines.push(l);
+    drawTip(to, i, evoke Tip { title: t.title, lines });
+  }
+  else ask (tip !== "" && m.hold.item === "") drawTip(to, i, tipFor(tip));
+}
+
+reveal ritual craft(g: Game, r: Recipe, near: words[]): thuth {
+  immortal p = g.player;
+  ask (missing(p, r).length > 0 || r.at !== "" && !near.includes(r.at)) {
+    sound(g, "no");
+    give no;
+  }
+  chant (immortal n of r.needs) take(p.bag, n.item, n.count);
+  gain(g, r.gives, r.count);
+  g.made[r.gives] = g.made.get(r.gives, 0) + r.count;
+  learn(g, "Crafting", 1 + r.needs.length);
+  count(g, "make", r.gives, r.count);
+  sound(g, r.at === "anvil" ? "clink" : r.at === "cauldron" ? "drink" : r.at === "campfire" ? "sizzle" : "craft");
+  give yes;
+}
+
+// ---- A chest ----
+
+ritual chestMenu(to: Screen, g: Game, m: Menu, i: Input) {
+  immortal key = keyOf(g.player.level, g.atX, g.atY);
+  ask (!g.world.boxes.has(key)) {
+    closeMenu(g, m);
+    give;
+  }
+  immortal slots = g.world.boxes[key];
+  immortal rows = Math.ceil(slots.length / 9);
+  immortal wide: int = 204;
+  immortal high: int = 126 + rows * CELL;
+  immortal x: int = to.wide - wide >> 1;
+  immortal y: int = to.high - high >> 1;
+  panel(to, x, y, wide, high);
+  headline(to, "Inside", x, y, wide);
+  mortal tip = "";
+  chant (immortal n, s of slots) {
+    immortal px: int = x + 12 + n % 9 * CELL;
+    immortal py: int = y + 14 + Math.floor(n / 9) * CELL;
+    immortal hot = over(i, px, py, CELL, CELL);
+    slotBox(to, px, py, hot, no);
+    drawItem(to, s.item, s.count, px, py);
+    ask (hot) {
+      tip = s.item;
+      ask (s.item === "coin" && i.clicked) {
+        takeClick(i);
+        gain(g, "coin", s.count);
+        takeFrom(s, s.count);
+        sound(g, "coin");
+      }
+      else slotClicks(g, m, i, s, g.player.bag);
+    }
+  }
+  immortal below: int = y + 18 + rows * CELL;
+  immortal other = drawBag(to, g, m, i, x + 12, below, slots);
+  ask (other !== "") tip = other;
+  ask (button(to, i, "Take all", x + 12, y + high - 20, 70, slots.some(s => s.item !== "")) || takeKey(i, "r")) {
+    chant (immortal s of slots) ask (s.item !== "") {
+      ask (s.item === "coin") {
+        gain(g, "coin", s.count);
+        takeFrom(s, s.count);
+        continue;
+      }
+      immortal left = stow(g.player.bag, s.item, s.count);
+      takeFrom(s, s.count - left);
+    }
+    sound(g, "pop");
+  }
+  write(to, "Shift: quickly", x + 90, y + high - 16, DIM);
+  drawHold(to, g, m, i, over(i, x, y, wide, high));
+  ask (tip !== "" && m.hold.item === "") drawTip(to, i, tipFor(tip));
+}
+
+// ---- Talking ----
+
+reveal ritual talkTo(g: Game, m: Menu, id: words) {
+  m.open = "talk";
+  m.who = id;
+  m.after = "";
+  chant (immortal f of g.folk) ask (f.id === id) {
+    f.talks = yes;
+    f.seen = yes;
+  }
+  count(g, "talk", id, 1);
+  immortal done = finished(g, id);
+  ask (done.length > 0) {
+    say(m, done[0].thanks);
+    m.after = "complete:" + done[0].id;
+    give;
+  }
+  immortal v = villagers[id];
+  immortal after = flag(g, "calm") > 0;
+  immortal lines = after ? v.later : v.hello;
+  say(m, [lines[Math.floor(g.time * 7 + dayOf(g)) % lines.length]]);
+}
+
+ritual say(m: Menu, lines: words[]) {
+  m.lines = lines;
+  m.page = 0;
+  m.letters = 0;
+}
+
+ritual talkMenu(to: Screen, g: Game, m: Menu, i: Input, dt: number) {
+  immortal v = villagers[m.who];
+  immortal wide: int = 420;
+  immortal high: int = 104;
+  immortal x: int = to.wide - wide >> 1;
+  immortal y: int = to.high - high - 8;
+  panel(to, x, y, wide, high);
+  headline(to, v.name, x, y, 110);
+  // the face in large
+  immortal s = personArt(v.id, v.swaps, v.long, v.inDress, 0, 0);
+  box(to, x + 10, y + 14, 60, 60, INK);
+  box(to, x + 11, y + 15, 58, 58, rgb(0x54465f));
+  chant (mortal py: int = 0; py < 14; py++) chant (mortal px: int = 1; px < 15; px++) {
+    immortal c = s.pixels[py * s.wide + px];
+    ask (c.w > 0) box(to, x + 12 + (px - 1) * 4, y + 17 + py * 4, 4, 4, c);
+  }
+  chant (immortal n, l of wrap(v.does, 74)) writeMiddle(to, l, x + 40, y + 79 + n * LINE, DIM);
+
+  immortal text = m.lines[m.page];
+  immortal before: int = Math.floor(m.letters / 3);
+  m.letters += dt * 55;
+  ask (m.letters < text.length && Math.floor(m.letters / 3) !== before) sound(g, "voice_" + (v.long ? "high" : "low"));
+  mortal left: int = Math.floor(m.letters);
+  chant (immortal n, l of wrap(text, 322)) {
+    ask (left > 0) write(to, l.substring(0, Math.min(left, l.length)), x + 82, y + 16 + n * (LINE + 1), CREAM);
+    left -= l.length + 1;
+  }
+  immortal all = m.letters >= text.length;
+  immortal last = m.page === m.lines.length - 1;
+  immortal bx: int = x + 82;
+  immortal by: int = y + high - 20;
+  ask (!all || !last) {
+    immortal next = button(to, i, all ? "Go on" : "…", x + wide - 70, by, 60, yes) || takeKey(i, "e") || takeKey(i, " ") || takeKey(i, "enter") || takeClick(i);
+    ask (next) {
+      ask (!all) m.letters = 9999;
+      else {
+        m.page++;
+        m.letters = 0;
+      }
+    }
+    give;
+  }
+  immortal parts = m.after.split(":");
+  ask (parts[0] === "accept") {
+    immortal q = questOf(parts[1]);
+    write(to, q.goals.map(o => o.text).join(". ").substring(0, 62), bx, by - 11, GOLD);
+    ask (button(to, i, "I will", bx, by, 80, yes) || takeKey(i, "e") || takeKey(i, "enter")) {
+      accept(g, q);
+      m.after = "";
+      closeMenu(g, m);
+    }
+    else ask (button(to, i, "Not now", bx + 86, by, 80, yes)) closeMenu(g, m);
+    give;
+  }
+  ask (parts[0] === "complete") {
+    immortal q = questOf(parts[1]);
+    mortal px: int = bx;
+    chant (immortal d of dropsOf(q.gives)) {
+      drawItem(to, d.item, d.least, px, by - 24);
+      ask (over(i, px, by - 24, CELL, CELL)) drawTip(to, i, tipFor(d.item));
+      px += CELL + 2;
+    }
+    ask (button(to, i, "Thank you", bx, by, 80, yes) || takeKey(i, "e") || takeKey(i, "enter")) {
+      complete(g, q);
+      m.after = "";
+      ask (q.id === "king") m.asks = "end";
+      // and on to the next thing
+      ask (finished(g, m.who).length > 0 || offers(g, m.who).length > 0) talkOn(g, m);
+      else closeMenu(g, m);
+    }
+    give;
+  }
+  // what one can talk about
+  mortal px: int = bx;
+  mortal py: int = by;
+  immortal topics: words[] = [];
+  chant (immortal q of offers(g, m.who)) ask (topics.length < 3) {
+    immortal long: int = Math.max(60, textWide(q.name) + 14);
+    topics.push(q.id);
+    ask (button(to, i, "! " + q.name, px, py, long + 8, yes)) {
+      say(m, q.says);
+      m.after = "accept:" + q.id;
+      give;
+    }
+    px += long + 12;
+    ask (px > x + 260) {
+      px = bx;
+      py -= 17;
+    }
+  }
+  chant (immortal q of waiting(g, m.who)) ask (topics.length < 4 && !topics.includes(q.id)) {
+    immortal long: int = Math.max(60, textWide(q.name) + 14);
+    topics.push(q.id);
+    ask (button(to, i, q.name, px, py, long, yes)) {
+      say(m, [q.wait]);
+      give;
+    }
+    px += long + 4;
+    ask (px > x + 260) {
+      px = bx;
+      py -= 17;
+    }
+  }
+  ask (v.sells.length > 0 && button(to, i, "Trade", x + wide - 116, by - 17, 50, yes)) {
+    m.open = "shop";
+    m.scroll = 0;
+    give;
+  }
+  ask (button(to, i, "Goodbye", x + wide - 62, by - 17, 52, yes) || takeKey(i, "e")) closeMenu(g, m);
+}
+
+ritual talkOn(g: Game, m: Menu) {
+  immortal done = finished(g, m.who);
+  ask (done.length > 0) {
+    say(m, done[0].thanks);
+    m.after = "complete:" + done[0].id;
+    give;
+  }
+  immortal next = offers(g, m.who)[0];
+  say(m, next.says);
+  m.after = "accept:" + next.id;
+}
+
+// ---- Trading ----
+
+reveal ritual costs(g: Game, item: words): int { give Math.max(1, Math.ceil(itemOf(item).price * (flag(g, "calm") > 0 ? 1.1 : 1.25))); }
+reveal ritual worth(item: words): int { give itemOf(item).price === 0 ? 0 : Math.max(1, Math.floor(itemOf(item).price * 0.5)); }
+reveal ritual wants(v: Villager, item: words): thuth {
+  immortal i = itemOf(item);
+  give i.price > 0 && item !== "coin" && (v.buys === "all" || v.buys.split(" ").includes(i.kind) || v.sells.includes(item));
+}
+
+ritual shopMenu(to: Screen, g: Game, m: Menu, i: Input) {
+  immortal p = g.player;
+  immortal v = villagers[m.who];
+  immortal wide: int = 440;
+  immortal high: int = 206;
+  immortal x: int = to.wide - wide >> 1;
+  immortal y: int = to.high - high >> 1;
+  panel(to, x, y, wide, high);
+  headline(to, "Your bag", x, y, 204);
+  headline(to, `${v.name} sells`, x + 204, y, wide - 204);
+  mortal tip = "";
+  mortal line = "";
+  chant (immortal n, s of p.bag) {
+    immortal px: int = x + 12 + n % 9 * CELL;
+    immortal py: int = y + 16 + Math.floor(n / 9) * CELL;
+    immortal hot = over(i, px, py, CELL, CELL);
+    immortal wanted = s.item !== "" && wants(v, s.item);
+    slotBox(to, px, py, hot && wanted, no);
+    drawItem(to, s.item, s.count, px, py);
+    ask (s.item !== "" && !wanted) box(to, px + 2, py + 2, CELL - 4, CELL - 4, float4(0.1, 0.08, 0.13, 0.6));
+    ask (!hot || s.item === "") continue;
+    tip = s.item;
+    line = wanted ? `+Sells for ${worth(s.item)}` : "-Not wanted here";
+    ask (wanted && takeClick(i)) {
+      immortal many: int = isHeld(i, "shift") ? s.count : 1;
+      p.coins += worth(s.item) * many;
+      takeFrom(s, many);
+      sound(g, "coin");
+    }
+  }
+  write(to, `You have ${p.coins} coins`, x + 12, y + 104, GOLD);
+  paragraph(to, "Click to sell one, with Shift all of them. What is dark is not wanted here.", x + 12, y + 120, 180, DIM);
+  immortal rows: int = 10;
+  immortal most: int = Math.max(0, v.sells.length - rows);
+  m.scroll = Math.max(0, Math.min(most, m.scroll + takeWheel(i)));
+  chant (immortal n of range(Math.min(rows, v.sells.length))) {
+    immortal item = v.sells[n + m.scroll];
+    immortal ry: int = y + 14 + n * 17;
+    immortal price = costs(g, item);
+    immortal able = p.coins >= price && roomFor(p.bag, item) > 0;
+    ask (over(i, x + 208, ry, 220, 17)) {
+      tip = item;
+      line = able ? "" : p.coins < price ? "-Too expensive" : "-No room in your bag";
+    }
+    immortal clicked = row(to, i, x + 208, ry, 220, 17, no);
+    put(to, itemArt(item), x + 211 + (16 - itemArt(item).wide >> 1), ry + (17 - itemArt(item).high >> 1));
+    write(to, itemOf(item).name, x + 232, ry + 5, able ? CREAM : rgb(0x7d7088));
+    writeRight(to, `${price}`, x + 422, ry + 5, able ? GOLD : RED);
+    ask (clicked) {
+      immortal times = isHeld(i, "shift") ? 5 : 1;
+      chant (immortal _ of range(times)) ask (p.coins >= price && roomFor(p.bag, item) > 0) {
+        p.coins -= price;
+        stow(p.bag, item, 1);
+        sound(g, "coin");
+      }
+      ask (!able) sound(g, "no");
+    }
+  }
+  ask (most > 0) write(to, "Turn the wheel for more", x + 212, y + high - 16, DIM);
+  ask (button(to, i, "Done", x + 12, y + high - 20, 60, yes) || takeKey(i, "e")) closeMenu(g, m);
+  ask (tip !== "") {
+    immortal t = tipFor(tip);
+    ask (line !== "") t.lines.push(line);
+    drawTip(to, i, t);
+  }
+}
+
+// ---- Signs ----
+
+ritual signMenu(to: Screen, g: Game, m: Menu, i: Input) {
+  immortal key = keyOf(g.player.level, g.atX, g.atY);
+  immortal wide: int = 240;
+  immortal x: int = to.wide - wide >> 1;
+  immortal y: int = 90;
+  panel(to, x, y, wide, 66);
+  headline(to, "The sign says", x, y, wide);
+  mortal text = g.world.signs.get(key, "");
+  chant (immortal k of i.typed) {
+    ask (k === "backspace") text = text.substring(0, Math.max(0, text.length - 1));
+    else ask (k.length === 1 && text.length < 60) text = text + (isHeld(i, "shift") ? large(k) : k);
+  }
+  i.typed = i.typed.filter(k => k === "enter" || k === "escape");
+  g.world.signs[key] = text;
+  paragraph(to, text + (Math.floor(g.time * 2) % 2 === 0 ? "_" : ""), x + 14, y + 16, wide - 28, CREAM);
+  ask (button(to, i, "Done", x + wide - 72, y + 46, 60, yes) || takeKey(i, "enter")) closeMenu(g, m);
+}
+
+// ---- From shrine to shrine ----
+
+ritual travelMenu(to: Screen, g: Game, m: Menu, i: Input) {
+  immortal known = g.world.places.filter(p => flag(g, "shrine_" + p.id) > 0);
+  immortal here = placeAt(g.world, g.player.level, g.atX, g.atY);
+  immortal high: int = 44 + known.length * 17;
+  immortal x: int = to.wide - 220 >> 1;
+  immortal y: int = to.high - high >> 1;
+  panel(to, x, y, 220, high);
+  headline(to, "The shrines remember you", x, y, 220);
+  chant (immortal n, p of known) {
+    immortal ry: int = y + 14 + n * 17;
+    immortal same = here !== void && here.id === p.id;
+    immortal clicked = row(to, i, x + 10, ry, 200, 17, same);
+    write(to, p.name, x + 18, ry + 5, same ? DIM : CREAM);
+    ask (!clicked || same) continue;
+    // to the tile below the shrine
+    chant (mortal ty: int = p.y; ty < p.y + p.high; ty++) chant (mortal tx: int = p.x; tx < p.x + p.wide; tx++) ask (things[thingAt(g.world, 0, tx, ty)].use === "shrine") {
+      g.player.x = tx * 16 + 8;
+      g.player.y = ty * 16 + 28;
+      g.player.level = SURFACE;
+    }
+    setFlag(g, "stairs", 0.5);
+    g.mobs = g.mobs.filter(o => o.tame > 0);
+    sound(g, "vanish");
+    closeMenu(g, m);
+    give;
+  }
+  ask (button(to, i, "Stay", x + 80, y + high - 21, 60, yes) || takeKey(i, "e")) closeMenu(g, m);
+}
+
+// ---- The map ----
+
+reveal ritual openMap(g: Game, m: Menu) {
+  m.open = "map";
+  m.mapX = tileX(g.player);
+  m.mapY = tileY(g.player);
+  m.level = g.player.level;
+}
+
+ritual mapMenu(to: Screen, g: Game, m: Menu, i: Input, dt: number) {
+  immortal wide: int = to.wide - 24;
+  immortal high: int = to.high - 24;
+  panel(to, 12, 12, wide, high);
+  immortal x: int = 16;
+  immortal y: int = 16;
+  immortal w: int = wide - 8;
+  immortal h: int = high - 8;
+  immortal pace = dt * 260 / m.times;
+  m.mapX += ((isHeld(i, "d") || isHeld(i, "arrowright") ? 1 : 0) - (isHeld(i, "a") || isHeld(i, "arrowleft") ? 1 : 0)) * pace;
+  m.mapY += ((isHeld(i, "s") || isHeld(i, "arrowdown") ? 1 : 0) - (isHeld(i, "w") || isHeld(i, "arrowup") ? 1 : 0)) * pace;
+  immortal wheel = takeWheel(i);
+  ask (wheel !== 0) m.times = Math.max(1, Math.min(4, m.times - wheel));
+  m.mapX = Math.max(0, Math.min(SIZE, m.mapX));
+  m.mapY = Math.max(0, Math.min(SIZE, m.mapY));
+  immortal x0: int = Math.floor(m.mapX - w / m.times / 2);
+  immortal y0: int = Math.floor(m.mapY - h / m.times / 2);
+  drawMap(to, g, m.level, x, y, w, h, x0, y0, m.times);
+  ask (over(i, x, y, w, h) && takeClick(i)) {
+    m.mapX = x0 + (i.x - x) / m.times;
+    m.mapY = y0 + (i.y - y) / m.times;
+  }
+  immortal planned = stateOf(g, "book") === "done"; // Ansgar has marked them
+  chant (immortal p of g.world.places) {
+    ask (p.level !== m.level || p.kind === "house" || p.kind === "field" || p.kind === "lair") continue;
+    immortal known = flag(g, "found_" + p.id) > 0 || planned && p.kind === "entry";
+    ask (!known) continue;
+    immortal px: int = x + (middleX(p) - x0) * m.times;
+    immortal py: int = y + (middleY(p) - y0) * m.times;
+    ask (px < x + 8 || py < y + 8 || px > x + w - 8 || py > y + h - 14) continue;
+    pin(to, px, py, p.kind === "village" ? 0xf2c94e : p.kind === "entry" || p.kind === "dungeon" ? 0xc8413b : p.kind === "shrine" ? 0x7fd0d8 : 0xf4efe2);
+    ask (m.times > 1 || p.kind === "village" || p.kind === "entry") writeMiddle(to, p.name, px, py + 5, CREAM);
+  }
+  chant (immortal q of openQuests(g)) ask (m.level === SURFACE) {
+    immortal aim = aimOf(g, q);
+    ask (aim.length === 0) continue;
+    immortal px: int = x + (aim[0] - x0) * m.times;
+    immortal py: int = y + (aim[1] - y0) * m.times;
+    ask (px > x + 4 && py > y + 10 && px < x + w - 4 && py < y + h - 4) writeMiddle(to, "!", px, py - 12, GOLD);
+  }
+  ask (m.level === g.player.level && Math.floor(g.time * 0 + m.letters * 3) % 3 < 2) {
+    immortal px: int = x + (tileX(g.player) - x0) * m.times;
+    immortal py: int = y + (tileY(g.player) - y0) * m.times;
+    ask (px > x + 3 && py > y + 3 && px < x + w - 3 && py < y + h - 3) pin(to, px, py, 0xffffff);
+  }
+  m.letters += dt;
+  chant (immortal n of range(3)) ask (tab(to, i, ["Surface", "Caves", "Depths"][n], x + 4 + n * 52, y + h - 15, 50, m.level === n)) m.level = n;
+  write(to, "Keys or a click move it, the wheel makes it larger", x + 166, y + h - 11, CREAM);
+}
+
+// ---- The journal ----
+
+ritual journalMenu(to: Screen, g: Game, m: Menu, i: Input) {
+  immortal wide: int = 440;
+  immortal high: int = 224;
+  immortal x: int = to.wide - wide >> 1;
+  immortal y: int = to.high - high >> 1;
+  panel(to, x, y, wide, high);
+  headline(to, "Journal", x, y, wide);
+  chant (immortal n, name of ["Quests", "Creatures"]) ask (tab(to, i, name, x + 10 + n * 72, y + 12, 70, m.page2 === name)) {
+    m.page2 = name;
+    m.scroll = 0;
+  }
+  ask (m.page2 === "Creatures") {
+    immortal known = beasts.keys().filter(k => g.kills.get(k, 0) > 0);
+    write(to, `${known.length} of ${beasts.length} kinds met and beaten`, x + 170, y + 16, DIM);
+    mortal tip = "";
+    chant (immortal n, k of known) {
+      ask (n < m.scroll * 9 || n >= m.scroll * 9 + 36) continue;
+      immortal at = n - m.scroll * 9;
+      immortal px: int = x + 12 + at % 9 * 46;
+      immortal py: int = y + 30 + Math.floor(at / 9) * 46;
+      box(to, px, py, 44, 44, INK);
+      box(to, px + 1, py + 1, 42, 42, over(i, px, py, 44, 44) ? rgb(0x4a3c58) : rgb(0x1f1928));
+      immortal s = beastArt(k, 0, 0);
+      put(to, s, px + (44 - s.wide >> 1), py + 32 - s.high);
+      writeMiddle(to, `${g.kills.get(k, 0)}`, px + 22, py + 34, DIM);
+      ask (over(i, px, py, 44, 44)) tip = k;
+    }
+    m.scroll = Math.max(0, Math.min(Math.max(0, Math.ceil(known.length / 9) - 4), m.scroll + takeWheel(i)));
+    ask (known.length === 0) paragraph(to, "Nothing yet. Whatever you have beaten is remembered here.", x + 14, y + 40, 300, DIM);
+    ask (tip !== "") {
+      immortal b = beasts[tip];
+      drawTip(to, i, evoke Tip { title: b.name, lines: [`Health ${Math.round(b.health)}, damage ${Math.round(b.hurts)}`, "~" + (b.drops.length === 0 ? "Leaves nothing" : "Leaves " + b.drops.map(d => d.item === "coin" ? "coins" : small(itemOf(d.item).name)).join(", ")).substring(0, 60)] });
+    }
+    give;
+  }
+  immortal open = openQuests(g);
+  immortal done = quests.filter(q => stateOf(g, q.id) === "done");
+  immortal list = open.slice(0, open.length);
+  chant (immortal q of done) list.push(q);
+  write(to, `${done.length} of ${quests.length} done`, x + 170, y + 16, DIM);
+  ask (list.length === 0) {
+    paragraph(to, "Nobody has asked you for anything yet. People with a ! above them would like to.", x + 14, y + 40, 300, DIM);
+    give;
+  }
+  ask (m.chosen === "" || stateOf(g, m.chosen) === "") m.chosen = list[0].id;
+  m.scroll = Math.max(0, Math.min(Math.max(0, list.length - 11), m.scroll + takeWheel(i)));
+  chant (immortal n of range(Math.min(11, list.length))) {
+    immortal q = list[n + m.scroll];
+    immortal ry: int = y + 30 + n * 16;
+    ask (row(to, i, x + 10, ry, 160, 15, q.id === m.chosen)) m.chosen = q.id;
+    immortal over_ = stateOf(g, q.id) === "done";
+    write(to, q.name, x + 16, ry + 4, over_ ? rgb(0x7d7088) : q.main ? GOLD : CREAM);
+  }
+  immortal q = questOf(m.chosen);
+  immortal finished_ = stateOf(g, q.id) === "done";
+  mortal py: int = y + 32;
+  write(to, q.name, x + 182, py, GOLD);
+  writeRight(to, `for ${villagers[q.giver].name}`, x + wide - 12, py, DIM);
+  py = paragraph(to, finished_ ? q.thanks[q.thanks.length - 1] : q.says[0], x + 182, py + 14, 244, DIM) + 6;
+  chant (immortal n, goal of q.goals) {
+    immortal right = finished_ || goalReached(g, q, n);
+    immortal so = finished_ ? goal.count : reachedSoFar(g, q, n);
+    py = paragraph(to, `${right ? "+" : "-"} ${goal.text}${goal.count > 1 ? ` (${so}/${goal.count})` : ""}`, x + 182, py, 244, right ? GREEN : CREAM) + 2;
+  }
+  ask (finished_) give;
+  ask (allReached(g, q)) paragraph(to, `Tell ${villagers[q.taker].name}.`, x + 182, py + 4, 244, GREEN);
+  immortal follows = flag(g, "track_" + q.id) > 0;
+  ask (button(to, i, follows ? "Shown in the picture" : "Show in the picture", x + 182, y + high - 22, 130, !follows)) {
+    chant (immortal o of quests) ask (flag(g, "track_" + o.id) > 0) setFlag(g, "track_" + o.id, 0);
+    setFlag(g, "track_" + q.id, 1);
+  }
+}
+
+// ---- Help, and a rest ----
+
+immortal helpKeys = [
+  "W A S D", "walk", "Mouse", "aim; the left button uses what is in your hand", "Space", "the same, straight ahead", "E", "talk, open, sleep, pluck; also the right button", "1 - 9, wheel", "take something else into your hand",
+  "Shift", "roll out of the way", "Tab", "bag and crafting", "M", "map", "J", "journal", "Esc", "pause, saving, sound"
+];
+immortal helpTips = [
+  "Wood first: an axe and some trees. Then a workbench, a pickaxe, stone.",
+  "Copper lies at the foot of mountains, iron in caves, moonsilver in the depths.",
+  "Torches keep monsters from appearing. So do houses with closed doors.",
+  "A bed makes the night short, and it is where you wake up if you fall.",
+  "In the north wear wool, in the desert cover your head.",
+  "Touch every shrine: they take you from one to another."
+];
+
+reveal ritual drawHelp(to: Screen, x: int, y: int) {
+  chant (immortal n of range(helpKeys.length / 2)) {
+    write(to, helpKeys[n * 2], x, y + n * 11, GOLD);
+    write(to, helpKeys[n * 2 + 1], x + 74, y + n * 11, CREAM);
+  }
+  mortal py: int = y + helpKeys.length / 2 * 11 + 5;
+  chant (immortal t of helpTips) py = paragraph(to, t, x, py, 372, DIM) + 1;
+}
+
+ritual pauseMenu(to: Screen, g: Game, m: Menu, i: Input) {
+  immortal x: int = to.wide - 180 >> 1;
+  immortal y: int = 50;
+  panel(to, x, y, 180, 156);
+  headline(to, "A short rest", x, y, 180);
+  ask (button(to, i, "Go on", x + 20, y + 16, 140, yes)) closeMenu(g, m);
+  ask (button(to, i, "Save", x + 20, y + 34, 140, yes)) {
+    m.asks = "save";
+    closeMenu(g, m);
+  }
+  ask (button(to, i, "Help", x + 20, y + 52, 140, yes)) m.open = "help";
+  ask (button(to, i, "Save and leave", x + 20, y + 70, 140, yes)) m.asks = "title";
+  m.loud = slider(to, i, "Sounds", x + 20, y + 94, m.loud);
+  m.music = slider(to, i, "Music", x + 20, y + 118, m.music);
+}
+
+reveal ritual slider(to: Screen, i: Input, text: words, x: int, y: int, value: number): number {
+  write(to, text, x, y, DIM);
+  bar(to, x, y + 10, 140, 8, value, 0xf2c94e, 0xb07a2a);
+  ask (i.down && over(i, x - 2, y + 7, 144, 14)) give Math.max(0, Math.min(1, (i.x - x) / 138));
+  give value;
+}
+
+// ---- Which one is open ----
+
+reveal ritual menuKeys(g: Game, m: Menu, i: Input) {
+  ask (m.open === "sign") {
+    ask (takeKey(i, "escape")) closeMenu(g, m);
+    give;
+  }
+  chant (immortal n, name of ["bag", "map", "journal"]) {
+    immortal pressed = takeKey(i, ["tab", "m", "j"][n]) || n === 0 && takeKey(i, "i");
+    ask (!pressed) continue;
+    ask (m.open === name) closeMenu(g, m);
+    else ask (m.open === "" || m.open === "bag" || m.open === "map" || m.open === "journal" || m.open === "open" && n === 0) {
+      immortal was = m.open;
+      ask (was !== "") closeMenu(g, m);
+      ask (was === "open") give;
+      ask (name === "map") openMap(g, m);
+      else m.open = name;
+      sound(g, "open");
+    }
+  }
+  ask (takeKey(i, "h")) m.open = m.open === "help" ? "" : m.open === "" ? "help" : m.open;
+  ask (takeKey(i, "escape")) {
+    ask (m.open === "") m.open = "pause";
+    else closeMenu(g, m);
+  }
+}
+
+reveal ritual drawMenu(to: Screen, g: Game, m: Menu, i: Input, dt: number) {
+  ask (m.open === "") give;
+  ask (m.open !== "talk") box(to, 0, 0, to.wide, to.high, float4(0.08, 0.05, 0.1, 0.45));
+  divine (m.open) {
+    "bag" => bagMenu(to, g, m, i);
+    "open" => chestMenu(to, g, m, i);
+    "talk" => talkMenu(to, g, m, i, dt);
+    "shop" => shopMenu(to, g, m, i);
+    "sign" => signMenu(to, g, m, i);
+    "travel" => travelMenu(to, g, m, i);
+    "map" => mapMenu(to, g, m, i, dt);
+    "journal" => journalMenu(to, g, m, i);
+    "pause" => pauseMenu(to, g, m, i);
+    "help" => {
+      immortal x: int = to.wide - 400 >> 1;
+      panel(to, x, 22, 400, 226);
+      headline(to, "Help", x, 22, 400);
+      drawHelp(to, x + 14, 36);
+    }
+    else => { }
+  }
+}
+
+// What the game wants opened.
+reveal ritual hear(g: Game, m: Menu) {
+  ask (g.wants === "") give;
+  immortal what = g.wants.split(":");
+  g.wants = "";
+  divine (what[0]) {
+    "talk" => talkTo(g, m, what[1]);
+    "craft" => {
+      m.open = "bag";
+      m.group = "All";
+      m.scroll = 0;
+    }
+    else => m.open = what[0];
+  }
+}

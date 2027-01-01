@@ -1,0 +1,243 @@
+// The game as the page runs it: what the player does comes in, and a picture goes out.
+
+summon ritual held(): words[] from "./page.js";      // keys that are down
+summon ritual typed(): words[] from "./page.js";     // and those that went down since the last picture
+summon ritual mouse(): float4 from "./page.js";      // where it is; which buttons are down; which went down
+summon ritual wheel(): number from "./page.js";
+summon ritual size(): float2 from "./page.js";
+summon ritual chance(): number from "./page.js";
+summon ritual play(sound: words, loud: number) from "./page.js";
+summon ritual music(piece: words, loud: number) from "./page.js";
+summon ritual keep(name: words, bytes: byte[]) from "./page.js";
+summon ritual kept(name: words): byte[] from "./page.js"; // empty if there is nothing
+summon ritual lose(name: words) from "./page.js";
+
+summon { Input, noInput, takeKey, takeWheel } from "./base/input.rit";
+summon { Screen, newScreen } from "./art/sprite.rit";
+summon { writeMiddle } from "./art/font.rit";
+summon { middleX, middleY, placeOf } from "./world/world.rit";
+summon { Game, HANDS, flag, setFlag, tellNews } from "./play/state.rit";
+summon { advance, newGame } from "./play/game.rit";
+summon { live } from "./play/folk.rit";
+summon { load, save, summaryOf } from "./play/save.rit";
+summon { tuneFor } from "./play/tune.rit";
+summon { drawFade, drawHud } from "./ui/hud.rit";
+summon { cameraOf, drawScene } from "./ui/scene.rit";
+summon { forgetRoofs } from "./ui/view.rit";
+summon { closeMenu, drawMenu, hear, menuKeys, newMenu } from "./ui/menus.rit";
+summon { Shelf, Title, drawEnd, drawTitle, newTitle } from "./ui/title.rit";
+summon { CREAM } from "./ui/kit.rit";
+
+archetype Stage {
+  game: Game,
+  title: Title,
+  at: words,       // "title", "play" or "end"
+  slot: int,
+  time: number,
+  saved: number,   // when that was last done
+  screen: Screen,
+  onHud: thuth,    // the mouse was over the display
+  todo: words      // something slow, for which "One moment" is shown first
+}
+
+immortal menu = newMenu();
+immortal input = noInput();
+
+ritual shelves(): Shelf[] {
+  give range(3).map(i => shelf(i));
+}
+ritual shelf(i: int): Shelf {
+  immortal bytes = kept(`game${i}`);
+  ask (bytes.length === 0) give evoke Shelf { there: no, text: "" };
+  immortal s = summaryOf(bytes) salvage (why) { give evoke Shelf { there: yes, text: `Damaged: ${why}` }; };
+  immortal minutes = Math.floor(s.hours * 60);
+  give evoke Shelf { there: yes, text: `Day ${s.day}, ${minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`}` };
+}
+
+// Behind the title is a village in the evening.
+ritual village(): Game {
+  immortal g = newGame(7);
+  immortal p = placeOf(g.world, "hearthwood");
+  g.player.x = middleX(p) * 16 + 8;
+  g.player.y = middleY(p) * 16;
+  g.player.health = 0; // nobody is there yet
+  g.clock = 378;
+  g.news = [];
+  give g;
+}
+
+immortal stage = evoke Stage { game: village(), title: newTitle(shelves()), at: "title", slot: 0, time: 0, saved: 0, screen: newScreen(480, 270), onHud: no, todo: "" };
+
+ritual keepGame() {
+  keep(`game${stage.slot}`, save(stage.game));
+  stage.saved = stage.game.time;
+}
+
+ritual listen() {
+  input.held = {};
+  chant (immortal k of held()) input.held[k] = yes;
+  input.typed = typed();
+  immortal m = mouse();
+  input.x = m.x;
+  input.y = m.y;
+  immortal down: int = Math.round(m.z);
+  immortal went: int = Math.round(m.w);
+  input.down = (down & 1) !== 0;
+  input.other = (down & 2) !== 0;
+  input.clicked = (went & 1) !== 0;
+  input.otherClicked = (went & 2) !== 0;
+  input.wheel = wheel();
+}
+
+ritual begin(g: Game, slot: int) {
+  forgetRoofs();
+  stage.game = g;
+  stage.slot = slot;
+  stage.at = "play";
+  stage.time = 0;
+  stage.saved = g.time;
+  menu.open = "";
+}
+
+ritual toTitle() {
+  forgetRoofs();
+  stage.game = village();
+  stage.title = newTitle(shelves());
+  stage.at = "title";
+  stage.time = 0;
+  menu.open = "";
+}
+
+// What takes longer than a picture.
+ritual work(what: words) {
+  immortal parts = what.split(":");
+  immortal slot: int = parts.length > 1 ? Number(parts[1]) : 0;
+  divine (parts[0]) {
+    "new" => {
+      begin(newGame(parts[2] === "" ? Math.floor(chance() * 1000000) : Number(parts[2])), slot);
+      keepGame();
+    }
+    "load" => {
+      immortal g = load(kept(`game${slot}`)) salvage (why) {
+        stage.title.shelves[slot].text = `Damaged: ${why}`;
+        give;
+      };
+      begin(g, slot);
+    }
+    "delete" => {
+      lose(`game${slot}`);
+      stage.title.shelves = shelves();
+    }
+    else => toTitle();
+  }
+}
+
+ritual playing(dt: number) {
+  immortal g = stage.game;
+  immortal to = stage.screen;
+  menuKeys(g, menu, input);
+  immortal busy = menu.open !== "";
+  immortal camera = cameraOf(g, to.wide, to.high);
+  immortal aimX = input.x + camera.x;
+  immortal aimY = input.y + camera.y;
+  ask (!busy) {
+    chant (immortal n of range(HANDS)) ask (takeKey(input, `${n + 1}`)) hand(g, n);
+    immortal turn = takeWheel(input);
+    ask (turn !== 0) hand(g, (g.player.hand + (turn > 0 ? 1 : HANDS - 1)) % HANDS);
+    ask (stage.onHud) {
+      // clicks on the display are for the display
+      immortal clicked = input.clicked;
+      input.clicked = no;
+      input.down = no;
+      advance(g, input, aimX, aimY, dt);
+      input.clicked = clicked;
+    }
+    else advance(g, input, aimX, aimY, dt);
+    ask (flag(g, "named") > 0) setFlag(g, "named", Math.max(0, flag(g, "named") - dt));
+    hear(g, menu);
+    ask (menu.open !== "") input.clicked = no;
+  }
+  else {
+    chant (immortal n of g.news) n.age += dt;
+    g.news = g.news.filter(n => n.age < 6);
+  }
+  drawScene(to, g, aimX, aimY, menu.open !== "");
+  stage.onHud = drawHud(to, g, input);
+  drawFade(to, g);
+  drawMenu(to, g, menu, input, dt);
+  divine (menu.asks) {
+    "save" => {
+      keepGame();
+      tellNews(g, "Saved", "");
+    }
+    "title" => {
+      keepGame();
+      stage.todo = "title";
+    }
+    "end" => {
+      setFlag(g, "calm", 1);
+      stage.at = "end";
+      stage.time = 0;
+      ask (menu.open !== "") closeMenu(g, menu);
+      keepGame();
+    }
+    else => { }
+  }
+  menu.asks = "";
+  // by itself every two minutes, and after every night
+  ask (g.fade <= 0 && g.player.health > 0 && (g.time - stage.saved > 120 || flag(g, "slept") > flag(g, "sleptSaved"))) {
+    setFlag(g, "sleptSaved", flag(g, "slept"));
+    keepGame();
+  }
+}
+
+ritual hand(g: Game, n: int) {
+  g.player.hand = n;
+  setFlag(g, "named", 1.6);
+}
+
+// One picture, so many seconds after the last one.
+reveal ritual draw(seconds: number) {
+  immortal dt = Math.min(0.05, Math.max(0.001, seconds));
+  immortal s = size();
+  immortal wide: int = Math.max(320, s.x);
+  immortal high: int = Math.max(180, s.y);
+  ask (stage.screen.wide !== wide || stage.screen.high !== high) stage.screen = newScreen(wide, high);
+  immortal to = stage.screen;
+  listen();
+  stage.time += dt;
+  ask (stage.todo !== "") {
+    immortal what = stage.todo;
+    stage.todo = "";
+    work(what);
+  }
+  divine (stage.at) {
+    "title" => {
+      immortal g = stage.game;
+      g.time += dt;
+      chant (immortal f of g.folk) live(g, f, dt);
+      immortal p = placeOf(g.world, "hearthwood");
+      g.player.x = middleX(p) * 16 + 8 + Math.sin(g.time * 0.07) * 130;
+      g.player.y = middleY(p) * 16 + Math.sin(g.time * 0.05 + 1) * 60;
+      drawScene(to, g, 0, 0, yes);
+      stage.todo = drawTitle(to, stage.title, menu, input, g.time);
+      music("title", menu.music);
+    }
+    "end" => {
+      drawScene(to, stage.game, 0, 0, yes);
+      ask (drawEnd(to, stage.game, input, stage.time)) stage.at = "play";
+      music("home", menu.music);
+    }
+    else => {
+      playing(dt);
+      music(tuneFor(stage.game), menu.music);
+    }
+  }
+  ask (stage.todo !== "" && !stage.todo.startsWith("delete")) writeMiddle(to, "One moment …", to.wide >> 1, to.high - 26, CREAM);
+  chant (immortal name of stage.game.sounds) play(name, menu.loud);
+  stage.game.sounds = [];
+  behold(to.picture);
+}
+
+// For the page: before it closes.
+reveal ritual leave() { ask (stage.at === "play" && stage.game.player.health > 0 && stage.game.fade <= 0) keepGame(); }

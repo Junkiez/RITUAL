@@ -1,0 +1,24 @@
+// How long things take with many rows. Not a test: it only says what it does, and the clock is
+// that of whoever looks at it.
+
+summon { answer, fresh, run } from "./ask.rit";
+
+immortal s = fresh();
+
+ritual go(what: words, sql: words) { tell(`${what}: ${answer(s, sql)}`); }
+
+run(s, "CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT, city INTEGER, age INTEGER, pay REAL); CREATE TABLE cities (id INTEGER PRIMARY KEY, name TEXT)");
+tell("start: ");
+go("insert 100,000", "INSERT INTO people SELECT value, 'person ' || value, value * 7919 % 1000, value % 90, value % 5000 / 2.0 FROM generate_series(1, 100000)");
+go("insert 1,000", "INSERT INTO cities SELECT value - 1, 'city ' || value FROM generate_series(1, 1000)");
+go("count", "SELECT count(*) FROM people WHERE age > 30");
+go("group", "SELECT count(*) FROM (SELECT age, avg(pay) FROM people GROUP BY age)");
+go("join", "SELECT count(*), sum(p.pay) FROM people p JOIN cities c ON c.id = p.city WHERE c.name LIKE '%7'");
+go("sort", "SELECT name FROM people ORDER BY pay DESC, name LIMIT 1");
+go("index", "CREATE INDEX people_city ON people (city)");
+go("analyze", "ANALYZE");
+go("find by index", "SELECT count(*), max(name) FROM people WHERE city = 77");
+go("join by index", "SELECT count(*) FROM cities c JOIN people p ON p.city = c.id WHERE c.name = 'city 5'");
+go("window", "SELECT max(r) FROM (SELECT rank() OVER (PARTITION BY city ORDER BY pay) AS r FROM people)");
+go("update 10,000", "UPDATE people SET pay = pay + 1 WHERE id % 10 = 0");
+go("delete 10,000", "DELETE FROM people WHERE id % 10 = 1");

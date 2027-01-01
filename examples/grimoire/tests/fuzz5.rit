@@ -1,0 +1,2 @@
+summon { fuzz } from "./fuzz.rit";
+fuzz(5);

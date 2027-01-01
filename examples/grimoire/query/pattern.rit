@@ -1,0 +1,88 @@
+// LIKE and GLOB.
+
+summon { Fault, Trouble, fail } from "../base/fault.rit";
+summon { lower } from "../base/text.rit";
+
+reveal glyph Part { Text, One, Any }
+reveal archetype Piece { part: Part, text: words }
+
+// Splits a pattern of LIKE: % is anything, _ one character.
+reveal ritual likePieces(pattern: words, escape: words): Piece[] falters Fault {
+  ask (escape.length > 1) fail(Trouble.Syntax, "ESCAPE takes one character");
+  immortal out: Piece[] = [];
+  mortal plain = "";
+  mortal i = 0;
+  chant (i < pattern.length) {
+    mortal c = pattern.substring(i, i + 1);
+    ask (c === escape) {
+      i++;
+      ask (i >= pattern.length) fail(Trouble.Syntax, "this pattern ends with its ESCAPE character");
+      c = pattern.substring(i, i + 1);
+    } else ask (c === "%" || c === "_") {
+      ask (plain !== "") out.push(evoke Piece { part: Part.Text, text: plain });
+      plain = "";
+      out.push(evoke Piece { part: c === "%" ? Part.Any : Part.One, text: "" });
+      i++;
+      continue;
+    }
+    plain += c;
+    i++;
+  }
+  ask (plain !== "") out.push(evoke Piece { part: Part.Text, text: plain });
+  give out;
+}
+
+// * is anything, ? one character.
+reveal ritual globPieces(pattern: words): Piece[] {
+  immortal out: Piece[] = [];
+  mortal plain = "";
+  chant (mortal i = 0; i < pattern.length; i++) {
+    immortal c = pattern.substring(i, i + 1);
+    ask (c !== "*" && c !== "?") {
+      plain += c;
+      continue;
+    }
+    ask (plain !== "") out.push(evoke Piece { part: Part.Text, text: plain });
+    plain = "";
+    out.push(evoke Piece { part: c === "*" ? Part.Any : Part.One, text: "" });
+  }
+  ask (plain !== "") out.push(evoke Piece { part: Part.Text, text: plain });
+  give out;
+}
+
+// What every match starts with. An index can use that.
+reveal ritual startOf(pieces: Piece[]): words { give pieces.length > 0 && pieces[0].part === Part.Text ? pieces[0].text : ""; }
+
+// Goes back only to the last "anything", which is enough.
+reveal ritual fits(s: words, pieces: Piece[]): thuth {
+  mortal at = 0;
+  mortal i = 0;
+  mortal lastAny = -1;
+  mortal lastAt = 0;
+  chant {
+    ask (i === pieces.length) {
+      ask (at === s.length) give yes;
+    } else {
+      immortal p = pieces[i];
+      ask (p.part === Part.Any) {
+        ask (i === pieces.length - 1) give yes;
+        lastAny = i;
+        lastAt = at;
+        i++;
+        continue;
+      }
+      immortal size = p.part === Part.One ? 1 : p.text.length;
+      ask (at + size <= s.length && (p.part === Part.One || s.substring(at, at + size) === p.text)) {
+        at += size;
+        i++;
+        continue;
+      }
+    }
+    ask (lastAny < 0 || lastAt >= s.length) give no;
+    lastAt++;
+    at = lastAt;
+    i = lastAny + 1;
+  }
+}
+
+reveal ritual lowerPieces(pieces: Piece[]): Piece[] { give pieces.map(p => evoke Piece { part: p.part, text: lower(p.text) }); }

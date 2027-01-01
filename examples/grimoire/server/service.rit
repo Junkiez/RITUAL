@@ -1,0 +1,196 @@
+// Grimoire as a service, with a page to try it out:
+//
+//   ritual realm examples/grimoire/realm.json      and then open http://localhost:8095/grimoire/
+//
+//   POST /sql            {"sql": "SELECT …", "params": [1], "session": "…", "now": 1700000000000}
+//   POST /begin          {} gives {"session": "…"}: a transaction of several requests
+//   GET  /schema         tables, views and indexes
+//   GET  /export/a.csv   a table or view as CSV, or as JSON with a.json
+//   GET  /dump           everything as SQL
+//   PUT  /import/a       brings CSV or JSON into a table, which is made if there is none
+//   GET  /samples        the names of the samples; POST /samples/a.sql runs one
+
+summon { Fault, Trouble, explain, fail } from "../base/fault.rit";
+summon { Value } from "../base/values.rit";
+summon { showName } from "../sql/show.rit";
+summon { Database, Result, Session, connect, disconnect, execute, inTransaction, openDatabase } from "../engine.rit";
+summon { setClock } from "../query/functions.rit";
+summon { typeName } from "../base/values.rit";
+summon { Json, List, Num, Object, Str, fieldOf, fromJson, quoteJson, readJson, valueJson } from "../io/json.rit";
+summon { dump, importCsv, importJson, toCsv, toJsonRows } from "../io/transfer.rit";
+summon { loadDisk, namesIn, readText, saveDisk } from "./folder.rit";
+summon { Disk } from "../store/disk.rit";
+
+archetype Request { method: words, path: words, body: words, type: words }
+archetype Response { status, type: words, body: words }
+
+immortal ROOT = "db/";
+immortal MOST_ROWS = 10000; // that one answer has
+immortal MOST_SESSIONS = 16;
+
+ritual start(): Database {
+  immortal disk = loadDisk(ROOT) salvage (why) { doom `cannot read the database: ${why}`; };
+  immortal db = openDatabase(disk) salvage (f) { doom f.text; };
+  give db;
+}
+immortal db = start();
+
+// ---- Sessions ----
+
+// Most requests stand for themselves. Those between BEGIN and COMMIT name their session.
+archetype Open_ { name: words, session: Session }
+mortal sessions: Open_[] = [];
+mortal opened = 0;
+
+ritual openSession(): words {
+  // whoever has waited longest gives way
+  ask (sessions.length >= MOST_SESSIONS) {
+    disconnect(sessions[0].session);
+    sessions = sessions.slice(1, sessions.length);
+  }
+  opened++;
+  immortal name = `s${opened}-${Math.floor(Math.random() * 1000000000)}`;
+  sessions.push(evoke Open_ { name, session: connect(db) });
+  give name;
+}
+
+ritual sessionOf(name: words): Session falters Fault {
+  ask (name === "") give connect(db);
+  chant (immortal i, s of sessions) ask (s.name === name) {
+    // it moves to the end, as it is in use
+    sessions = sessions.filter(x => x.name !== name);
+    sessions.push(s);
+    give s.session;
+  }
+  fail(Trouble.State, "this session is over, and what it had not committed is gone");
+  doom "never";
+}
+
+// ---- Answers ----
+
+ritual json(status, body: words): Response { give evoke Response { status, type: "application/json", body }; }
+
+ritual refuse(f: Fault, sql: words): Response {
+  immortal status = f.kind === Trouble.Busy ? 409 : f.kind === Trouble.Damaged ? 500 : 400;
+  give json(status, `{"error":${quoteJson(f.text)},"kind":${quoteJson(`${f.kind}`)},"place":${f.place},"explained":${quoteJson(explain(f, sql))}}`);
+}
+
+ritual resultJson(r: Result): words {
+  immortal columns = r.columns.map(c => `{"name":${quoteJson(c.name)},"type":${quoteJson(typeName(c.type))}}`).join(",");
+  immortal rows = r.rows.slice(0, Math.min(MOST_ROWS, r.rows.length)).map(row => `[${row.map(v => valueJson(v)).join(",")}]`).join(",");
+  immortal total = r.columns.length > 0 ? r.rows.length : r.count;
+  give `{"kind":${quoteJson(r.kind)},"count":${total},"columns":[${columns}],"rows":[${rows}]}`;
+}
+
+// ---- What can be asked ----
+
+ritual wordsIn(o: Object, name: words): words {
+  immortal v = fieldOf(o, name);
+  give v !== void && v is Str ? v.s : "";
+}
+
+ritual objectOf(body: words): Object falters Fault {
+  immortal j = readJson(body);
+  ask (j is Object) give j;
+  fail(Trouble.Mismatch, "the request has to be a JSON object");
+  doom "never";
+}
+
+ritual paramsOf(o: Object): Value[] {
+  immortal v = fieldOf(o, "params");
+  give v !== void && v is List ? v.items.map(x => fromJson(x)) : [];
+}
+
+ritual sqlAsked(r: Request): Response {
+  immortal o = objectOf(r.body) salvage (f) { give refuse(f, ""); };
+  immortal sql = wordsIn(o, "sql");
+  immortal name = wordsIn(o, "session");
+  immortal s = sessionOf(name) salvage (f) { give refuse(f, sql); };
+  immortal now = fieldOf(o, "now"); // a service has no clock of its own
+  ask (now !== void && now is Num) setClock(now.x);
+  immortal all = execute(s, sql, paramsOf(o)) salvage (f) {
+    ask (name === "") disconnect(s);
+    give refuse(f, sql);
+  };
+  // nobody could ever end a transaction without a session
+  immortal open = inTransaction(s);
+  ask (name === "" && open) {
+    disconnect(s);
+    give refuse(evoke Fault { kind: Trouble.State, text: "BEGIN needs a COMMIT in the same request, or a session", place: -1 }, sql);
+  }
+  give json(200, `{"open":${open},"results":[${all.map(x => resultJson(x)).join(",")}]}`);
+}
+
+ritual rowsOf(sql: words): words falters Fault { give toJsonRows(execute(connect(db), sql, [])[0]); }
+
+ritual schema(): Response falters Fault {
+  immortal s = connect(db);
+  immortal tables: words[] = [];
+  chant (immortal row of execute(s, "SHOW TABLES", [])[0].rows) {
+    immortal name = row[0].text;
+    tables.push(`{"name":${quoteJson(name)},"rows":${row[1].num},"columns":${rowsOf(`SHOW COLUMNS FROM ${showName(name)}`)}}`);
+  }
+  give json(200, `{"tables":[${tables.join(",")}],"views":${rowsOf("SHOW VIEWS")},"indexes":${rowsOf("SHOW INDEXES")}}`);
+}
+
+ritual exported(file: words): Response falters Fault {
+  immortal asJson = file.endsWith(".json");
+  ask (!asJson && !file.endsWith(".csv")) fail(Trouble.Unsupported, "the name has to end with .csv or .json");
+  immortal name = file.substring(0, file.length - (asJson ? 5 : 4));
+  immortal r = execute(connect(db), `SELECT * FROM ${showName(name)}`, [])[0];
+  give asJson ? json(200, toJsonRows(r)) : evoke Response { status: 200, type: "text/csv; charset=utf-8", body: toCsv(r) };
+}
+
+ritual imported(table: words, r: Request): Response falters Fault {
+  ask (table === "") fail(Trouble.Syntax, "there is no name for the table");
+  immortal s = connect(db);
+  immortal n = r.type.includes("json") ? importJson(s, table, r.body) : importCsv(s, table, r.body);
+  give json(200, `{"rows":${n}}`);
+}
+
+ritual sample(file: words): Response falters Fault {
+  ask (!samples().includes(file)) fail(Trouble.Unknown, `there is no sample "${file}"`);
+  immortal sql = readText(`samples/${file}`) salvage (why) { give json(500, `{"error":${quoteJson(why)}}`); };
+  immortal s = connect(db);
+  execute(s, sql, []) salvage (f) {
+    disconnect(s);
+    give refuse(f, sql);
+  };
+  give json(200, "{}");
+}
+ritual samples(): words[] { give namesIn("samples").filter(n => n.endsWith(".sql")); }
+
+ritual page(): Response {
+  immortal body = readText("console.html") salvage (why) { give json(500, `{"error":${quoteJson(why)}}`); };
+  give evoke Response { status: 200, type: "text/html; charset=utf-8", body };
+}
+
+ritual answer(r: Request): Response falters Fault {
+  immortal path = r.path.startsWith("/") ? r.path.substring(1) : r.path;
+  ask (r.method === "GET" || r.method === "HEAD") {
+    ask (path === "") give page();
+    ask (path === "schema") give schema();
+    ask (path === "dump") give evoke Response { status: 200, type: "application/sql; charset=utf-8", body: dump(connect(db)) };
+    ask (path === "samples") give json(200, `[${samples().map(n => quoteJson(n)).join(",")}]`);
+    ask (path.startsWith("export/")) give exported(path.substring(7));
+  }
+  // Browsers let pages of others send only simple types without asking first.
+  ask (r.method === "POST" && r.type.startsWith("application/json")) {
+    ask (path === "sql") give sqlAsked(r);
+    ask (path === "begin") {
+      immortal name = openSession();
+      execute(sessionOf(name), "BEGIN", []);
+      give json(200, `{"session":${quoteJson(name)}}`);
+    }
+    ask (path.startsWith("samples/")) give sample(path.substring(8));
+  }
+  ask (r.method === "PUT" && path.startsWith("import/")) give imported(path.substring(7), r);
+  give json(404, `{"error":"there is nothing at ${r.method} /${path.split("\"").join("")}"}`);
+}
+
+reveal ritual serve(r: Request): Response {
+  immortal out = answer(r) salvage (f) { give refuse(f, ""); };
+  // Only once it is in the files, it is done.
+  saveDisk(db.store.disk, ROOT) salvage (why) { give json(500, `{"error":${quoteJson(`the change could not be written yet: ${why}`)}}`); };
+  give out;
+}

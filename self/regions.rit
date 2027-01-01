@@ -53,6 +53,11 @@ reveal ritual closeRegion(g: Generator, r: Region?) {
 // Frees memory at the start of a step.
 reveal ritual sweep(g: Generator, r: Region?) {
   ask (r === void) give;
+  // Rituals that this step has called may have left their loops early. Without this, there would
+  // be more and more of those, and "escape" looks at all.
+  constant(g, 0);
+  opWith(g, "local.get", r.record);
+  opWith(g, "i32.store", regionHead);
   ask (!g.always) {
     opWith(g, "global.get", 0);
     opWith(g, "local.get", r.record);

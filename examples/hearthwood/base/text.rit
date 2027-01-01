@@ -1,0 +1,12 @@
+// Large and small letters.
+
+ritual shifted(s: words, from: int, by: int): words {
+  immortal out: number[] = [];
+  chant (mortal i = 0; i < s.length; i++) {
+    immortal c: int = s.charCodeAt(i);
+    out.push(c >= from && c < from + 26 ? c + by : c);
+  }
+  give String.fromCharCode(out);
+}
+reveal ritual large(s: words): words { give shifted(s, 97, -32); }
+reveal ritual small(s: words): words { give shifted(s, 65, 32); }

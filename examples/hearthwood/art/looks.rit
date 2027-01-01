@@ -1,0 +1,27 @@
+// The pictures of everybody, made when they are first needed.
+
+summon { Sprite } from "./sprite.rit";
+summon { Body, RIGHT, LEFT, bodyOf, pose, skeletonOf } from "./people.rit";
+summon { Steps, beastOf } from "./beasts.rit";
+summon { beasts } from "../data/beasts.rit";
+
+immortal bodies: tome<words, Body> = {};
+immortal steps: tome<words, Steps> = {};
+
+reveal ritual personArt(id: words, swaps: words, long: thuth, inDress: thuth, way: int, step: int): Sprite {
+  ask (!bodies.has(id)) bodies[id] = bodyOf(swaps, long, inDress);
+  give pose(bodies[id], way, step);
+}
+
+// step counts on while somebody walks.
+reveal ritual beastArt(id: words, way: int, step: int): Sprite {
+  immortal b = beasts[id];
+  ask (b.art === "person" || b.art === "bones") {
+    ask (!bodies.has(id)) bodies[id] = b.art === "bones" ? skeletonOf(b.swaps) : bodyOf(b.swaps, no, no);
+    immortal s: int = [0, 1, 0, 2][step % 4];
+    give pose(bodies[id], way, s);
+  }
+  ask (!steps.has(id)) steps[id] = beastOf(b.art, b.metal, b.swaps);
+  immortal list = steps[id].steps;
+  give list[step % list.length];
+}

@@ -1,0 +1,156 @@
+// The villagers: what they look like, what they say, and what they sell.
+
+reveal archetype Villager {
+  id: words,
+  name: words,
+  does: words,
+  swaps: words, long: thuth, inDress: thuth, // the looks
+  hello: words[],                            // one of these, when there is nothing else to say
+  later: words[],                            // after the hearth burns again
+  sells: words[],
+  buys: words                                // "all", "" or kinds such as "food material"
+}
+
+reveal immortal villagers: tome<words, Villager> = {};
+
+ritual villager(id: words, name: words, does: words, swaps: words, long: thuth, inDress: thuth, sells: words, buys: words, hello: words[], later: words[]) {
+  villagers[id] = evoke Villager { id, name, does, swaps, long, inDress, hello, later, sells: sells.split(" ").filter(s => s !== ""), buys };
+}
+
+// ---- Hearthwood ----
+
+villager("maren", "Maren", "Elder of Hearthwood", "q>d8d4dc Q>9a96a6 u>7a3a4a U>54283a v>7a3a4a V>54283a", yes, yes, "", "", [
+  "When I was a girl, the snow melted in a ring around the hearth. Children sat in that ring all winter.",
+  "The Hollow King was a man once. That is what makes it worse.",
+  "Do not walk in the dark without a torch. Husks do not like fire. It reminds them.",
+  "My mother carried coals from this hearth to every new house. Now there are no new houses."
+], ["Listen. Do you hear that? Nothing. No howling. I had forgotten that nights can be quiet.", "Sit down by the fire. You have carried it far enough."]);
+villager("bram", "Bram", "Smith", "q>3c2c30 Q>2a2028 s>c98d68 S>94603f u>6a5a52 U>473b36 v>4a3c32 V>33292a", no, no,
+  "stone_pick stone_axe stone_sword copper_pick copper_axe copper_sword iron_ingot coal arrow iron_arrow copper_helm copper_boots wood_shield can", "material tool weapon wear bow ammo", [
+  "Copper is soft, but it is honest. Iron wants to be asked twice.",
+  "You find copper at the foot of the mountains. For iron you have to go below.",
+  "An anvil needs six bars of iron. Yes, six. It is an anvil.",
+  "Moonsilver? My father saw it once. Deep down, he said, where the stone is black."
+], ["I made hinges today. Hinges! Nobody has asked me for anything but blades in ten years."]);
+villager("tilda", "Tilda", "Innkeeper of The Sleeping Fox", "q>c8703a Q>8f4a2a u>5f8a4a U>3f6038 v>8a6a4a V>5e4632", yes, yes,
+  "bread cheese soup stew apple_pie milk egg fish_soup bottle potato_seed cabbage_seed", "food", [
+  "You look hungry. Everybody who comes in looks hungry. It is a gift I have.",
+  "A full belly heals better than any potion. Do not tell Yara that I said so.",
+  "There used to be singing here every evening. Then the lute broke, and then the singers left.",
+  "Beds are free for whoever keeps the wolves away."
+], ["There is a queue for the tables! I had to borrow chairs. From the elder!"]);
+villager("yara", "Yara", "Healer", "q>2a2028 Q>1a1420 s>b97b58 S>8a5638 u>6a5aa0 U>463a74 v>6a5aa0 V>463a74", yes, yes,
+  "potion_health potion_swift potion_night potion_warm bottle redleaf moonwort honey", "material potion", [
+  "Redleaf for wounds, moonwort for eyes, sunpetal for courage. The rest is boiling.",
+  "Snow kills more travellers than teeth do. Wear wool, or stay near a fire.",
+  "If your eyes start to glow, drink less of it.",
+  "Bring me herbs, and I will give you a fair price. I am getting too old for wolves."
+], ["Nobody was carried in this week. I have been reading a book. An entire book!"]);
+villager("oswin", "Oswin", "Farmer", "q>b8904a Q>85642f u>a8703a U>74492a v>4a5a7a V>343f58", no, no,
+  "wheat_seed carrot_seed potato_seed corn_seed cabbage_seed pumpkin_seed stone_hoe fence milk egg scarecrow", "food seed", [
+  "Turn the earth with a hoe, put the seed in, and water it. Then wait. The waiting is the hard part.",
+  "Rain does the watering for you. I love rain. Nobody else does.",
+  "Fields near a scarecrow grow faster. I do not know why. I think the plants are embarrassed.",
+  "High grass hides seeds. Cut it, and look closely."
+], ["The soil is warm! Put your hand on it! In the morning, before the sun is up, it is warm!"]);
+villager("pip", "Pip", "Oswin's child", "q>d8a850 Q>a07838 u>c8413b U>8a2c30 v>5a6a4a V>3f4a36", no, no, "", "", [
+  "I am going to be a knight. Or a frog.",
+  "Did you see a slime? Was it GREEN?",
+  "I know a secret. There are chests under the ground. Everywhere! I dreamed it.",
+  "Father says that I must not go behind the fence. So I go in FRONT of the fence."
+], ["I touched the fire! It did not even hurt! Do not tell father."]);
+villager("linnea", "Linnea", "Weaver", "q>8a4a2a Q>5e301f u>3f8a8a U>2b5f63 v>3f8a8a V>2b5f63", yes, yes,
+  "cloth string wool cloth_helm cloth_coat cloth_boots leather_helm leather_coat leather_boots carpet bed banner", "material wear", [
+  "Four strings make a cloth. Three fibers make a string. One evening makes a sock.",
+  "Leather needs a workbench first, and then my loom.",
+  "Going north? Then you want wool. At least two pieces of it.",
+  "Spider silk is lovely to work with, as long as the spider is not."
+], ["Somebody ordered curtains. YELLOW ones. I cried a little."]);
+
+// ---- Saltmouth ----
+
+villager("nerys", "Nerys", "Fisher", "q>4a5a6a Q>343f4c u>d0a840 U>94742c v>4a5a7a V>343f58", yes, no,
+  "rod fish trout cooked_fish string", "food", [
+  "Throw the line where the water is, not where the fish are. They come if you are quiet.",
+  "When it splashes, pull. Not before. Everybody pulls before.",
+  "Moonfish bite at night. That is why nobody sees them.",
+  "In the north the fish are blue. I respect that."
+], ["The catch is good. The sea is good. Even my brother is good. Something is wrong."]);
+villager("holt", "Holt", "Captain without a ship", "q>9a96a6 Q>6c6879 s>c98d68 S>94603f u>2c4475 U>1f3056 v>3a3442 V>28232f", no, no, "", "", [
+  "She is down there, my ship. With my boots in her.",
+  "The sea is not cruel. It just does not know that we are here.",
+  "I have been around this island eleven times. It always comes back to the same place.",
+  "In the south there is a tomb. My men went in for gold. The gold is still there."
+], ["I am building a boat. A small one. You have to start somewhere, even again."]);
+villager("dov", "Dov", "Merchant", "q>2a2028 Q>1a1420 u>8a55b0 U>5e3a7c v>4a3c32 V>33292a", no, no,
+  "torch lantern bottle glass string arrow iron_arrow chest barrel potion_health gold_ingot shelf blue_bed amethyst beehive", "all", [
+  "I buy everything. I sell most of it. The rest I regret.",
+  "For you? A special price. It is the same as for everybody, but special.",
+  "Rubies I take at any hour. You may wake me.",
+  "Never trade with goblins. They are better at it than we are."
+], ["Trade is up! Prices are up! Everything is up! You, of course, pay the same. Special."]);
+villager("marta", "Marta", "Widow", "q>d8d4dc Q>9a96a6 u>4a4458 U>332e3d v>4a4458 V>332e3d", yes, yes, "", "", [
+  "My son went into the caves with a lamp and a song.",
+  "The nights have grown longer. I count them, you know.",
+  "Do you have somebody who waits for you? Then do not be long."
+], ["I put a lamp in the window. Not for anybody. Just because it is pretty."]);
+
+// ---- Northwatch ----
+
+villager("sigrun", "Sigrun", "Warden of the north", "q>e0d0a0 Q>a8966a u>5a7a98 U>3c5674 v>4a4458 V>332e3d", yes, no,
+  "iron_sword iron_axe iron_pick iron_spear iron_helm iron_boots iron_shield iron_arrow potion_warm torch", "material weapon wear ammo", [
+  "Keep moving, keep dry, keep your blade where you can reach it.",
+  "The Frozen Halls were ours once. We built them against what came from below. It came from inside.",
+  "Two things of wool, or a coal amulet, or hearthwine. Otherwise you will be a statue by morning.",
+  "Frozen husks are slow. That is all the good I can say about them."
+], ["The ice cracked last night. All of it, at once. We thought it was the end. It was spring."]);
+villager("eirik", "Eirik", "Hunter", "q>a05030 Q>6e3422 u>6b4f34 U>49351f v>4a3c32 V>33292a", no, no,
+  "wood_bow horn_bow arrow iron_arrow hide leather cooked_meat fang bone_dagger", "material food ammo bow", [
+  "Stand still, breathe out, let go. The arrow knows the rest.",
+  "Deer run when they see you. So do not be seen. Come from behind a tree.",
+  "A wolf alone is hungry. Two wolves are a plan.",
+  "Use everything. Hide, meat, fang. It is the least that we owe them."
+], ["The deer came back. I counted forty. I did not shoot a single one."]);
+villager("ansgar", "Ansgar", "Scholar", "q>6c6078 Q>4a4258 u>4f7a5a U>36563f v>5a4a3a V>3f3428", no, yes,
+  "shelf bottle potion_stone potion_strong moonwort frostbloom", "material", [
+  "The oldest books do not say that the Hearth was lit. They say that it was invited.",
+  "Four seals, four doors. Three keys. One wonders about the fourth.",
+  "Every shrine remembers those who touched it. Go from one to another, if you are in a hurry.",
+  "Please do not lick the books. You laugh. It happens."
+], ["I have begun a new chapter. You are in it. I hope that you do not mind the adjectives."]);
+
+// ---- Dustwell ----
+
+villager("safiya", "Safiya", "Keeper of the well", "q>2a2028 Q>1a1420 s>a8704c S>7a4c34 u>e0d0a8 U>a8966a v>e0d0a8 V>a8966a", yes, yes,
+  "potion_cool bottle cactus_flesh coconut honey sunpetal corn_seed", "food material", [
+  "Water first, words later. Drink.",
+  "Cover your head by day, or the sun will do your thinking for you.",
+  "The well has never been dry. We do not ask why. We say thank you.",
+  "What sleeps under the sand hears footsteps. Walk softly."
+], ["It rained. In the desert. For one hour. The children did not know what it was."]);
+villager("karim", "Karim", "Trader", "q>3c2c30 Q>2a2028 s>a8704c S>7a4c34 u>c8703a U>8f4a2a v>e0d0a8 V>a8966a", no, no,
+  "ruby amethyst gold_ingot ring_swift amulet_light carpet silver_arrow potion_life potion_strong potion_regrow glass lantern", "all", [
+  "Everything here was carried through the sand by somebody who complained. That is included in the price.",
+  "This ring? It belonged to a very fast man. Not fast enough, but very fast.",
+  "You have the eyes of somebody with coins.",
+  "Scorpion stings, imp horns, ghost dust: bring me what bites, and I pay."
+], ["Friends of the fire pay less! Not much less. But less!"]);
+villager("isolde", "Isolde", "Digger of old things", "q>c8413b Q>8a2c30 u>b0986a U>7c6a48 v>6b5a4a V>4a3c32", yes, no,
+  "copper_pick iron_pick torch potion_health", "material key", [
+  "Bones are easy. Bones tell the truth. It is the gold that lies.",
+  "The tomb has a door with a scarab. The scarab is the key. It is also asleep. Mostly.",
+  "I came for one summer. That was nine years ago.",
+  "If the ground shakes, move. Do not look. Move."
+], ["They want me to dig wells now. Wells! For living people! It is wonderful."]);
+
+// ---- In the Darkwood ----
+
+villager("corvin", "Corvin", "Hermit", "q>4a4258 Q>332e3d s>d8b89a S>a08468 u>3a3442 U>28232f v>3a3442 V>28232f", yes, yes,
+  "glow_mushroom moonwort ghost_dust potion_night potion_regrow silver_arrow spider_eye silk", "material", [
+  "You are loud. Everybody is loud. The trees talk about it for days.",
+  "I served him, you know. When he was still a king of something.",
+  "He was cold. That was all. He was cold, and he took the fire for himself, and then there was nothing left to be warm for.",
+  "The gate has no lock, because nobody was ever meant to want to go in."
+], ["So he is asleep. Good. I will go and tell the trees. They will pretend that they knew."]);
+
+

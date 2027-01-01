@@ -1,0 +1,66 @@
+// Reads many texts as TOML and CSV, right and wrong ones, and tells what comes of each.
+// native_test.go makes the texts, and compares what a native program says with the host.
+
+summon ritual read(path: words): words falters words;
+
+glyph Color { Red, Green }
+archetype Fruit { apple: Apple }
+archetype Apple { color: words, texture: Texture }
+archetype Texture { smooth: thuth }
+archetype After { fruit: Fruit }
+archetype Deep { k: number }
+archetype Sub { deep: Deep }
+archetype Table { k: words, sub: Sub }
+archetype T { z: number }
+archetype Inner { m: number, t: T }
+archetype Entry { n: number }
+archetype Last { x: number, last: words }
+
+archetype Words { title: words, multi: words, raw: words, lit: words }
+archetype Numbers { hex: number, oct: int, bin: byte, neg: tiny, flt: number[] }
+archetype Floats { flt: float[], yes: thuth, no: thuth }
+archetype When { when: words[] }
+archetype Inline { inline: Last }
+archetype Tables { table: Table, after: After }
+archetype Lists { list: Entry[] }
+archetype One { v: number }
+archetype OneText { v: words }
+archetype Many { v: int[] }
+archetype Grids { v: float[,] }
+archetype Kinds { v: Kind[] }
+archetype Kind { c: Color, at: float3, ok: thuth }
+
+archetype Row { name: words, note: words, n: words }
+archetype Cells { n: number, c: Color, ok: thuth, b: byte, f: float }
+
+ritual words_(s: words): words { immortal x: Words = reveal(toml, s) salvage (why) { give why; }; give imprint(toml, x); }
+ritual numbers(s: words): words { immortal x: Numbers = reveal(toml, s) salvage (why) { give why; }; give imprint(toml, x); }
+ritual floats(s: words): words { immortal x: Floats = reveal(toml, s) salvage (why) { give why; }; give imprint(toml, x); }
+ritual when(s: words): words { immortal x: When = reveal(toml, s) salvage (why) { give why; }; give imprint(toml, x); }
+ritual inline(s: words): words { immortal x: Inline = reveal(toml, s) salvage (why) { give why; }; give imprint(toml, x); }
+ritual tables(s: words): words { immortal x: Tables = reveal(toml, s) salvage (why) { give why; }; give imprint(toml, x); }
+ritual lists(s: words): words { immortal x: Lists = reveal(toml, s) salvage (why) { give why; }; give imprint(toml, x); }
+ritual one(s: words): words { immortal x: One = reveal(toml, s) salvage (why) { give why; }; give imprint(toml, x); }
+ritual oneText(s: words): words { immortal x: OneText = reveal(toml, s) salvage (why) { give why; }; give imprint(toml, x); }
+ritual many(s: words): words { immortal x: Many = reveal(toml, s) salvage (why) { give why; }; give imprint(toml, x); }
+ritual grids(s: words): words { immortal x: Grids = reveal(toml, s) salvage (why) { give why; }; give imprint(toml, x); }
+ritual kindsOf(s: words): words { immortal x: Kinds = reveal(toml, s) salvage (why) { give why; }; give imprint(toml, x); }
+
+ritual rows(s: words): words { immortal x: Row[] = reveal(csv, s) salvage (why) { give why; }; give imprint(csv, x); }
+ritual cellsOf(s: words): words { immortal x: Cells[] = reveal(csv, s, ";") salvage (why) { give why; }; give imprint(csv, x, ";") + imprint(csv, x, "|"); }
+ritual texts(s: words): words { immortal x: words[][] = reveal(csv, s) salvage (why) { give why; }; give imprint(csv, x) + imprint(csv, x, "\t"); }
+ritual ints(s: words): words { immortal x: int[][] = reveal(csv, s) salvage (why) { give why; }; give imprint(csv, x); }
+ritual grid(s: words): words { immortal x: half[,] = reveal(csv, s) salvage (why) { give why; }; give imprint(csv, x) + x.length; }
+ritual thuths(s: words): words { immortal x: thuth[][] = reveal(csv, s, ":") salvage (why) { give why; }; give imprint(csv, x, ":"); }
+
+ritual all(path: words): words[] falters words { give reveal(json, read(path)); }
+
+chant (immortal s := all("toml.json") salvage (why) { doom why; }) {
+  tell(words_(s), numbers(s), floats(s), when(s), inline(s), tables(s), lists(s));
+}
+chant (immortal s := all("values.json") salvage (why) { doom why; }) {
+  tell(s, "->", one(s), oneText(s), many(s), grids(s), kindsOf(s));
+}
+chant (immortal s := all("csv.json") salvage (why) { doom why; }) {
+  tell(rows(s), cellsOf(s), texts(s), ints(s), grid(s), thuths(s));
+}

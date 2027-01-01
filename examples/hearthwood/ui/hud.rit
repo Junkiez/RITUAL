@@ -1,0 +1,179 @@
+// What is always in the picture: health, food, what is at hand, the time, the way, and the news.
+
+summon { Input, takeClick } from "../base/input.rit";
+summon { Screen, box, put } from "../art/sprite.rit";
+summon { INK, rgb } from "../art/palette.rit";
+summon { LINE, textWide, wrap, write, writeMiddle, writeOver, writeRight, writeLarge } from "../art/font.rit";
+summon { beasts } from "../data/beasts.rit";
+summon { itemOf } from "../data/items.rit";
+summon { biomeNames, biomeAt, placeAt, placeOf, middleX, middleY, SURFACE } from "../world/world.rit";
+summon { Game, HANDS, dayOf, flag, hourOf, isNight } from "../play/state.rit";
+summon { allReached, goalReached, reachedSoFar, tracked } from "../play/quests.rit";
+summon { Goal, Quest } from "../data/quests.rit";
+summon { fought } from "../play/bosses.rit";
+summon { tileX, tileY } from "../play/hero.rit";
+summon { CELL, CREAM, DIM, GOLD, GREEN, RED, bar, drawItem, itemArt, over, slotBox } from "./kit.rit";
+summon { drawMap, pin } from "./map.rit";
+summon { villagers } from "../data/people.rit";
+
+reveal ritual two(n: number): words { give n < 10 ? `0${Math.floor(n)}` : `${Math.floor(n)}`; }
+
+// Where a quest leads: a tile, or nothing if nobody knows.
+reveal ritual aimOf(g: Game, q: Quest): int[] {
+  ask (allReached(g, q)) give personAt(g, q.taker);
+  chant (immortal i, goal of q.goals) ask (!goalReached(g, q, i)) {
+    immortal id = goal.kind === "reach" ? goal.what : goal.what === "ember_barrow" ? "barrow_entry" : goal.what === "ember_frost" ? "frost_entry" : goal.what === "ember_sand" ? "sand_entry" : goal.what === "hollow_king" ? "hollow_entry" : goal.what === "hearth" ? "hearthwood" : goal.what === "lute" ? "ruin0" : goal.what === "lost_ring" ? "ruin4" : "";
+    ask (id === "") continue;
+    immortal p = placeOf(g.world, id);
+    give [middleX(p), middleY(p)];
+  }
+  give [];
+}
+ritual personAt(g: Game, id: words): int[] {
+  chant (immortal f of g.folk) ask (f.id === id) give [Math.floor(f.x / 16), Math.floor(f.y / 16)];
+  give [];
+}
+
+ritual drawBars(to: Screen, g: Game) {
+  immortal p = g.player;
+  bar(to, 6, 6, 92, 9, p.health / p.most, 0xf08a7a, 0xc8413b);
+  immortal text = `${Math.ceil(Math.max(0, p.health))}/${Math.round(p.most)}`;
+  writeOver(to, text, 52 - (textWide(text) >> 1), 7, CREAM);
+  bar(to, 6, 17, 72, 6, p.food / 100, 0xf2c94e, 0xb07a2a);
+  bar(to, 6, 25, 72, 5, p.breath / 100, 0xa3cf5c, 0x5f9a43);
+  mortal y: int = 33;
+  ask (p.cold > 0.05) {
+    bar(to, 6, y, 72, 5, p.cold, 0xa8e0ee, 0x4a7fc4);
+    ask (p.cold > 0.6 && Math.floor(g.time * 3) % 2 === 0) writeOver(to, "!", 81, y - 1, RED);
+    y += 8;
+  }
+  mortal x: int = 6;
+  chant (immortal e, left := p.effects) {
+    immortal color = e === "swift" ? 0x4a7fc4 : e === "strong" ? 0xe0803a : e === "stone" ? 0x807a8a : e === "night" ? 0x8a55b0 : e === "warm" ? 0xc56d3c : e === "cool" ? 0x7fd0d8 : 0x5f9a43;
+    box(to, x, y, 22, 11, INK);
+    box(to, x + 1, y + 1, 20, 9, rgb(color));
+    writeMiddle(to, left > 99 ? `${Math.ceil(left / 60)}m` : `${Math.ceil(left)}`, x + 11, y + 2, CREAM);
+    x += 24;
+  }
+}
+
+ritual drawHands(to: Screen, g: Game, i: Input): thuth {
+  immortal p = g.player;
+  immortal x: int = to.wide - HANDS * CELL >> 1;
+  immortal y: int = to.high - CELL - 4;
+  mortal hot = no;
+  chant (immortal n of range(HANDS)) {
+    immortal here = over(i, x + n * CELL, y, CELL, CELL);
+    ask (here) hot = yes;
+    slotBox(to, x + n * CELL, y, here, n === p.hand);
+    drawItem(to, p.bag[n].item, p.bag[n].count, x + n * CELL, y);
+    ask (here && takeClick(i)) p.hand = n;
+  }
+  immortal item = p.bag[p.hand].item;
+  ask (item !== "" && flag(g, "named") > 0) writeMiddle(to, itemOf(item).name, to.wide >> 1, y - 10, CREAM);
+  ask (p.coins > 0) {
+    put(to, itemArt("coin"), x + HANDS * CELL + 4, y + 5);
+    writeOver(to, `${p.coins}`, x + HANDS * CELL + 18, y + 8, GOLD);
+  }
+  give hot;
+}
+
+immortal MINI: int = 54;
+
+ritual drawCorner(to: Screen, g: Game) {
+  immortal p = g.player;
+  immortal x: int = to.wide - MINI - 6;
+  box(to, x - 1, 5, MINI + 2, MINI + 2, INK);
+  immortal x0: int = tileX(p) - (MINI >> 1);
+  immortal y0: int = tileY(p) - (MINI >> 1);
+  drawMap(to, g, p.level, x, 6, MINI, MINI, x0, y0, 1);
+  box(to, x + (MINI >> 1) - 1, 6 + (MINI >> 1) - 1, 3, 3, INK);
+  box(to, x + (MINI >> 1), 6 + (MINI >> 1), 1, 1, rgb(0xffffff));
+  immortal q = tracked(g);
+  ask (q !== void && p.level === SURFACE) {
+    immortal aim = aimOf(g, q);
+    ask (aim.length > 0) {
+      // at the border if it is further away
+      immortal px: int = Math.max(2, Math.min(MINI - 3, aim[0] - x0));
+      immortal py: int = Math.max(2, Math.min(MINI - 3, aim[1] - y0));
+      ask (Math.floor(g.time * 2.5) % 4 > 0) pin(to, x + px, 6 + py, 0xf2c94e);
+    }
+  }
+  immortal h = hourOf(g);
+  writeRight(to, `Day ${dayOf(g)}  ${two(h)}:${two(Math.floor(h * 6 % 6) * 10)}`, to.wide - 6, MINI + 11, CREAM);
+  immortal place = placeAt(g.world, p.level, p.x / 16, p.y / 16);
+  writeRight(to, place !== void ? place.name : biomeNames[biomeAt(g.world, p.level, tileX(p), tileY(p))], to.wide - 6, MINI + 21, isNight(g) && p.level === SURFACE ? rgb(0x8fbdf0) : DIM);
+}
+
+ritual drawQuest(to: Screen, g: Game) {
+  immortal q = tracked(g);
+  ask (q === void) give;
+  mortal y: int = MINI + 35;
+  immortal right: int = to.wide - 6;
+  writeRight(to, q.name, right, y, GOLD);
+  y += LINE + 1;
+  ask (allReached(g, q)) {
+    writeRight(to, `Go to ${villagers[q.taker].name}`, right, y, GREEN);
+    give;
+  }
+  chant (immortal i, goal of q.goals) {
+    immortal done = goalReached(g, q, i);
+    immortal count = goal.count > 1 ? ` ${reachedSoFar(g, q, i)}/${goal.count}` : "";
+    chant (immortal l of wrap(goal.text + count, 132)) {
+      writeRight(to, l, right, y, done ? GREEN : CREAM);
+      y += LINE;
+    }
+  }
+}
+
+ritual drawNews(to: Screen, g: Game) {
+  mortal y: int = to.high - 36;
+  chant (mortal i = g.news.length - 1; i >= 0; i--) {
+    immortal n = g.news[i];
+    immortal seen = n.age > 5 ? 6 - n.age : 1;
+    mortal x: int = 6;
+    ask (n.item !== "") {
+      put(to, itemArt(n.item), x, y - 4);
+      x += 19;
+    }
+    ask (seen > 0.9) writeOver(to, n.text, x, y, CREAM);
+    else write(to, n.text, x, y, float4(CREAM.xyz, seen));
+    y -= n.item !== "" ? 14 : 11;
+    ask (y < 90) give;
+  }
+}
+
+ritual drawBoss(to: Screen, g: Game) {
+  immortal m = fought(g);
+  ask (m === void) give;
+  immortal b = beasts[m.kind];
+  immortal wide: int = 200;
+  immortal x: int = to.wide - wide >> 1;
+  writeMiddle(to, b.name, to.wide >> 1, 8, CREAM);
+  bar(to, x, 18, wide, 8, m.health / b.health, 0xb88ad8, 0x6a3a8a);
+}
+
+// Gives back whether the mouse is over it, so that a click does not go through.
+reveal ritual drawHud(to: Screen, g: Game, i: Input): thuth {
+  drawBars(to, g);
+  drawCorner(to, g);
+  drawQuest(to, g);
+  drawNews(to, g);
+  drawBoss(to, g);
+  give drawHands(to, g, i);
+}
+
+// Darkness while one sleeps, falls or climbs stairs.
+reveal ritual drawFade(to: Screen, g: Game) {
+  immortal stairs = flag(g, "stairs");
+  immortal dark = g.fade > 0 ? Math.min(1, g.fade > 1.2 ? (flag(g, "then") === 2 ? 3.4 : 2.4) - g.fade : g.fade / 1.2) : stairs > 0 ? stairs * 2 : 0;
+  ask (dark <= 0) give;
+  box(to, 0, 0, to.wide, to.high, float4(0.05, 0.03, 0.07, Math.min(0.985, dark)));
+  ask (g.fade <= 0 || dark < 0.5) give;
+  ask (flag(g, "then") === 2) {
+    immortal text = "You have fallen";
+    writeLarge(to, text, (to.wide >> 1) - textWide(text), (to.high >> 1) - 20, 2, RED);
+    writeMiddle(to, g.fadeText, to.wide >> 1, (to.high >> 1) + 6, DIM);
+  }
+  else writeMiddle(to, g.fadeText, to.wide >> 1, to.high >> 1, CREAM);
+}

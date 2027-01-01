@@ -1,0 +1,184 @@
+// Working with words.
+
+immortal SPACE = 32;
+immortal ZERO = 48;
+immortal NINE = 57;
+
+reveal ritual isDigit(c): thuth { give c >= ZERO && c <= NINE; }
+reveal ritual isSpace(c): thuth { give c === SPACE || c >= 9 && c <= 13 || c === 0xA0; }
+
+// Letters of ASCII, and everything beyond it: SQL allows names in any script.
+reveal ritual isLetter(c): thuth {
+  give c >= 97 && c <= 122 || c >= 65 && c <= 90 || c === 95 || c >= 0xC0;
+}
+
+// Letters of Latin, Greek and Cyrillic have a partner at a fixed distance.
+ritual lowerCode(c): number {
+  ask (c < 65) give c;
+  ask (c <= 90) give c + 32;
+  ask (c < 0xC0) give c;
+  ask (c <= 0xDE) give c === 0xD7 ? c : c + 32;
+  ask (c >= 0x100 && c <= 0x137) give c % 2 === 0 ? c + 1 : c;
+  ask (c >= 0x139 && c <= 0x148) give c % 2 === 1 ? c + 1 : c;
+  ask (c >= 0x14A && c <= 0x177) give c % 2 === 0 ? c + 1 : c;
+  ask (c >= 0x391 && c <= 0x3A9) give c + 32;
+  ask (c >= 0x410 && c <= 0x42F) give c + 32;
+  ask (c >= 0x400 && c <= 0x40F) give c + 80;
+  give c;
+}
+
+ritual upperCode(c): number {
+  ask (c < 97) give c;
+  ask (c <= 122) give c - 32;
+  ask (c < 0xE0) give c;
+  ask (c <= 0xFE) give c === 0xF7 ? c : c - 32;
+  ask (c >= 0x100 && c <= 0x137) give c % 2 === 1 ? c - 1 : c;
+  ask (c >= 0x139 && c <= 0x148) give c % 2 === 0 ? c - 1 : c;
+  ask (c >= 0x14A && c <= 0x177) give c % 2 === 1 ? c - 1 : c;
+  ask (c === 0x3C2) give 0x3A3;
+  ask (c >= 0x3B1 && c <= 0x3C9) give c - 32;
+  ask (c >= 0x430 && c <= 0x44F) give c - 32;
+  ask (c >= 0x450 && c <= 0x45F) give c - 80;
+  give c;
+}
+
+// Only what differs is put together anew, so names that are fine already cost nothing.
+reveal ritual lower(s: words): words {
+  mortal out = "";
+  mortal from = 0;
+  chant (mortal i = 0; i < s.length; i++) {
+    immortal c = s.charCodeAt(i);
+    immortal to = lowerCode(c);
+    ask (to !== c) {
+      out += s.substring(from, i) + String.fromCharCode(to);
+      from = i + 1;
+    }
+  }
+  give from === 0 ? s : out + s.substring(from);
+}
+
+reveal ritual upper(s: words): words {
+  mortal out = "";
+  mortal from = 0;
+  chant (mortal i = 0; i < s.length; i++) {
+    immortal c = s.charCodeAt(i);
+    immortal to = upperCode(c);
+    ask (to !== c) {
+      out += s.substring(from, i) + String.fromCharCode(to);
+      from = i + 1;
+    }
+  }
+  give from === 0 ? s : out + s.substring(from);
+}
+
+reveal ritual trimStart(s: words, set: words): words {
+  mortal from = 0;
+  chant (from < s.length && set.includes(s.substring(from, from + 1))) from++;
+  give s.substring(from);
+}
+
+reveal ritual trimEnd(s: words, set: words): words {
+  mortal to = s.length;
+  chant (to > 0 && set.includes(s.substring(to - 1, to))) to--;
+  give s.substring(0, to);
+}
+
+reveal ritual trim(s: words): words {
+  mortal from = 0;
+  mortal to = s.length;
+  chant (from < to && isSpace(s.charCodeAt(from))) from++;
+  chant (to > from && isSpace(s.charCodeAt(to - 1))) to--;
+  give s.substring(from, to);
+}
+
+// Doubles what it repeats, so that long results do not take a step for each copy.
+reveal ritual times(s: words, count): words {
+  mortal out = "";
+  mortal part = s;
+  mortal left = count;
+  chant (left > 0) {
+    ask (left % 2 === 1) out += part;
+    left = Math.floor(left / 2);
+    ask (left > 0) part += part;
+  }
+  give out;
+}
+
+reveal ritual padStart(s: words, width, fill: words): words {
+  ask (s.length >= width || fill === "") give s;
+  immortal missing = width - s.length;
+  give times(fill, Math.ceil(missing / fill.length)).substring(0, missing) + s;
+}
+
+reveal ritual padEnd(s: words, width, fill: words): words {
+  ask (s.length >= width || fill === "") give s;
+  immortal missing = width - s.length;
+  give s + times(fill, Math.ceil(missing / fill.length)).substring(0, missing);
+}
+
+reveal ritual replaceAll(s: words, old: words, by: words): words {
+  ask (old === "") give s;
+  give s.split(old).join(by);
+}
+
+reveal ritual reverse(s: words): words {
+  immortal parts: words[] = [];
+  mortal i = s.length;
+  chant (i > 0) {
+    immortal low = s.charCodeAt(i - 1);
+    // the two halves of a pair stay together
+    immortal size = low >= 0xDC00 && low <= 0xDFFF && i > 1 ? 2 : 1;
+    parts.push(s.substring(i - size, i));
+    i -= size;
+  }
+  give parts.join("");
+}
+
+// Where a part is at or after a place, or -1.
+reveal ritual indexFrom(s: words, part: words, from): number {
+  immortal i = s.substring(from).indexOf(part);
+  give i < 0 ? -1 : from + i;
+}
+
+// -1, 0 or 1, by the codes of the characters.
+reveal ritual compareWords(a: words, b: words): number {
+  ask (a === b) give 0;
+  immortal n: int = Math.min(a.length, b.length);
+  chant (mortal i: int = 0; i < n; i++) {
+    immortal x = a.charCodeAt(i);
+    immortal y = b.charCodeAt(i);
+    ask (x !== y) give x < y ? -1 : 1;
+  }
+  give a.length < b.length ? -1 : 1;
+}
+
+// How many single letters have to change to get from one to the other, for hints.
+reveal ritual distance(a: words, b: words): number {
+  mortal row = range(b.length + 1).map(i => i);
+  chant (mortal i = 1; i <= a.length; i++) {
+    immortal next = [i];
+    chant (mortal j = 1; j <= b.length; j++) {
+      immortal same = a.charCodeAt(i - 1) === b.charCodeAt(j - 1) ? 0 : 1;
+      next.push(Math.min(Math.min(row[j] + 1, next[j - 1] + 1), row[j - 1] + same));
+    }
+    row = next;
+  }
+  give row[b.length];
+}
+
+// Adds what somebody may have meant.
+reveal ritual hint(name: words, known: words[]): words {
+  mortal best = "";
+  mortal least = Math.max(1, Math.floor(name.length / 3)) + 1;
+  chant (immortal k of known) {
+    immortal d = distance(name, k);
+    ask (d < least) {
+      least = d;
+      best = k;
+    }
+  }
+  give best === "" ? "" : `; did you mean "${best}"?`;
+}
+
+// Puts words into quotes, for SQL.
+reveal ritual quoted(s: words): words { give `'${replaceAll(s, "'", "''")}'`; }

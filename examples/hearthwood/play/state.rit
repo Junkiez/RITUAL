@@ -1,0 +1,192 @@
+// Everything that is going on. Whoever has a Game has all of it, and nothing is kept elsewhere.
+
+summon { Dice, around, chanceOf, newDice } from "../base/random.rit";
+summon { Slot, World, SURFACE } from "../world/world.rit";
+summon { beasts } from "../data/beasts.rit";
+summon { itemOf } from "../data/items.rit";
+
+reveal immortal BAG: int = 36;     // the first nine are in reach of the keys 1 to 9
+reveal immortal HANDS: int = 9;
+reveal immortal wearSlots = ["head", "body", "feet", "hand", "charm"];
+reveal immortal DAY = 720;         // seconds from one morning to the next
+
+reveal archetype Player {
+  x: number, y: number,            // in pixels, between the feet
+  level: int,
+  way: int,                        // DOWN, UP, RIGHT or LEFT
+  walked: number,                  // pixels, for the steps
+  moving: thuth,
+  health: number, most: number,
+  food: number,                    // 0 to 100
+  breath: number,                  // 0 to 100, for rolling and hitting
+  bag: Slot[],
+  hand: int,
+  worn: Slot[],
+  coins: int,
+  skills: tome<words, number>,     // what has been learned
+  effects: tome<words, number>,    // seconds that are left
+  hurt: number,                    // seconds in which nothing else can hurt
+  swing: number, swingLong: number, swingX: number, swingY: number, // the stroke that is going on
+  wait: number,                    // seconds until the next one
+  roll: number, rollX: number, rollY: number,
+  pushX: number, pushY: number,
+  bedX: number, bedY: number, bedLevel: int,
+  cold: number                     // rises in snow and heat; harm begins at 1
+}
+
+reveal archetype Mob {
+  id: int,
+  kind: words,
+  x: number, y: number, level: int,
+  way: int,
+  health: number,
+  mood: words,                     // "idle", "walk", "chase", "flee", "ready" (about to hit), "hit", "rest", "sleep"
+  time: number,                    // seconds left in that mood
+  goalX: number, goalY: number,
+  pushX: number, pushY: number,
+  hurt: number,                    // it is white for that long
+  walked: number,
+  angry: thuth,
+  slow: number,                    // seconds
+  spot: int,                       // the number of its spot, or -1 for those that roam
+  phase: int, turn: int,           // for bosses
+  tame: number                     // animals that got food
+}
+
+reveal archetype Person { id: words, x: number, y: number, way: int, walked: number, homeX: number, homeY: number, goalX: number, goalY: number, wait: number, talks: thuth, seen: thuth }
+
+reveal archetype Loose { item: words, count: int, x: number, y: number, level: int, age: number, fromX: number, fromY: number }
+reveal archetype Shot { kind: words, x: number, y: number, dx: number, dy: number, hurts: number, mine: thuth, left: number, level: int, effect: words }
+reveal archetype Spark { x: number, y: number, dx: number, dy: number, left: number, long: number, color: int, falls: number, size: int }
+reveal archetype Note { text: words, x: number, y: number, age: number, color: int }
+reveal archetype News { text: words, item: words, age: number }
+
+// A line in the water.
+reveal archetype Line { x: number, y: number, time: number, bites: thuth, out: thuth }
+
+reveal archetype Game {
+  world: World,
+  dice: Dice,
+  player: Player,
+  mobs: Mob[],
+  folk: Person[],
+  loose: Loose[],
+  shots: Shot[],
+  sparks: Spark[],
+  notes: Note[],
+  news: News[],
+  sounds: words[],                 // for the page to play
+  clock: number,                   // seconds since the first morning
+  time: number,                    // seconds since the game was opened
+  weather: words,                  // "clear", "rain", "snow", "storm" or "fog"
+  weatherLeft: number,
+  wet: number,                     // how strong it is, 0 to 1
+  flags: tome<words, number>,      // what has happened
+  quests: tome<words, words>,      // "open", "ready" or "done"
+  progress: tome<words, number>,   // of the goals of quests
+  kills: tome<words, number>,
+  made: tome<words, number>,       // what has been crafted
+  damage: tome<number, number>,    // of trees and rocks
+  fishing: Line,
+  shake: number,
+  fade: number, fadeText: words,   // the picture goes dark while one sleeps or falls
+  nextId: int,
+  wants: words,                    // what the menus should do: "talk:maren", "open", "craft", "travel" …
+  atX: int, atY: int,              // the tile that is meant
+  bump: number                     // the picture stands still for a moment after a hard hit
+}
+
+reveal ritual emptySlot(): Slot { give evoke Slot { item: "", count: 0 }; }
+
+reveal ritual newPlayer(x: number, y: number): Player {
+  give evoke Player {
+    x, y, level: SURFACE, way: 0, walked: 0, moving: no, health: 60, most: 60, food: 80, breath: 100, bag: range(BAG).map(_ => emptySlot()), hand: 0,
+    worn: wearSlots.map(_ => emptySlot()), coins: 0, skills: {}, effects: {}, hurt: 0, swing: 0, swingLong: 1, swingX: 0, swingY: 1, wait: 0,
+    roll: 0, rollX: 0, rollY: 0, pushX: 0, pushY: 0, bedX: x, bedY: y, bedLevel: SURFACE, cold: 0
+  };
+}
+
+reveal ritual newMob(g: Game, kind: words, level: int, x: number, y: number, spot: int): Mob {
+  g.nextId++;
+  give evoke Mob {
+    id: g.nextId, kind, x, y, level, way: 0, health: beasts[kind].health, mood: "idle", time: chanceOf(g.dice) * 2, goalX: x, goalY: y, pushX: 0, pushY: 0, hurt: 0,
+    walked: 0, angry: no, slow: 0, spot, phase: 0, turn: 0, tame: 0
+  };
+}
+
+reveal ritual noLine(): Line { give evoke Line { x: 0, y: 0, time: 0, bites: no, out: no }; }
+
+// ---- What one hears and sees ----
+
+reveal ritual sound(g: Game, name: words) { ask (g.sounds.length < 12 && !g.sounds.includes(name)) g.sounds.push(name); }
+// Quiet if it is far away.
+reveal ritual soundAt(g: Game, name: words, x: number, y: number) { ask (distance(x, y, g.player.x, g.player.y) < 230) sound(g, name); }
+
+reveal ritual tellNews(g: Game, text: words, item: words) {
+  ask (g.news.some(n => n.text === text && n.age < 3)) give;
+  g.news.push(evoke News { text, item, age: 0 });
+  ask (g.news.length > 7) g.news = g.news.slice(1, g.news.length);
+}
+
+reveal ritual note(g: Game, text: words, x: number, y: number, color: int) { g.notes.push(evoke Note { text, x, y, age: 0, color }); }
+
+reveal ritual burst(g: Game, x: number, y: number, many: int, color: int, wild: number) {
+  chant (immortal _ of range(many)) ask (g.sparks.length < 260) {
+    g.sparks.push(evoke Spark { x: x + around(g.dice, 4), y: y + around(g.dice, 4), dx: around(g.dice, wild), dy: around(g.dice, wild) - wild * 0.5, left: 0.3 + chanceOf(g.dice) * 0.4, long: 0.7, color, falls: 180, size: 1 + (chanceOf(g.dice) > 0.6 ? 1 : 0) });
+  }
+}
+
+// ---- Small questions ----
+
+reveal ritual distance(ax: number, ay: number, bx: number, by: number): number {
+  immortal dx = ax - bx;
+  immortal dy = ay - by;
+  give Math.sqrt(dx * dx + dy * dy);
+}
+
+reveal ritual hourOf(g: Game): number { give (g.clock / DAY * 24 + 6) % 24; } // the first morning begins at six
+reveal ritual dayOf(g: Game): int { give Math.floor((g.clock + DAY / 4) / DAY) + 1; }
+reveal ritual isNight(g: Game): thuth {
+  immortal h = hourOf(g);
+  give h >= 20.5 || h < 5;
+}
+
+reveal ritual flag(g: Game, name: words): number { give g.flags.get(name, 0); }
+reveal ritual setFlag(g: Game, name: words, value: number) { g.flags[name] = value; }
+
+// ---- Skills ----
+
+reveal immortal skillNames = ["Fighting", "Archery", "Mining", "Woodcraft", "Farming", "Fishing", "Crafting"];
+// The first level takes 20, the tenth 2000.
+reveal ritual skill(p: Player, name: words): int { give Math.floor(Math.sqrt(p.skills.get(name, 0) / 20)); }
+reveal ritual towardsNext(p: Player, name: words): number {
+  immortal has = p.skills.get(name, 0);
+  immortal l = skill(p, name);
+  give (has - l * l * 20) / ((l + 1) * (l + 1) * 20 - l * l * 20);
+}
+reveal ritual learn(g: Game, name: words, much: number) {
+  immortal before = skill(g.player, name);
+  g.player.skills[name] = g.player.skills.get(name, 0) + much;
+  immortal now = skill(g.player, name);
+  ask (now > before) {
+    tellNews(g, `${name} is now ${now}`, "");
+    note(g, `${name} +1`, g.player.x, g.player.y - 26, 0xf2c94e);
+    sound(g, "level");
+    ask (name === "Fighting") {
+      g.player.most += 4;
+      g.player.health += 4;
+    }
+  }
+}
+
+// ---- What works on the player: potions, and charms as long as they are worn ----
+
+reveal ritual under(p: Player, effect: words): thuth {
+  ask (p.effects.get(effect, 0) > 0) give yes;
+  chant (immortal s of p.worn) ask (s.item !== "" && itemOf(s.item).effect === effect) give yes;
+  give no;
+}
+
+reveal ritual armorOf(p: Player): number {
+  give p.worn.reduce((all, s) => all + (s.item === "" ? 0 : itemOf(s.item).armor), 0);
+}

@@ -1,0 +1,933 @@
+// Turns tokens into statements. Each ritual reads one part of the grammar and leaves the parser
+// behind it.
+
+summon { Fault, Trouble, failAt } from "../base/fault.rit";
+summon { hint } from "../base/text.rit";
+summon { Type, isFalse, isTrue, isType, nothing, readDate, readMoment, real, text, typeOf, whole } from "../base/values.rit";
+summon { Kind, Token, tokensOf } from "./tokens.rit";
+summon {
+  Action, AddColumn, Alter, Analyze, Apply, Ask, Begin, Between, Binary, Body, Bound, Case, Cast, Change, CheckRule, Column, ColumnDef, Commit, Conflict,
+  CreateIndex, CreateTable, CreateView, Cte, Delete, Differs, Drop, DropColumn, Edge, Exists, Explain, Expr, ForeignRule, Frame, InList, InQuery, Insert, IsNull,
+  IsTruth, Item, JoinKind, JoinRef, Literal, Match, Modify, Nested, Order, Param, PrimaryRule, Query, QueryRef, Reference, Release, RenameColumn, RenameTable,
+  Rollback, Rows, Rule, Savepoint, Scalar, Select, SeriesRef, Set, SetKind, SetOp, Show, Source, Statement, TableRef, Unary, UniqueRule, Vacuum, Verify, When, Window
+} from "./tree.rit";
+
+archetype Parser { tokens: Token[], at, depth }
+
+// Words that end a name that could go on without AS.
+immortal reserved: tome<words, thuth> = {};
+chant (immortal w of ("ALL AND AS ASC BETWEEN BY CASE CAST CHECK CONSTRAINT CREATE CROSS DEFAULT DELETE DESC DISTINCT DROP ELSE END EXCEPT EXISTS "
+  + "FALSE FOREIGN FROM FULL GLOB GROUP HAVING ILIKE IN INNER INSERT INTERSECT INTO IS JOIN LEFT LIKE LIMIT NATURAL NOT NULL OFFSET ON OR ORDER OUTER "
+  + "PRIMARY REFERENCES REGEXP RETURNING RIGHT SELECT SET TABLE THEN TRUE UNION UNIQUE UPDATE USING VALUES WHEN WHERE WINDOW WITH").split(" ")) reserved[w] = yes;
+
+immortal DEEPEST = 200; // of parentheses and the like, so that no text can exhaust the stack
+
+// ---- Looking at tokens ----
+
+ritual now(p: Parser): Token { give p.tokens[p.at]; }
+ritual ahead(p: Parser, n): Token { give p.tokens[Math.min(p.at + n, p.tokens.length - 1)]; }
+ritual sees(p: Parser, key: words): thuth { give now(p).key === key; }
+ritual seesMark(p: Parser, mark: words): thuth {
+  immortal t = now(p);
+  give t.kind === Kind.Mark && t.text === mark;
+}
+
+ritual take(p: Parser, key: words): thuth {
+  ask (!sees(p, key)) give no;
+  p.at++;
+  give yes;
+}
+ritual takeMark(p: Parser, mark: words): thuth {
+  ask (!seesMark(p, mark)) give no;
+  p.at++;
+  give yes;
+}
+// Two words in a row, or neither.
+ritual takeBoth(p: Parser, first: words, second: words): thuth {
+  ask (!sees(p, first) || ahead(p, 1).key !== second) give no;
+  p.at += 2;
+  give yes;
+}
+
+ritual named(t: Token): words {
+  divine (t.kind) {
+    Kind.End => give "the end";
+    Kind.Words => give `'${t.text}'`;
+    Kind.Param => give "a parameter";
+    else => give t.key !== "" ? t.key : `"${t.text}"`;
+  }
+}
+
+ritual expected(p: Parser, what: words) falters Fault {
+  immortal t = now(p);
+  failAt(Trouble.Syntax, `expected ${what} instead of ${named(t)}`, t.place);
+}
+ritual need(p: Parser, key: words) falters Fault { ask (!take(p, key)) expected(p, key); }
+ritual needMark(p: Parser, mark: words) falters Fault { ask (!takeMark(p, mark)) expected(p, `"${mark}"`); }
+
+ritual isName(t: Token): thuth { give t.kind === Kind.Quoted || t.kind === Kind.Name && !reserved.has(t.key); }
+
+ritual name(p: Parser, what: words): words falters Fault {
+  immortal t = now(p);
+  ask (!isName(t)) expected(p, what);
+  p.at++;
+  give t.text;
+}
+
+ritual names(p: Parser, what: words): words[] falters Fault {
+  needMark(p, "(");
+  immortal out = [name(p, what)];
+  chant (takeMark(p, ",")) out.push(name(p, what));
+  needMark(p, ")");
+  give out;
+}
+
+ritual deeper(p: Parser) falters Fault {
+  p.depth++;
+  ask (p.depth > DEEPEST) failAt(Trouble.Unsupported, `this is nested more than ${DEEPEST} times`, now(p).place);
+}
+
+// ---- Values ----
+
+ritual exprs(p: Parser): Expr[] falters Fault {
+  immortal out = [expr(p)];
+  chant (takeMark(p, ",")) out.push(expr(p));
+  give out;
+}
+
+reveal ritual expr(p: Parser): Expr falters Fault {
+  deeper(p);
+  mortal l = conjunction(p);
+  chant (sees(p, "OR")) {
+    immortal place = now(p).place;
+    p.at++;
+    l = evoke Binary { place, op: "OR", l, r: conjunction(p) };
+  }
+  p.depth--;
+  give l;
+}
+
+ritual conjunction(p: Parser): Expr falters Fault {
+  mortal l = negation(p);
+  chant (sees(p, "AND")) {
+    immortal place = now(p).place;
+    p.at++;
+    l = evoke Binary { place, op: "AND", l, r: negation(p) };
+  }
+  give l;
+}
+
+ritual negation(p: Parser): Expr falters Fault {
+  immortal place = now(p).place;
+  ask (!sees(p, "NOT")) give comparison(p);
+  p.at++;
+  deeper(p);
+  immortal x = negation(p);
+  p.depth--;
+  give evoke Unary { place, op: "NOT", x };
+}
+
+immortal comparisons = ["=", "<>", "<", "<=", ">", ">="];
+
+ritual comparison(p: Parser): Expr falters Fault {
+  mortal l = sum(p);
+  chant {
+    immortal t = now(p);
+    immortal place = t.place;
+    ask (t.kind === Kind.Mark && comparisons.includes(t.text)) {
+      p.at++;
+      l = evoke Binary { place, op: t.text, l, r: sum(p) };
+      continue;
+    }
+    ask (take(p, "IS")) {
+      l = afterIs(p, l, place);
+      continue;
+    }
+    ask (take(p, "ISNULL")) {
+      l = evoke IsNull { place, x: l, not: no };
+      continue;
+    }
+    ask (take(p, "NOTNULL")) {
+      l = evoke IsNull { place, x: l, not: yes };
+      continue;
+    }
+    immortal not = sees(p, "NOT") && ["BETWEEN", "IN", "LIKE", "ILIKE", "GLOB", "REGEXP"].includes(ahead(p, 1).key);
+    ask (not) p.at++;
+    ask (take(p, "BETWEEN")) {
+      immortal low = sum(p);
+      need(p, "AND");
+      l = evoke Between { place, x: l, low, high: sum(p), not };
+      continue;
+    }
+    ask (take(p, "IN")) {
+      l = afterIn(p, l, place, not);
+      continue;
+    }
+    immortal how = now(p).key;
+    ask (how === "LIKE" || how === "ILIKE" || how === "GLOB" || how === "REGEXP") {
+      p.at++;
+      immortal pattern = sum(p);
+      mortal escape: Expr? = void;
+      ask (take(p, "ESCAPE")) escape = sum(p);
+      l = evoke Match { place, how, x: l, pattern, escape, not };
+      continue;
+    }
+    give l;
+  }
+}
+
+ritual afterIs(p: Parser, x: Expr, place): Expr falters Fault {
+  immortal not = take(p, "NOT");
+  ask (take(p, "NULL")) give evoke IsNull { place, x, not };
+  ask (take(p, "TRUE")) give evoke IsTruth { place, x, wanted: yes, not };
+  ask (take(p, "FALSE")) give evoke IsTruth { place, x, wanted: no, not };
+  ask (take(p, "DISTINCT")) {
+    need(p, "FROM");
+    give evoke Differs { place, l: x, r: sum(p), not };
+  }
+  // SQLite allows IS for any two values
+  give evoke Differs { place, l: x, r: sum(p), not: !not };
+}
+
+ritual startsQuery(p: Parser): thuth {
+  mortal i = 0;
+  chant (ahead(p, i).kind === Kind.Mark && ahead(p, i).text === "(") i++;
+  give ["SELECT", "VALUES", "WITH"].includes(ahead(p, i).key);
+}
+
+ritual afterIn(p: Parser, x: Expr, place, not: thuth): Expr falters Fault {
+  needMark(p, "(");
+  ask (startsQuery(p)) {
+    immortal q = query(p);
+    needMark(p, ")");
+    give evoke InQuery { place, x, query: q, not };
+  }
+  ask (takeMark(p, ")")) give evoke InList { place, x, list: [], not };
+  immortal list = exprs(p);
+  needMark(p, ")");
+  give evoke InList { place, x, list, not };
+}
+
+ritual sum(p: Parser): Expr falters Fault {
+  mortal l = product(p);
+  chant {
+    immortal t = now(p);
+    ask (t.kind !== Kind.Mark || t.text !== "+" && t.text !== "-" && t.text !== "||") give l;
+    p.at++;
+    l = evoke Binary { place: t.place, op: t.text, l, r: product(p) };
+  }
+}
+
+ritual product(p: Parser): Expr falters Fault {
+  mortal l = signed(p);
+  chant {
+    immortal t = now(p);
+    ask (t.kind !== Kind.Mark || t.text !== "*" && t.text !== "/" && t.text !== "%") give l;
+    p.at++;
+    l = evoke Binary { place: t.place, op: t.text, l, r: signed(p) };
+  }
+}
+
+ritual signed(p: Parser): Expr falters Fault {
+  immortal place = now(p).place;
+  ask (takeMark(p, "+")) give signed(p);
+  ask (!takeMark(p, "-")) give withType(p, simple(p));
+  immortal t = now(p);
+  ask ((t.kind === Kind.Whole || t.kind === Kind.Real) && ahead(p, 1).text !== "::") {
+    p.at++;
+    give evoke Literal { place, value: t.kind === Kind.Whole ? whole(-t.num) : real(-t.num) };
+  }
+  deeper(p);
+  immortal x = signed(p);
+  p.depth--;
+  give evoke Unary { place, op: "-", x };
+}
+
+// x::type
+ritual withType(p: Parser, x: Expr): Expr falters Fault {
+  mortal out = x;
+  chant (seesMark(p, "::")) {
+    immortal place = now(p).place;
+    p.at++;
+    out = evoke Cast { place, x: out, to: typeName(p) };
+  }
+  give out;
+}
+
+ritual typeName(p: Parser): Type falters Fault {
+  immortal t = now(p);
+  ask (t.kind !== Kind.Name || !isType(t.text)) expected(p, "a type");
+  p.at++;
+  ask (t.key === "DOUBLE") take(p, "PRECISION");
+  // VARCHAR(20) and NUMERIC(10, 2) are read, but any length fits
+  ask (takeMark(p, "(")) {
+    do {
+      ask (now(p).kind !== Kind.Whole) expected(p, "a number");
+      p.at++;
+    } chant (takeMark(p, ","));
+    needMark(p, ")");
+  }
+  give typeOf(t.text);
+}
+
+ritual simple(p: Parser): Expr falters Fault {
+  immortal t = now(p);
+  immortal place = t.place;
+  divine (t.kind) {
+    Kind.Whole => { p.at++; give evoke Literal { place, value: whole(t.num) }; }
+    Kind.Real => { p.at++; give evoke Literal { place, value: real(t.num) }; }
+    Kind.Words => { p.at++; give evoke Literal { place, value: text(t.text) }; }
+    Kind.Param => { p.at++; give evoke Param { place, index: t.num, name: t.text }; }
+    Kind.Mark => {
+      ask (takeMark(p, "(")) {
+        ask (startsQuery(p)) {
+          immortal q = query(p);
+          needMark(p, ")");
+          give evoke Scalar { place, query: q };
+        }
+        immortal x = expr(p);
+        needMark(p, ")");
+        give x;
+      }
+    }
+    Kind.Name => {
+      divine (t.key) {
+        "NULL" => { p.at++; give evoke Literal { place, value: nothing }; }
+        "TRUE" => { p.at++; give evoke Literal { place, value: isTrue }; }
+        "FALSE" => { p.at++; give evoke Literal { place, value: isFalse }; }
+        "CASE" => give caseOf(p);
+        "CAST" => {
+          p.at++;
+          needMark(p, "(");
+          immortal x = expr(p);
+          need(p, "AS");
+          immortal to = typeName(p);
+          needMark(p, ")");
+          give evoke Cast { place, x, to };
+        }
+        "EXISTS" => {
+          p.at++;
+          needMark(p, "(");
+          immortal q = query(p);
+          needMark(p, ")");
+          give evoke Exists { place, query: q };
+        }
+        "DATE", "TIMESTAMP" => {
+          ask (ahead(p, 1).kind === Kind.Words) {
+            immortal s = ahead(p, 1).text;
+            immortal value = t.key === "DATE" ? readDate(s) : readMoment(s);
+            ask (value === void) failAt(Trouble.Mismatch, `"${s}" is not a valid ${t.key}`, ahead(p, 1).place);
+            p.at += 2;
+            give evoke Literal { place, value: value ?? nothing };
+          }
+        }
+        else => { }
+      }
+    }
+    else => { }
+  }
+  // LEFT and RIGHT are also functions
+  immortal isCall = ahead(p, 1).kind === Kind.Mark && ahead(p, 1).text === "(";
+  ask (!isName(t) && !(isCall && (t.key === "LEFT" || t.key === "RIGHT" || t.key === "GLOB"))) expected(p, "a value");
+  p.at++;
+  ask (isCall) give apply(p, t);
+  ask (takeMark(p, ".")) give evoke Column { place, table: t.text, name: name(p, "a column") };
+  give evoke Column { place, table: "", name: t.text };
+}
+
+ritual caseOf(p: Parser): Expr falters Fault {
+  immortal place = now(p).place;
+  p.at++;
+  mortal of_: Expr? = void;
+  ask (!sees(p, "WHEN")) of_ = expr(p);
+  immortal whens: When[] = [];
+  chant (take(p, "WHEN")) {
+    immortal cond = expr(p);
+    need(p, "THEN");
+    whens.push(evoke When { cond, then: expr(p) });
+  }
+  ask (whens.length === 0) expected(p, "WHEN");
+  mortal other: Expr? = void;
+  ask (take(p, "ELSE")) other = expr(p);
+  need(p, "END");
+  give evoke Case { place, of_, whens, other };
+}
+
+ritual apply(p: Parser, t: Token): Expr falters Fault {
+  needMark(p, "(");
+  immortal out = evoke Apply { place: t.place, name: t.text, args: [], star: no, distinct: no, filter: void, over: void };
+  ask (t.key === "EXTRACT" && now(p).kind === Kind.Name && ahead(p, 1).key === "FROM") { // EXTRACT(YEAR FROM x)
+    out.args = [evoke Literal { place: now(p).place, value: text(now(p).text) }];
+    p.at += 2;
+    out.args.push(expr(p));
+    needMark(p, ")");
+    give out;
+  }
+  ask (takeMark(p, "*")) out.star = yes;
+  else ask (!seesMark(p, ")")) {
+    out.distinct = take(p, "DISTINCT");
+    out.args = exprs(p);
+  }
+  needMark(p, ")");
+  ask (sees(p, "FILTER") && ahead(p, 1).text === "(") {
+    p.at += 2;
+    need(p, "WHERE");
+    out.filter = expr(p);
+    needMark(p, ")");
+  }
+  ask (sees(p, "OVER") && ahead(p, 1).text === "(") {
+    p.at += 2;
+    out.over = window(p);
+    needMark(p, ")");
+  }
+  give out;
+}
+
+ritual window(p: Parser): Window falters Fault {
+  immortal out = evoke Window { partition: [], order: [], frame: void };
+  ask (takeBoth(p, "PARTITION", "BY")) out.partition = exprs(p);
+  ask (takeBoth(p, "ORDER", "BY")) out.order = orders(p);
+  ask (sees(p, "ROWS") || sees(p, "RANGE")) {
+    immortal place = now(p).place;
+    immortal rows = sees(p, "ROWS");
+    p.at++;
+    immortal current = evoke Bound { edge: Edge.Current, by: 0 };
+    immortal both = take(p, "BETWEEN");
+    immortal from = bound(p);
+    mortal to = current;
+    ask (both) {
+      need(p, "AND");
+      to = bound(p);
+    }
+    ask (from.edge === Edge.End || to.edge === Edge.Start) failAt(Trouble.Syntax, "this frame ends before it starts", place);
+    ask (!rows && (from.by > 0 || to.by > 0)) failAt(Trouble.Unsupported, "RANGE works with UNBOUNDED and CURRENT ROW only; use ROWS", place);
+    out.frame = evoke Frame { rows, from, to };
+  }
+  give out;
+}
+
+ritual bound(p: Parser): Bound falters Fault {
+  ask (takeBoth(p, "CURRENT", "ROW")) give evoke Bound { edge: Edge.Current, by: 0 };
+  immortal unbounded = take(p, "UNBOUNDED");
+  mortal by = 0;
+  ask (!unbounded) {
+    immortal t = now(p);
+    ask (t.kind !== Kind.Whole) expected(p, "UNBOUNDED, CURRENT ROW or a number");
+    by = t.num;
+    p.at++;
+  }
+  ask (take(p, "PRECEDING")) give evoke Bound { edge: unbounded ? Edge.Start : Edge.Before, by };
+  need(p, "FOLLOWING");
+  give evoke Bound { edge: unbounded ? Edge.End : Edge.After, by };
+}
+
+// ---- Queries ----
+
+ritual orders(p: Parser): Order[] falters Fault {
+  immortal out: Order[] = [];
+  do {
+    immortal x = expr(p);
+    immortal down = take(p, "DESC");
+    ask (!down) take(p, "ASC");
+    mortal nullsFirst = !down; // nothing is less than everything else
+    ask (take(p, "NULLS")) {
+      nullsFirst = take(p, "FIRST");
+      ask (!nullsFirst) need(p, "LAST");
+    }
+    out.push(evoke Order { x, down, nullsFirst });
+  } chant (takeMark(p, ","));
+  give out;
+}
+
+reveal ritual query(p: Parser): Query falters Fault {
+  deeper(p);
+  immortal place = now(p).place;
+  immortal ctes: Cte[] = [];
+  mortal recursive = no;
+  ask (take(p, "WITH")) {
+    recursive = take(p, "RECURSIVE");
+    do {
+      immortal at = now(p).place;
+      immortal called = name(p, "a name");
+      immortal columns = seesMark(p, "(") ? names(p, "a column") : [];
+      need(p, "AS");
+      needMark(p, "(");
+      immortal inner = query(p);
+      needMark(p, ")");
+      ask (ctes.some(c => c.name === called)) failAt(Trouble.Exists, `there are two "${called}" in this WITH`, at);
+      ctes.push(evoke Cte { place: at, name: called, columns, query: inner });
+    } chant (takeMark(p, ","));
+  }
+  immortal body = union(p);
+  immortal out = evoke Query { place, recursive, ctes, body, order: [], limit: void, offset: void };
+  ask (takeBoth(p, "ORDER", "BY")) out.order = orders(p);
+  ask (take(p, "LIMIT")) {
+    ask (!take(p, "ALL")) out.limit = expr(p);
+  }
+  ask (take(p, "OFFSET")) {
+    out.offset = expr(p);
+    ask (!take(p, "ROWS")) take(p, "ROW");
+  }
+  p.depth--;
+  give out;
+}
+
+// INTERSECT binds tighter than UNION and EXCEPT.
+ritual union(p: Parser): Body falters Fault {
+  mortal l = intersection(p);
+  chant (sees(p, "UNION") || sees(p, "EXCEPT")) {
+    immortal place = now(p).place;
+    immortal kind = sees(p, "UNION") ? SetKind.Union : SetKind.Except;
+    p.at++;
+    immortal all = take(p, "ALL");
+    ask (!all) take(p, "DISTINCT");
+    l = evoke SetOp { place, kind, all, l, r: intersection(p) };
+  }
+  give l;
+}
+
+ritual intersection(p: Parser): Body falters Fault {
+  mortal l = body(p);
+  chant (sees(p, "INTERSECT")) {
+    immortal place = now(p).place;
+    p.at++;
+    immortal all = take(p, "ALL");
+    ask (!all) take(p, "DISTINCT");
+    l = evoke SetOp { place, kind: SetKind.Intersect, all, l, r: body(p) };
+  }
+  give l;
+}
+
+ritual body(p: Parser): Body falters Fault {
+  immortal place = now(p).place;
+  ask (takeMark(p, "(")) {
+    immortal q = query(p);
+    needMark(p, ")");
+    give evoke Nested { place, query: q };
+  }
+  ask (take(p, "VALUES")) {
+    immortal rows: Expr[][] = [];
+    do {
+      immortal at = now(p).place;
+      needMark(p, "(");
+      immortal row = exprs(p);
+      needMark(p, ")");
+      ask (rows.length > 0 && row.length !== rows[0].length) failAt(Trouble.Syntax, `this row has ${row.length} values, and the first one has ${rows[0].length}`, at);
+      rows.push(row);
+    } chant (takeMark(p, ","));
+    give evoke Rows { place, rows };
+  }
+  need(p, "SELECT");
+  immortal out = evoke Select { place, distinct: take(p, "DISTINCT"), items: [], from: void, where: void, group: [], having: void };
+  ask (!out.distinct) take(p, "ALL");
+  out.items = items(p);
+  ask (take(p, "FROM")) out.from = source(p);
+  ask (take(p, "WHERE")) out.where = expr(p);
+  ask (takeBoth(p, "GROUP", "BY")) out.group = exprs(p);
+  ask (take(p, "HAVING")) out.having = expr(p);
+  give out;
+}
+
+ritual items(p: Parser): Item[] falters Fault {
+  immortal out: Item[] = [];
+  do {
+    immortal t = now(p);
+    immortal place = t.place;
+    ask (takeMark(p, "*")) {
+      out.push(evoke Item { place, x: void, table: "", name: "" });
+      continue;
+    }
+    ask (isName(t) && ahead(p, 1).text === "." && ahead(p, 2).kind === Kind.Mark && ahead(p, 2).text === "*") {
+      p.at += 3;
+      out.push(evoke Item { place, x: void, table: t.text, name: "" });
+      continue;
+    }
+    immortal x = expr(p);
+    mortal called = "";
+    ask (take(p, "AS")) called = name(p, "a name");
+    else ask (isName(now(p))) called = name(p, "a name");
+    out.push(evoke Item { place, x, table: "", name: called });
+  } chant (takeMark(p, ","));
+  give out;
+}
+
+ritual alias(p: Parser): words falters Fault {
+  ask (take(p, "AS")) give name(p, "a name");
+  give isName(now(p)) ? name(p, "a name") : "";
+}
+
+ritual source(p: Parser): Source falters Fault {
+  mortal l = joined(p);
+  chant (seesMark(p, ",")) {
+    immortal place = now(p).place;
+    p.at++;
+    l = evoke JoinRef { place, kind: JoinKind.Cross, l, r: joined(p), on: void, using: [], natural: no };
+  }
+  give l;
+}
+
+ritual joined(p: Parser): Source falters Fault {
+  mortal l = one(p);
+  chant {
+    immortal place = now(p).place;
+    immortal natural = take(p, "NATURAL");
+    mortal kind = JoinKind.Inner;
+    ask (take(p, "CROSS")) kind = JoinKind.Cross;
+    else ask (take(p, "LEFT")) kind = JoinKind.Left;
+    else ask (take(p, "RIGHT")) kind = JoinKind.Right;
+    else ask (take(p, "FULL")) kind = JoinKind.Full;
+    else ask (!take(p, "INNER") && !natural && !sees(p, "JOIN")) give l;
+    ask (kind !== JoinKind.Inner && kind !== JoinKind.Cross) take(p, "OUTER");
+    need(p, "JOIN");
+    immortal r = one(p);
+    immortal j = evoke JoinRef { place, kind, l, r, on: void, using: [], natural };
+    ask (kind !== JoinKind.Cross && !natural) {
+      ask (take(p, "USING")) j.using = names(p, "a column");
+      else {
+        need(p, "ON");
+        j.on = expr(p);
+      }
+    }
+    l = j;
+  }
+}
+
+ritual one(p: Parser): Source falters Fault {
+  immortal t = now(p);
+  immortal place = t.place;
+  ask (takeMark(p, "(")) {
+    ask (!startsQuery(p)) {
+      deeper(p);
+      immortal inside = source(p);
+      p.depth--;
+      needMark(p, ")");
+      give inside;
+    }
+    immortal q = query(p);
+    needMark(p, ")");
+    immortal called = alias(p);
+    immortal columns = called !== "" && seesMark(p, "(") ? names(p, "a column") : [];
+    give evoke QueryRef { place, query: q, alias: called, columns };
+  }
+  ask (t.key === "GENERATE_SERIES" && ahead(p, 1).text === "(") {
+    p.at += 2;
+    immortal args = exprs(p);
+    needMark(p, ")");
+    ask (args.length < 2 || args.length > 3) failAt(Trouble.Syntax, "generate_series takes a start, an end and perhaps a step", place);
+    immortal called = alias(p);
+    mortal column = called === "" ? "value" : called;
+    ask (called !== "" && seesMark(p, "(")) column = names(p, "a column")[0];
+    give evoke SeriesRef { place, args, alias: called === "" ? "generate_series" : called, column };
+  }
+  immortal called = name(p, "a table");
+  immortal other = alias(p);
+  give evoke TableRef { place, name: called, alias: other === "" ? called : other };
+}
+
+// ---- Tables ----
+
+ritual ifNotExists(p: Parser): thuth falters Fault {
+  ask (!take(p, "IF")) give no;
+  need(p, "NOT");
+  need(p, "EXISTS");
+  give yes;
+}
+ritual ifExists(p: Parser): thuth falters Fault {
+  ask (!take(p, "IF")) give no;
+  need(p, "EXISTS");
+  give yes;
+}
+
+ritual action(p: Parser): Action falters Fault {
+  ask (take(p, "CASCADE")) give Action.Cascade;
+  ask (take(p, "RESTRICT")) give Action.Refuse;
+  ask (takeBoth(p, "NO", "ACTION")) give Action.Refuse;
+  need(p, "SET");
+  ask (take(p, "NULL")) give Action.SetNull;
+  need(p, "DEFAULT");
+  give Action.SetDefault;
+}
+
+ritual reference(p: Parser): Reference falters Fault {
+  immortal out = evoke Reference { table: name(p, "a table"), columns: [], onDelete: Action.Refuse, onUpdate: Action.Refuse };
+  ask (seesMark(p, "(")) out.columns = names(p, "a column");
+  chant (take(p, "ON")) {
+    ask (take(p, "DELETE")) out.onDelete = action(p);
+    else {
+      need(p, "UPDATE");
+      out.onUpdate = action(p);
+    }
+  }
+  give out;
+}
+
+ritual columnDef(p: Parser): ColumnDef falters Fault {
+  immortal place = now(p).place;
+  immortal called = name(p, "a column");
+  immortal isSerial = sees(p, "SERIAL");
+  immortal out = evoke ColumnDef {
+    place, name: called, type: typeName(p), notNull: no, primary: no, unique: no, counts: isSerial, initial: void, check: void, refers: void
+  };
+  chant {
+    ask (take(p, "CONSTRAINT")) name(p, "a name");
+    ask (take(p, "NOT")) {
+      need(p, "NULL");
+      out.notNull = yes;
+    } else ask (take(p, "NULL")) out.notNull = no;
+    else ask (take(p, "PRIMARY")) {
+      need(p, "KEY");
+      out.primary = yes;
+      ask (take(p, "AUTOINCREMENT")) out.counts = yes;
+    } else ask (take(p, "AUTOINCREMENT")) out.counts = yes;
+    else ask (take(p, "UNIQUE")) out.unique = yes;
+    else ask (take(p, "DEFAULT")) {
+      out.initial = sum(p);
+    } else ask (take(p, "CHECK")) {
+      needMark(p, "(");
+      out.check = expr(p);
+      needMark(p, ")");
+    } else ask (take(p, "REFERENCES")) out.refers = reference(p);
+    else give out;
+  }
+}
+
+ritual rule(p: Parser): Rule falters Fault {
+  immortal called = take(p, "CONSTRAINT") ? name(p, "a name") : "";
+  ask (take(p, "PRIMARY")) {
+    need(p, "KEY");
+    give evoke PrimaryRule { name: called, columns: names(p, "a column") };
+  }
+  ask (take(p, "UNIQUE")) give evoke UniqueRule { name: called, columns: names(p, "a column") };
+  ask (take(p, "CHECK")) {
+    needMark(p, "(");
+    immortal x = expr(p);
+    needMark(p, ")");
+    give evoke CheckRule { name: called, x };
+  }
+  need(p, "FOREIGN");
+  need(p, "KEY");
+  immortal columns = names(p, "a column");
+  need(p, "REFERENCES");
+  give evoke ForeignRule { name: called, columns, refers: reference(p) };
+}
+
+ritual create(p: Parser): Statement falters Fault {
+  immortal place = now(p).place;
+  p.at++;
+  immortal replace = takeBoth(p, "OR", "REPLACE");
+  ask (take(p, "VIEW")) {
+    immortal called = name(p, "a name");
+    immortal columns = seesMark(p, "(") ? names(p, "a column") : [];
+    need(p, "AS");
+    give evoke CreateView { place, name: called, columns, query: query(p), replace };
+  }
+  ask (replace) expected(p, "VIEW");
+  immortal unique = take(p, "UNIQUE");
+  ask (take(p, "INDEX")) {
+    immortal ifMissing = ifNotExists(p);
+    immortal called = sees(p, "ON") ? "" : name(p, "a name");
+    need(p, "ON");
+    immortal table = name(p, "a table");
+    give evoke CreateIndex { place, name: called, table, columns: names(p, "a column"), unique, ifMissing };
+  }
+  ask (unique) expected(p, "INDEX");
+  ask (!take(p, "TABLE")) expected(p, "TABLE, INDEX or VIEW");
+  immortal ifMissing = ifNotExists(p);
+  immortal out = evoke CreateTable { place, name: name(p, "a name"), columns: [], rules: [], ifMissing, query: void };
+  ask (take(p, "AS")) {
+    out.query = query(p);
+    give out;
+  }
+  needMark(p, "(");
+  do {
+    ask (["CONSTRAINT", "PRIMARY", "UNIQUE", "CHECK", "FOREIGN"].includes(now(p).key)) out.rules.push(rule(p));
+    else out.columns.push(columnDef(p));
+  } chant (takeMark(p, ","));
+  needMark(p, ")");
+  give out;
+}
+
+ritual alter(p: Parser): Statement falters Fault {
+  immortal place = now(p).place;
+  p.at++;
+  need(p, "TABLE");
+  immortal table = name(p, "a table");
+  ask (take(p, "ADD")) {
+    take(p, "COLUMN");
+    give evoke Alter { place, table, change: evoke AddColumn { column: columnDef(p) } };
+  }
+  ask (take(p, "DROP")) {
+    take(p, "COLUMN");
+    immortal at = now(p).place;
+    give evoke Alter { place, table, change: evoke DropColumn { place: at, name: name(p, "a column") } };
+  }
+  need(p, "RENAME");
+  ask (take(p, "TO")) give evoke Alter { place, table, change: evoke RenameTable { to: name(p, "a name") } };
+  take(p, "COLUMN");
+  immortal at = now(p).place;
+  immortal from = name(p, "a column");
+  need(p, "TO");
+  give evoke Alter { place, table, change: evoke RenameColumn { place: at, from, to: name(p, "a name") } };
+}
+
+// ---- Changes ----
+
+ritual sets(p: Parser): Set[] falters Fault {
+  need(p, "SET");
+  immortal out: Set[] = [];
+  do {
+    immortal place = now(p).place;
+    immortal column = name(p, "a column");
+    needMark(p, "=");
+    ask (out.some(s => s.column === column)) failAt(Trouble.Syntax, `"${column}" is set twice`, place);
+    out.push(evoke Set { place, column, x: expr(p) });
+  } chant (takeMark(p, ","));
+  give out;
+}
+
+ritual returning(p: Parser): Item[] falters Fault { give take(p, "RETURNING") ? items(p) : []; }
+
+ritual insert(p: Parser): Statement falters Fault {
+  immortal place = now(p).place;
+  p.at++;
+  need(p, "INTO");
+  immortal out = evoke Insert { place, table: name(p, "a table"), columns: [], query: void, conflict: void, returning: [] };
+  ask (seesMark(p, "(") && !startsQuery(p)) out.columns = names(p, "a column");
+  ask (!takeBoth(p, "DEFAULT", "VALUES")) out.query = query(p);
+  ask (take(p, "ON")) {
+    need(p, "CONFLICT");
+    immortal c = evoke Conflict { columns: seesMark(p, "(") ? names(p, "a column") : [], sets: [], where: void };
+    need(p, "DO");
+    ask (!take(p, "NOTHING")) {
+      ask (c.columns.length === 0) failAt(Trouble.Syntax, "DO UPDATE needs the columns after ON CONFLICT", now(p).place);
+      need(p, "UPDATE");
+      c.sets = sets(p);
+      ask (take(p, "WHERE")) c.where = expr(p);
+    }
+    out.conflict = c;
+  }
+  out.returning = returning(p);
+  give out;
+}
+
+ritual modify(p: Parser): Statement falters Fault {
+  immortal place = now(p).place;
+  p.at++;
+  immortal table = name(p, "a table");
+  immortal called = alias(p);
+  immortal out = evoke Modify { place, table, alias: called === "" ? table : called, sets: sets(p), from: void, where: void, returning: [] };
+  ask (take(p, "FROM")) out.from = source(p);
+  ask (take(p, "WHERE")) out.where = expr(p);
+  out.returning = returning(p);
+  give out;
+}
+
+ritual remove(p: Parser): Statement falters Fault {
+  immortal place = now(p).place;
+  p.at++;
+  need(p, "FROM");
+  immortal table = name(p, "a table");
+  immortal called = alias(p);
+  immortal out = evoke Delete { place, table, alias: called === "" ? table : called, where: void, returning: [] };
+  ask (take(p, "WHERE")) out.where = expr(p);
+  out.returning = returning(p);
+  give out;
+}
+
+// ---- Statements ----
+
+immortal starts = [
+  "SELECT", "INSERT", "UPDATE", "DELETE", "CREATE", "DROP", "ALTER", "WITH", "VALUES", "EXPLAIN", "BEGIN", "COMMIT", "ROLLBACK", "SAVEPOINT",
+  "RELEASE", "ANALYZE", "VACUUM", "CHECK", "SHOW",
+];
+
+ritual statement(p: Parser): Statement falters Fault {
+  immortal t = now(p);
+  immortal place = t.place;
+  ask (startsQuery(p)) give evoke Ask { place, query: query(p) };
+  divine (t.key) {
+    "INSERT" => give insert(p);
+    "UPDATE" => give modify(p);
+    "DELETE" => give remove(p);
+    "CREATE" => give create(p);
+    "ALTER" => give alter(p);
+    "DROP" => {
+      p.at++;
+      immortal what = now(p).key;
+      ask (!["TABLE", "INDEX", "VIEW"].includes(what)) expected(p, "TABLE, INDEX or VIEW");
+      p.at++;
+      immortal ifThere = ifExists(p);
+      immortal at = now(p).place;
+      give evoke Drop { place: at, what, name: name(p, "a name"), ifThere };
+    }
+    "EXPLAIN" => {
+      p.at++;
+      immortal run = take(p, "ANALYZE");
+      give evoke Explain { place, run, query: query(p) };
+    }
+    "BEGIN" => {
+      p.at++;
+      take(p, "TRANSACTION");
+      immortal readOnly = takeBoth(p, "READ", "ONLY");
+      give evoke Begin { place, readOnly };
+    }
+    "COMMIT", "END" => {
+      p.at++;
+      take(p, "TRANSACTION");
+      give evoke Commit { place };
+    }
+    "ROLLBACK" => {
+      p.at++;
+      take(p, "TRANSACTION");
+      ask (!take(p, "TO")) give evoke Rollback { place, to: "" };
+      take(p, "SAVEPOINT");
+      give evoke Rollback { place, to: name(p, "a savepoint") };
+    }
+    "SAVEPOINT" => { p.at++; give evoke Savepoint { place, name: name(p, "a name") }; }
+    "RELEASE" => {
+      p.at++;
+      take(p, "SAVEPOINT");
+      give evoke Release { place, name: name(p, "a savepoint") };
+    }
+    "ANALYZE" => { p.at++; give evoke Analyze { place, table: isName(now(p)) ? name(p, "a table") : "" }; }
+    "VACUUM" => { p.at++; give evoke Vacuum { place }; }
+    "CHECK" => { p.at++; need(p, "DATABASE"); give evoke Verify { place }; }
+    "SHOW" => {
+      p.at++;
+      immortal what = now(p).key;
+      ask (!["TABLES", "VIEWS", "INDEXES", "COLUMNS", "CREATE"].includes(what)) expected(p, "TABLES, VIEWS, INDEXES, COLUMNS or CREATE");
+      p.at++;
+      ask (what === "COLUMNS") need(p, "FROM");
+      give evoke Show { place, what, name: what === "COLUMNS" || what === "CREATE" ? name(p, "a table") : "" };
+    }
+    else => { }
+  }
+  failAt(Trouble.Syntax, `a statement cannot start with ${named(t)}${t.key === "" ? "" : hint(t.key, starts)}`, place);
+  give evoke Commit { place };
+}
+
+// One statement with its text, for messages and for the catalog.
+reveal archetype Parsed { statement: Statement, sql: words, params }
+
+// Reads statements that are separated by ";".
+reveal ritual parse(sql: words): Parsed[] falters Fault {
+  immortal p = evoke Parser { tokens: tokensOf(sql), at: 0, depth: 0 };
+  immortal out: Parsed[] = [];
+  chant {
+    chant (takeMark(p, ";")) { }
+    ask (now(p).kind === Kind.End) give out;
+    immortal first = p.at;
+    immortal s = statement(p);
+    ask (now(p).kind !== Kind.End && !seesMark(p, ";")) expected(p, "\";\" or the end");
+    immortal used = p.tokens.slice(first, p.at);
+    immortal params = used.reduce((most, t) => t.kind === Kind.Param ? Math.max(most, t.num) : most, 0);
+    out.push(evoke Parsed { statement: s, sql: sql.substring(now(p).place > 0 ? used[0].place : 0, used[used.length - 1].end), params });
+  }
+}
+
+reveal ritual parseExpr(sql: words): Expr falters Fault {
+  immortal p = evoke Parser { tokens: tokensOf(sql), at: 0, depth: 0 };
+  immortal x = expr(p);
+  ask (now(p).kind !== Kind.End) expected(p, "the end");
+  give x;
+}

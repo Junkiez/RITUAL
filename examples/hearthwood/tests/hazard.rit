@@ -1,0 +1,89 @@
+// Somebody who has no idea what they are doing: random keys and clicks for a long time. Nothing may break.
+
+summon { check, finish, same } from "./check.rit";
+summon { newInput, release, sane } from "./hands.rit";
+summon { Dice, chanceOf, happens, newDice, pick, roll } from "../base/random.rit";
+summon { takeKey } from "../base/input.rit";
+summon { newScreen } from "../art/sprite.rit";
+summon { items } from "../data/items.rit";
+summon { villagers } from "../data/people.rit";
+summon { quests } from "../data/quests.rit";
+summon { CAVES, DEPTHS, SIZE, keyOf, middleX, middleY, placeOf } from "../world/world.rit";
+summon { Game, emptySlot } from "../play/state.rit";
+summon { advance, newGame } from "../play/game.rit";
+summon { countOf, gain } from "../play/bag.rit";
+summon { accept } from "../play/quests.rit";
+summon { load, save } from "../play/save.rit";
+summon { tuneFor } from "../play/tune.rit";
+summon { drawFade, drawHud } from "../ui/hud.rit";
+summon { cameraOf, drawScene } from "../ui/scene.rit";
+summon { Menu, closeMenu, drawMenu, hear, menuKeys, newMenu, talkTo } from "../ui/menus.rit";
+
+immortal d = newDice(77);
+immortal i = newInput();
+immortal to = newScreen(480, 270);
+immortal keys = ["w", "a", "s", "d", "e", " ", "shift", "tab", "m", "j", "h", "escape", "1", "2", "3", "4", "5", "6", "7", "8", "9", "enter", "backspace", "r", "x"];
+
+
+// ---- Playing ----
+
+ritual wild(seed: int, seconds: int) {
+  immortal g = newGame(seed);
+  immortal m = newMenu();
+  chant (immortal _ of range(25)) gain(g, pick(d, items.keys()), 1 + roll(d, 20));
+  chant (immortal q of quests) ask (happens(d, 0.3)) accept(g, q);
+  mortal wrong = "";
+  mortal opened: tome<words, thuth> = {};
+  chant (immortal n of range(seconds * 30)) {
+    // a key is held for a while
+    ask (n % 20 === 0) {
+      release(i);
+      chant (immortal _ of range(roll(d, 3))) {
+        immortal k = pick(d, keys);
+        i.held[k] = yes;
+        i.typed.push(k);
+      }
+      i.x = roll(d, 480);
+      i.y = roll(d, 270);
+      i.clicked = happens(d, 0.6);
+      i.down = i.clicked;
+      i.otherClicked = happens(d, 0.3);
+      i.wheel = roll(d, 3) - 1;
+    }
+    // and now and then one is somewhere else
+    ask (n % 600 === 599) {
+      immortal p = pick(d, g.world.places);
+      g.player.x = middleX(p) * 16 + 8;
+      g.player.y = middleY(p) * 16 + 8;
+      g.player.level = p.level;
+      g.clock += roll(d, 700);
+    }
+    menuKeys(g, m, i);
+    ask (m.open === "") {
+      immortal c = cameraOf(g, 480, 270);
+      advance(g, i, i.x + c.x, i.y + c.y, 1 / 30);
+      hear(g, m);
+    }
+    ask (m.open !== "") opened[m.open] = yes;
+    ask (m.open !== "" || n % 40 === 0) {
+      ask (n % 10 === 0 || m.open !== "" && i.clicked) {
+        drawScene(to, g, i.x, i.y, m.open !== "");
+        drawHud(to, g, i);
+        drawFade(to, g);
+        tuneFor(g);
+      }
+      ask (n % 5 === 0) drawMenu(to, g, m, i, 1 / 6);
+    }
+    ask (wrong === "") wrong = sane(g);
+    ask (n % 1800 === 1799) {
+      immortal b = load(save(g)) salvage (why) { check(why, no); give; };
+      same("the saved position", `${Math.round(b.player.x * 10)} ${Math.round(b.player.y * 10)}`, `${Math.round(g.player.x * 10)} ${Math.round(g.player.y * 10)}`);
+    }
+  }
+  same(`world ${seed} stays sane`, wrong, "");
+  tell(`world ${seed}: opened ${opened.keys().join(", ")}; at ${Math.round(g.player.x)} ${Math.round(g.player.y)}, ${g.mobs.length} creatures`);
+}
+wild(21, 80);
+wild(22, 80);
+
+finish("hazard");

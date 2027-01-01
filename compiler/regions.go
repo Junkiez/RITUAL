@@ -28,9 +28,10 @@ import (
 //
 // Loops can be nested, also through calls. Each has a record, [previous record]
 // [floor] [limit], and regionHead refers to the innermost one. It may refer to a
-// loop that was left early; that only keeps too much. The loader and package host
-// clear it when nothing runs, because then objects move. When they have run other
-// rituals in the middle of a loop, they raise all floors.
+// loop that was left early, until the loop around it takes its next step; that only
+// keeps too much. The loader and package host clear it when nothing runs, because
+// then objects move. When they have run other rituals in the middle of a loop, they
+// raise all floors.
 
 const (
 	regionHead  = 48
@@ -148,6 +149,11 @@ func (g *generator) sweep(r *region) {
 	if r == nil {
 		return
 	}
+	// Rituals that this step has called may have left their loops early. Without
+	// this, there would be more and more of those, and "escape" looks at all.
+	g.op("i32.const", 0)
+	g.op("local.get", r.record)
+	g.op("i32.store", regionHead)
 	if !regionsAlways {
 		g.op("global.get", 0)
 		g.op("local.get", r.record)

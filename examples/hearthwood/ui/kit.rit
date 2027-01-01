@@ -1,0 +1,158 @@
+// Boxes, buttons, bars and items: what all menus are made of. A button is drawn and asked at the same time.
+
+summon { Input, takeClick } from "../base/input.rit";
+summon { Screen, Sprite, box, frame, newSprite, pixel, put, setPixel } from "../art/sprite.rit";
+summon { INK, rgb } from "../art/palette.rit";
+summon { LINE, paragraph, textWide, wrap, write, writeMiddle, writeOver, writeRight } from "../art/font.rit";
+summon { icon } from "../art/icons.rit";
+summon { itemOf } from "../data/items.rit";
+summon { thingCode } from "../data/things.rit";
+summon { pictureOf } from "./view.rit";
+summon { Slot } from "../world/world.rit";
+
+reveal immortal CREAM = rgb(0xf4efe2);
+reveal immortal DIM = rgb(0xa89cb0);
+reveal immortal GOLD = rgb(0xf2c94e);
+reveal immortal RED = rgb(0xf08a7a);
+reveal immortal GREEN = rgb(0xa3cf5c);
+reveal immortal BLUE = rgb(0x8fbdf0);
+immortal FILL = rgb(0x2b2336);
+immortal DEEP = rgb(0x1f1928);
+immortal EDGE = rgb(0x8a5a3a);
+immortal SHINE = rgb(0xc99a66);
+immortal HOVER = rgb(0x4a3c58);
+
+reveal immortal CELL: int = 20; // the size of a slot
+
+reveal ritual over(i: Input, x: int, y: int, wide: int, high: int): thuth { give i.x >= x && i.y >= y && i.x < x + wide && i.y < y + high; }
+
+reveal ritual panel(to: Screen, x: int, y: int, wide: int, high: int) {
+  box(to, x + 2, y + 3, wide, high, float4(0, 0, 0, 0.35));
+  box(to, x, y, wide, high, INK);
+  box(to, x + 1, y + 1, wide - 2, high - 2, EDGE);
+  box(to, x + 1, y + 1, wide - 2, 1, SHINE);
+  box(to, x + 2, y + 2, wide - 4, high - 4, INK);
+  box(to, x + 3, y + 3, wide - 6, high - 6, FILL);
+  chant (immortal i of range(4)) {
+    immortal cx: int = i % 2 === 0 ? x : x + wide - 3;
+    immortal cy: int = i < 2 ? y : y + high - 3;
+    box(to, cx, cy, 3, 3, INK);
+    box(to, cx + 1, cy + 1, 1, 1, GOLD);
+  }
+}
+
+reveal ritual headline(to: Screen, text: words, x: int, y: int, wide: int) {
+  immortal long = textWide(text) + 16;
+  immortal left: int = x + (wide - long >> 1);
+  box(to, left, y - 5, long, 13, INK);
+  box(to, left + 1, y - 4, long - 2, 11, EDGE);
+  box(to, left + 1, y - 4, long - 2, 1, SHINE);
+  writeMiddle(to, text, x + (wide >> 1), y - 2, CREAM);
+}
+
+// Whether it was clicked just now.
+reveal ritual button(to: Screen, i: Input, text: words, x: int, y: int, wide: int, able: thuth): thuth {
+  immortal hot = able && over(i, x, y, wide, 14);
+  box(to, x, y, wide, 14, INK);
+  box(to, x + 1, y + 1, wide - 2, 12, hot ? SHINE : able ? EDGE : rgb(0x4b4556));
+  box(to, x + 1, y + 1, wide - 2, 1, hot ? CREAM : able ? SHINE : rgb(0x6c6078));
+  writeMiddle(to, text, x + (wide >> 1), y + 4, able ? CREAM : DIM);
+  give hot && takeClick(i);
+}
+
+// A row of a list.
+reveal ritual row(to: Screen, i: Input, x: int, y: int, wide: int, high: int, chosen: thuth): thuth {
+  immortal hot = over(i, x, y, wide, high);
+  ask (chosen || hot) box(to, x, y, wide, high, chosen ? rgb(0x5a4668) : HOVER);
+  give hot && takeClick(i);
+}
+
+reveal ritual tab(to: Screen, i: Input, text: words, x: int, y: int, wide: int, chosen: thuth): thuth {
+  box(to, x, y, wide, 13, INK);
+  box(to, x + 1, y + 1, wide - 2, chosen ? 12 : 11, chosen ? EDGE : over(i, x, y, wide, 13) ? HOVER : DEEP);
+  writeMiddle(to, text, x + (wide >> 1), y + 4, chosen ? CREAM : DIM);
+  give over(i, x, y, wide, 13) && takeClick(i);
+}
+
+reveal ritual bar(to: Screen, x: int, y: int, wide: int, high: int, share: number, light: int, dark: int) {
+  box(to, x, y, wide, high, INK);
+  box(to, x + 1, y + 1, wide - 2, high - 2, rgb(0x3a3046));
+  immortal full: int = Math.round((wide - 2) * Math.max(0, Math.min(1, share)));
+  box(to, x + 1, y + 1, full, high - 2, rgb(dark));
+  box(to, x + 1, y + 1, full, Math.max(1, high - 2 >> 1), rgb(light));
+}
+
+// ---- Items ----
+
+immortal small: tome<words, Sprite> = {};
+
+// What it looks like in a bag: at most 16 pixels wide and high.
+reveal ritual itemArt(id: words): Sprite {
+  ask (small.has(id)) give small[id];
+  immortal i = itemOf(id);
+  mortal s = i.icon === "thing" ? pictureOf(thingCode(i.places)) : icon(i.icon, i.metal);
+  ask (s.wide > 16 || s.high > 16) {
+    immortal cut = newSprite(Math.min(16, s.wide), 16);
+    immortal shift: int = s.wide - cut.wide >> 1;
+    chant (mortal y: int = 0; y < 16; y++) chant (mortal x: int = 0; x < cut.wide; x++) setPixel(cut, x, y, pixel(s, x + shift, y + Math.max(0, s.high - 16)));
+    s = cut;
+  }
+  small[id] = s;
+  give s;
+}
+
+reveal ritual drawItem(to: Screen, id: words, count: int, x: int, y: int) {
+  ask (id === "") give;
+  immortal s = itemArt(id);
+  put(to, s, x + (CELL - s.wide >> 1), y + (CELL - s.high >> 1));
+  ask (count > 1) {
+    immortal text = `${count}`;
+    writeOver(to, text, x + CELL - 1 - textWide(text), y + CELL - 8, CREAM);
+  }
+}
+
+reveal ritual slotBox(to: Screen, x: int, y: int, hot: thuth, chosen: thuth) {
+  box(to, x, y, CELL, CELL, INK);
+  box(to, x + 1, y + 1, CELL - 2, CELL - 2, chosen ? GOLD : rgb(0x54465f));
+  box(to, x + 2, y + 2, CELL - 4, CELL - 4, hot ? HOVER : DEEP);
+}
+
+// ---- Words next to the mouse ----
+
+reveal archetype Tip { title: words, lines: words[] }
+
+reveal ritual tipFor(id: words): Tip {
+  immortal i = itemOf(id);
+  immortal lines: words[] = [];
+  ask (i.kind === "weapon") lines.push(`Damage ${Math.round(i.power)}, ${Math.round(10 / i.every) / 10} a second`);
+  ask (i.kind === "tool" && (i.tool === "axe" || i.tool === "pick")) lines.push(`Strength ${i.tier}, damage ${Math.round(i.power * 0.7)}`);
+  ask (i.kind === "bow") lines.push(`Damage ${Math.round(i.power)} and that of the arrow`);
+  ask (i.kind === "ammo") lines.push(`Damage ${Math.round(i.power)}`);
+  ask (i.armor > 0) lines.push(`Armor ${Math.round(i.armor * 10) / 10}`);
+  ask (i.food > 0) lines.push(`Food ${Math.round(i.food)}`);
+  ask (i.heals !== 0) lines.push(i.heals > 0 ? `Heals ${Math.round(i.heals)}` : `Hurts ${Math.round(-i.heals)}`);
+  ask (i.kind === "place" || i.kind === "floor") lines.push("Can be placed");
+  ask (i.about !== "") chant (immortal l of wrap(i.about, 150)) lines.push("~" + l);
+  give evoke Tip { title: i.name, lines };
+}
+
+// Lines that begin with ~ are dim, with + green, and with - red.
+reveal ritual drawTip(to: Screen, i: Input, t: Tip) {
+  immortal wide = Math.max(textWide(t.title), t.lines.reduce((most, l) => Math.max(most, textWide(l)), 0)) + 12;
+  immortal high = 13 + t.lines.length * LINE + (t.lines.length > 0 ? 3 : 0);
+  mortal x: int = Math.floor(i.x) + 10;
+  mortal y: int = Math.floor(i.y) + 8;
+  ask (x + wide > to.wide - 2) x = Math.floor(i.x) - wide - 6;
+  ask (y + high > to.high - 2) y = to.high - 2 - high;
+  x = Math.max(1, x);
+  y = Math.max(1, y);
+  box(to, x, y, wide, high, INK);
+  box(to, x + 1, y + 1, wide - 2, high - 2, EDGE);
+  box(to, x + 2, y + 2, wide - 4, high - 4, DEEP);
+  write(to, t.title, x + 6, y + 4, GOLD);
+  chant (immortal n, l of t.lines) {
+    immortal first = l.substring(0, 1);
+    immortal marked = first === "~" || first === "+" || first === "-";
+    write(to, marked ? l.substring(1, 999) : l, x + 6, y + 15 + n * LINE, first === "~" ? DIM : first === "+" ? GREEN : first === "-" ? RED : CREAM);
+  }
+}

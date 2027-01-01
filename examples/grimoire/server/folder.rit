@@ -1,0 +1,49 @@
+// Copies what the database writes to real files, which the program needs to be given: with -files
+// for "ritual run", or "files" in a realm.
+
+summon { Disk, Write, newDisk, takeWrites } from "../store/disk.rit";
+
+summon ritual read(path: words): byte[] falters words;
+summon ritual write(path: words, bytes: byte[]) falters words;
+summon ritual erase(path: words) falters words;
+summon ritual list(folder: words): words[] falters words;
+
+immortal nobody: words[] = [];
+
+// What is in a folder. If there is none, that is nothing.
+reveal ritual namesIn(folder: words): words[] { give list(folder) salvage nobody; }
+
+ritual loadFolder(d: Disk, root: words, folder: words) falters words {
+  chant (immortal name of namesIn(root + folder)) ask (!name.endsWith("/")) {
+    immortal path = folder === "" ? name : `${folder}/${name}`;
+    d.files[path] = read(`${root}${path}`);
+  }
+}
+
+// The files of a database in a folder such as "db/".
+reveal ritual loadDisk(root: words): Disk falters words {
+  immortal d = newDisk();
+  chant (immortal folder of ["", "pages", "log"]) loadFolder(d, root, folder);
+  give d;
+}
+
+// Writes what has changed, in order. What could not be written stays for the next time, so the
+// files are always as they were after one of the changes.
+reveal ritual saveDisk(d: Disk, root: words) falters words {
+  immortal writes: Write[] = takeWrites(d);
+  chant (immortal i, w of writes) {
+    putThere(root + w.path, w) salvage (why) {
+      d.writes = writes.slice(i, writes.length);
+      falter why;
+    };
+  }
+}
+
+ritual putThere(path: words, w: Write) falters words {
+  ask (w.gone) erase(path) salvage (why) { ask (!why.includes("not found")) falter why; else give; };
+  else write(path, w.bytes);
+}
+
+reveal ritual readText(path: words): words falters words {
+  give fromUtf8(read(path));
+}

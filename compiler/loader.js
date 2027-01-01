@@ -263,7 +263,9 @@ export async function load(source, { host = {}, formats, log = console.log, minH
     const made = seen.get(type);
     if (made.has(value)) return made.get(value);
     const fields = types.archetypes[type], at = places(type);
-    const ptr = wasm.$alloc(at.at(-1)) >>> 0;
+    const tag = (types.kinds?.indexOf(type) ?? -1) + 1; // for a spirit, which has to know what it is
+    const ptr = (wasm.$alloc(at.at(-1) + (tag && 8)) >>> 0) + (tag && 8);
+    if (tag) view().setUint32(ptr - 8, tag, true);
     made.set(value, ptr);
     if (type === "artifact") value = insideOf(value);
     fields.forEach(([name, t], i) => {

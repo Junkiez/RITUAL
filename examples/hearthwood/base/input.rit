@@ -1,0 +1,43 @@
+// What the player does. The page fills this in for every picture, and tests do it by hand.
+
+reveal archetype Input {
+  held: tome<words, thuth>, // keys that are down
+  typed: words[],           // keys that went down since the last picture
+  x, y,                     // the mouse, in pixels of the picture
+  down: thuth,              // its left button is down
+  clicked: thuth,           // … and went down just now
+  other: thuth,             // the right button is down
+  otherClicked: thuth,
+  wheel                     // -1, 0 or 1
+}
+
+reveal ritual noInput(): Input {
+  give evoke Input { held: {}, typed: [], x: 0, y: 0, down: no, clicked: no, other: no, otherClicked: no, wheel: 0 };
+}
+
+reveal ritual isHeld(i: Input, key: words): thuth { give i.held.has(key); }
+
+// Whether a key was just pressed. Nobody else gets to see it then.
+reveal ritual takeKey(i: Input, key: words): thuth {
+  ask (!i.typed.includes(key)) give no;
+  i.typed = i.typed.filter(k => k !== key);
+  give yes;
+}
+
+reveal ritual takeClick(i: Input): thuth {
+  immortal was = i.clicked;
+  i.clicked = no;
+  give was;
+}
+
+reveal ritual takeOther(i: Input): thuth {
+  immortal was = i.otherClicked;
+  i.otherClicked = no;
+  give was;
+}
+
+reveal ritual takeWheel(i: Input): number {
+  immortal was = i.wheel;
+  i.wheel = 0;
+  give was;
+}

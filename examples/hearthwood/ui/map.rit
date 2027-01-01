@@ -1,0 +1,52 @@
+// The map: the whole one, and the small one in the corner.
+
+summon { Screen, box, frame, put } from "../art/sprite.rit";
+summon { INK, rgb } from "../art/palette.rit";
+summon { grounds } from "../data/grounds.rit";
+summon { things } from "../data/things.rit";
+summon { AREA, SIZE } from "../world/world.rit";
+summon { Game } from "../play/state.rit";
+
+immortal colors: float4[] = [];
+
+// For every thing its color on the map, or nothing if the ground is seen.
+ritual colorsOfThings(): float4[] {
+  ask (colors.length === 0) chant (immortal t of things) {
+    immortal kind = t.art;
+    colors.push(kind.startsWith("tree:") ? rgb(t.id === "maple_tree" ? 0x9a4f30 : t.id === "snow_pine_tree" ? 0x7e9aa8 : t.id === "dark_tree" ? 0x22363a : 0x34603c)
+      : kind === "wall" ? (t.takes !== "" ? rgb(0xb5573f) : t.id === "cave_wall" || t.id === "deep_wall" ? rgb(0x15111b) : t.id === "old_wall" ? rgb(0x2c2438) : rgb(0x5d5766))
+      : t.use === "down" || t.use === "up" ? rgb(0xffffff)
+      : t.use === "door" ? rgb(0x553526)
+      : t.light > 4 ? rgb(0xf2c94e)
+      : float4(0));
+  }
+  give colors;
+}
+
+// x0, y0: the tile in the upper left corner. times: how many pixels a tile is wide
+reveal ritual drawMap(to: Screen, g: Game, level: int, x: int, y: int, wide: int, high: int, x0: int, y0: int, times: int) {
+  immortal l = g.world.levels[level];
+  immortal of_ = colorsOfThings();
+  immortal picture = to.picture;
+  immortal unknown = rgb(0x3a3046);
+  immortal grid = rgb(0x352b41);
+  immortal main = grounds.map(d => rgb(d.main));
+  chant (mortal j: int = 0; j < high; j++) {
+    immortal ty: int = y0 + (j / times | 0);
+    chant (mortal i: int = 0; i < wide; i++) {
+      immortal tx: int = x0 + (i / times | 0);
+      ask (tx < 0 || ty < 0 || tx >= SIZE || ty >= SIZE || l.seen[ty * SIZE + tx] === 0) {
+        picture[y + j, x + i] = (i + j) % 6 === 0 ? grid : unknown;
+        continue;
+      }
+      immortal at: int = ty * SIZE + tx;
+      immortal c = of_[l.thing[at]];
+      picture[y + j, x + i] = c.w > 0 ? c : main[l.ground[at]];
+    }
+  }
+}
+
+reveal ritual pin(to: Screen, x: int, y: int, color: int) {
+  box(to, x - 2, y - 2, 5, 5, INK);
+  box(to, x - 1, y - 1, 3, 3, rgb(color));
+}

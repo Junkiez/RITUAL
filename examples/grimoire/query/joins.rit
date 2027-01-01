@@ -1,0 +1,524 @@
+// Finds a good way to put tables together: which index to use for each, in which order to join them,
+// and how. It works out what every way would cost, and takes the cheapest.
+
+summon { Type, Value, compare, isNothing, nothing, text } from "../base/values.rit";
+summon { Index_, Spread, Table } from "./catalog.rit";
+summon { likePieces, startOf } from "./pattern.rit";
+summon {
+  Both, Bx, Compare, Filter, Hashed, Key, Kind, Known, Nested, Node, Part_, Pattern, Scan, Single, Slot, Test, noCursor, partsOf
+} from "./plan.rit";
+
+// One of the things behind FROM. Either a table, or something that has its plan already.
+reveal archetype Rel {
+  alias: words,
+  table: Table?,
+  offset,            // where its columns are in the wide row
+  size,              // how many it has
+  rows,
+  ready: Planned?
+}
+
+// A condition, and which of the rels it is about, one bit for each.
+reveal archetype Cond { x: Bx, mask: int }
+
+reveal archetype Planned { node: Node, mask: int, parts: Part_[], est, cost }
+
+reveal archetype Planner { rels: Rel[], width, used: tome<number, thuth> }
+
+// ---- Conditions ----
+
+// The places of the wide row that a value needs.
+reveal ritual slotsIn(b: Bx, out: tome<number, thuth>) {
+  divine (b) {
+    Slot x => out[x.index] = yes;
+    SubQuery x => chant (immortal i of x.sub.uses) out[i] = yes;
+    SubExists x => chant (immortal i of x.sub.uses) out[i] = yes;
+    SubAmong x => chant (immortal i of x.sub.uses) out[i] = yes;
+    else => { }
+  }
+  chant (immortal p of partsOf(b)) slotsIn(p, out);
+}
+
+ritual relOf(p: Planner, slot): number { give p.rels.findIndex(r => slot >= r.offset && slot < r.offset + r.size); }
+
+reveal ritual maskOf(p: Planner, b: Bx): int {
+  immortal slots: tome<number, thuth> = {};
+  slotsIn(b, slots);
+  mortal mask: int = 0;
+  chant (immortal s of slots.keys()) {
+    immortal r = relOf(p, s);
+    ask (r >= 0) mask |= 1 << r;
+  }
+  give mask;
+}
+
+// Takes a AND b apart.
+reveal ritual split(b: Bx, out: Bx[]) {
+  ask (b is Both) {
+    split(b.l, out);
+    split(b.r, out);
+  } else out.push(b);
+}
+
+reveal ritual joinAll(xs: Bx[]): Bx? {
+  ask (xs.length === 0) give void;
+  mortal out = xs[0];
+  chant (mortal i = 1; i < xs.length; i++) out = evoke Both { type: Type.Truth, l: out, r: xs[i] };
+  give out;
+}
+
+ritual within(part: int, all: int): thuth { give (part & ~all) === 0; }
+
+// ---- How many rows ----
+
+ritual spreadOf(p: Planner, slot): Spread? {
+  immortal r = relOf(p, slot);
+  ask (r < 0) give void;
+  immortal t = p.rels[r].table;
+  ask (t === void) give void;
+  immortal s = t.stats;
+  ask (s === void) give void;
+  give s.columns[slot - p.rels[r].offset];
+}
+
+// How many different values a column has, or a guess.
+reveal ritual differentIn(p: Planner, slot): number {
+  immortal r = relOf(p, slot);
+  ask (r < 0) give 20;
+  immortal rel = p.rels[r];
+  immortal t = rel.table;
+  ask (t === void) give Math.max(1, Math.min(rel.rows, 20));
+  immortal column = slot - rel.offset;
+  ask (column === t.rowid || t.indexes.some(i => i.unique && i.columns.length === 1 && i.columns[0] === column)) give Math.max(1, rel.rows);
+  immortal s = spreadOf(p, slot);
+  ask (s !== void) give Math.max(1, s.different);
+  give Math.max(1, Math.min(rel.rows, 20));
+}
+
+ritual turned(op: Compare): Compare {
+  divine (op) {
+    Compare.Less => give Compare.More;
+    Compare.LessSame => give Compare.MoreSame;
+    Compare.More => give Compare.Less;
+    Compare.MoreSame => give Compare.LessSame;
+    else => give op;
+  }
+}
+
+// The part of a column that is less or more than a value, if ANALYZE knows where its ends are.
+ritual rangePart(p: Planner, slot, op: Compare, v: Value): number {
+  immortal s = spreadOf(p, slot);
+  ask (s === void || v.type === Type.Text || s.low.type !== s.high.type || s.low.type === Type.Text || s.high.num <= s.low.num) give 0.3;
+  else {
+    immortal at = Math.max(0, Math.min(1, (v.num - s.low.num) / (s.high.num - s.low.num)));
+    give Math.max(0.0005, op === Compare.Less || op === Compare.LessSame ? at : 1 - at);
+  }
+}
+
+// The part of all rows for which a condition holds.
+reveal ritual partFor(p: Planner, b: Bx): number {
+  divine (b) {
+    Known x => give x.value.type === Type.Truth && x.value.num !== 0 ? 1 : 0;
+    Both x => give partFor(p, x.l) * partFor(p, x.r);
+    Either x => {
+      immortal l = partFor(p, x.l);
+      immortal r = partFor(p, x.r);
+      give l + r - l * r;
+    }
+    Not x => give Math.max(0.01, 1 - partFor(p, x.x));
+    Missing x => {
+      mortal part = 0.05;
+      immortal of_ = x.x;
+      ask (of_ is Slot) ask (immortal s := spreadOf(p, of_.index)) {
+        immortal r = p.rels[relOf(p, of_.index)];
+        part = Math.min(1, (s.nothings + 0.5) / Math.max(1, r.rows));
+      }
+      give x.not ? 1 - part : part;
+    }
+    Test x => {
+      immortal l = x.l;
+      immortal r = x.r;
+      ask (x.op === Compare.Same || x.op === Compare.Other) {
+        mortal different = 1;
+        ask (l is Slot) different = differentIn(p, l.index);
+        ask (r is Slot) different = Math.max(different, differentIn(p, r.index));
+        ask (!(l is Slot) && !(r is Slot)) different = 10;
+        give x.op === Compare.Same ? 1 / different : 1 - 1 / Math.max(2, different);
+      }
+      ask (l is Slot && r is Known) give rangePart(p, l.index, x.op, r.value);
+      ask (r is Slot && l is Known) give rangePart(p, r.index, turned(x.op), l.value);
+      give 0.3;
+    }
+    Among x => {
+      mortal one = 0.1;
+      immortal of_ = x.x;
+      ask (of_ is Slot) one = 1 / differentIn(p, of_.index);
+      immortal part = Math.min(1, one * x.list.length);
+      give x.not ? 1 - part : part;
+    }
+    Pattern x => give x.not ? 0.9 : 0.1;
+    SubExists => give 0.5;
+    SubAmong x => give x.not ? 0.7 : 0.3;
+    else => give 0.3;
+  }
+}
+
+ritual partForAll(p: Planner, conds: Cond[]): number {
+  mortal part = 1;
+  chant (immortal c of conds) part *= partFor(p, c.x);
+  give part;
+}
+
+// ---- One table ----
+
+// What a condition says about one column: column op value.
+archetype Bound_ { cond: Cond, column, op: Compare, value: Bx }
+
+// Conditions that an index may use, if the values on the other side are known before.
+ritual boundsOf(p: Planner, r, conds: Cond[], known: int): Bound_[] {
+  immortal out: Bound_[] = [];
+  immortal rel = p.rels[r];
+  immortal bit: int = 1 << r;
+  chant (immortal c of conds) {
+    immortal x = c.x;
+    ask (x is Test) {
+      ask (x.op === Compare.Other) continue;
+      immortal a = x.l;
+      immortal b = x.r;
+      ask (a is Slot) ask (relOf(p, a.index) === r && within(maskOf(p, b), known) && (maskOf(p, b) & bit) === 0) {
+        out.push(evoke Bound_ { cond: c, column: a.index - rel.offset, op: x.op, value: b });
+        continue;
+      }
+      ask (b is Slot) ask (relOf(p, b.index) === r && within(maskOf(p, a), known) && (maskOf(p, a) & bit) === 0) {
+        out.push(evoke Bound_ { cond: c, column: b.index - rel.offset, op: turned(x.op), value: a });
+      }
+    }
+  }
+  give out;
+}
+
+// LIKE 'abc%' is a range as well. The condition still has to be looked at.
+ritual likeRange(p: Planner, r, conds: Cond[], column): words {
+  immortal rel = p.rels[r];
+  chant (immortal c of conds) {
+    immortal x = c.x;
+    ask (x is Pattern) {
+      ask (x.how !== "LIKE" || x.not) continue;
+      immortal of_ = x.x;
+      immortal pattern = x.pattern;
+      ask (of_ is Slot && pattern is Known) {
+        ask (of_.index !== rel.offset + column || pattern.value.type !== Type.Text) continue;
+        immortal pieces = likePieces(pattern.value.text, x.escape) salvage [];
+        immortal start = startOf(pieces);
+        ask (start !== "") give start;
+      }
+    }
+  }
+  give "";
+}
+
+// The words that come right after all that start like this.
+ritual after(s: words): words {
+  immortal last = s.charCodeAt(s.length - 1);
+  give s.substring(0, s.length - 1) + String.fromCharCode(Math.min(last + 1, 65535));
+}
+
+ritual newScan(p: Planner, r, table: Table, index: Index_?): Scan {
+  immortal rel = p.rels[r];
+  give evoke Scan {
+    est: rel.rows, cost: rel.rows, count: 0, table, alias: rel.alias, index, offset: rel.offset, width: p.width, same: [], low: void, lowOpen: no, high: void,
+    highOpen: no, down: no, covers: no, filter: void, cursor: noCursor()
+  };
+}
+
+ritual known(v: Value): Bx { give evoke Known { type: v.type, value: v }; }
+
+// A scan that uses the columns of an index, or the number of the row.
+ritual scanBy(p: Planner, r, table: Table, index: Index_?, columns: number[], conds: Cond[], given: int): Scan {
+  immortal rel = p.rels[r];
+  immortal s = newScan(p, r, table, index);
+  immortal bounds = boundsOf(p, r, conds, given);
+  immortal done: Cond[] = [];
+  mortal part = 1;
+  mortal bounded = no;
+  chant (immortal column of columns) {
+    immortal i = bounds.findIndex(b => b.column === column && b.op === Compare.Same);
+    ask (i >= 0) {
+      s.same.push(bounds[i].value);
+      done.push(bounds[i].cond);
+      part *= 1 / differentIn(p, rel.offset + column);
+      bounded = yes;
+      continue;
+    }
+    chant (immortal b of bounds) ask (b.column === column) {
+      immortal below = b.op === Compare.Less || b.op === Compare.LessSame;
+      ask (below ? s.high !== void : s.low !== void) continue;
+      ask (below) {
+        s.high = b.value;
+        s.highOpen = b.op === Compare.Less;
+      } else {
+        s.low = b.value;
+        s.lowOpen = b.op === Compare.More;
+      }
+      done.push(b.cond);
+      part *= partFor(p, b.cond.x);
+      bounded = yes;
+    }
+    ask (s.low === void && s.high === void && index !== void) {
+      immortal start = likeRange(p, r, conds, column);
+      ask (start !== "") {
+        s.low = known(text(start));
+        s.high = known(text(after(start)));
+        s.highOpen = yes;
+        part *= 0.05;
+        bounded = yes;
+      }
+    }
+    banish;
+  }
+  // all columns of a unique index together find one row
+  ask (s.same.length === columns.length && (index === void || index.unique)) part = 1 / Math.max(1, rel.rows);
+  immortal own: Bx[] = [];
+  immortal reach = given | 1 << r;
+  mortal rest = 1;
+  chant (immortal c of conds) ask (!done.some(d => d === c) && within(c.mask, reach)) {
+    own.push(c.x);
+    rest *= partFor(p, c.x);
+  }
+  s.filter = joinAll(own);
+  ask (index !== void) {
+    mortal all = yes;
+    chant (immortal i := range(rel.size)) ask (p.used.has(rel.offset + i) && !index.columns.includes(i) && i !== table.keyAt) all = no;
+    s.covers = all;
+  }
+  immortal found = Math.max(bounded ? 0.001 : 0, rel.rows * part);
+  s.est = found * rest;
+  // finding the start takes a few steps, and every row of an index means looking into the table
+  s.cost = (bounded ? 2 + Math.log(rel.rows + 2) * 0.4 : 1) + found * (index === void ? 1 : s.covers ? 0.9 : 3.5);
+  give s;
+}
+
+ritual partsFor(p: Planner, mask: int): Part_[] {
+  immortal out: Part_[] = [];
+  chant (immortal i, r of p.rels) ask ((mask & 1 << i) !== 0) {
+    ask (out.length > 0 && out[out.length - 1].to === r.offset) out[out.length - 1].to = r.offset + r.size;
+    else out.push(evoke Part_ { from: r.offset, to: r.offset + r.size });
+  }
+  give out;
+}
+
+reveal ritual filtered(p: Planner, x: Planned, conds: Bx[]): Planned {
+  immortal cond = joinAll(conds);
+  ask (cond === void) give x;
+  immortal est = x.est * partFor(p, cond);
+  immortal cost = x.cost + x.est * 0.2;
+  immortal node = evoke Filter { est, cost, count: 0, of_: x.node, cond };
+  give evoke Planned { node, mask: x.mask, parts: x.parts, est, cost };
+}
+
+ritual isScan(n: Node): thuth { give n is Scan; }
+
+// The best way to get at one rel. Values of the rels in "given" are known already, because it runs
+// once for each of their rows.
+reveal ritual access(p: Planner, r, conds: Cond[], given: int): Planned {
+  immortal rel = p.rels[r];
+  immortal bit: int = 1 << r;
+  immortal usable = conds.filter(c => (c.mask & bit) !== 0 && within(c.mask, given | bit));
+  ask (immortal ready := rel.ready) give filtered(p, ready, usable.filter(c => c.mask === bit).map(c => c.x));
+  immortal table = rel.table;
+  ask (table === void) doom `"${rel.alias}" is neither a table nor ready`;
+  mortal best = scanBy(p, r, table, void, [table.keyAt], usable, given);
+  chant (immortal i of table.indexes) {
+    immortal s = scanBy(p, r, table, i, i.columns, usable, given);
+    // an index that finds nothing faster only helps if the table is not needed at all
+    ask (s.same.length === 0 && s.low === void && s.high === void && !s.covers) continue;
+    ask (s.cost < best.cost) best = s;
+  }
+  give evoke Planned { node: best, mask: bit, parts: partsFor(p, bit), est: best.est, cost: best.cost };
+}
+
+// ---- Two sides ----
+
+// Conditions of the form a = b with one side on the left and the other on the right.
+archetype Pair { l: Bx, r: Bx }
+ritual pairOf(p: Planner, c: Cond, l: int, r: int): Pair? {
+  immortal x = c.x;
+  ask (x is Test) {
+    ask (x.op !== Compare.Same) give void;
+    immortal a = maskOf(p, x.l);
+    immortal b = maskOf(p, x.r);
+    ask (a === 0 || b === 0) give void;
+    ask (within(a, l) && within(b, r)) give evoke Pair { l: x.l, r: x.r };
+    ask (within(a, r) && within(b, l)) give evoke Pair { l: x.r, r: x.l };
+  }
+  give void;
+}
+
+// Joins what is planned already with one more rel.
+reveal ritual attach(p: Planner, kind: Kind, l: Planned, r, conds: Cond[], full: thuth): Planned {
+  immortal bit: int = 1 << r;
+  immortal both = l.mask | bit;
+  immortal about = conds.filter(c => within(c.mask, both) && (kind !== Kind.Inner || (c.mask & bit) !== 0));
+  // what is only about the right can be checked there; in a FULL JOIN it must not drop any rows
+  immortal right = access(p, r, full ? [] : about.filter(c => c.mask === bit), 0);
+  immortal rest = about.filter(c => full || c.mask !== bit);
+  immortal parts = partsFor(p, bit);
+  immortal joined = l.est * right.est * partForAll(p, rest);
+  immortal est = kind === Kind.Left ? Math.max(l.est, joined) : kind === Kind.Inner ? joined : l.est * 0.5;
+  immortal pairs: Pair[] = [];
+  immortal others: Bx[] = [];
+  chant (immortal c of rest) {
+    immortal pair = pairOf(p, c, l.mask, bit);
+    ask (pair !== void) pairs.push(pair);
+    else others.push(c.x);
+  }
+  immortal hashCost = l.cost + right.cost + right.est * 2 + l.est * 1.2 + est * 0.3;
+  immortal table = p.rels[r].table;
+  ask (!full) {
+    immortal inner = table === void ? right : access(p, r, about, l.mask);
+    immortal n = inner.node;
+    // conditions about both sides are part of the scan then
+    immortal on = n is Scan ? (kind === Kind.Inner ? void : joinAll(about.filter(c => (c.mask & bit) === 0).map(c => c.x))) : joinAll(rest.map(c => c.x));
+    immortal cost = l.cost + Math.max(1, l.est) * (inner.cost + 0.5) + est * 0.3;
+    // whatever is not a table would be worked out again for each row
+    ask (cost < hashCost && (table !== void || l.est <= 1) || pairs.length === 0 && (table !== void || right.est * l.est < 100)) {
+      immortal node = evoke Nested { est, cost, count: 0, kind, l: l.node, r: n, parts, on, row: [], active: no, hit: no };
+      give evoke Planned { node, mask: both, parts: partsFor(p, both), est, cost };
+    }
+  }
+  immortal node = evoke Hashed {
+    est, cost: hashCost, count: 0, kind, l: l.node, r: right.node, parts, lKeys: pairs.map(x => x.l), rKeys: pairs.map(x => x.r), on: joinAll(others), full,
+    table: {}, row: [], entry: void, at: 0, hit: no, built: no, rest: [], restAt: -1, restRow: 0
+  };
+  give evoke Planned { node, mask: both, parts: partsFor(p, both), est, cost: hashCost };
+}
+
+// ---- The order of joins ----
+
+// Up to this many rels, all orders are looked at.
+immortal SMALL = 8;
+
+ritual bitsIn(m: int): number {
+  mortal n = 0;
+  mortal left: int = m;
+  chant (left !== 0) {
+    left &= left - 1;
+    n++;
+  }
+  give n;
+}
+
+ritual connected(conds: Cond[], l: int, bit: int): thuth { give conds.some(c => (c.mask & bit) !== 0 && (c.mask & l) !== 0 && within(c.mask, l | bit)); }
+
+// Joins the rels with these numbers. Conditions about others stay behind.
+reveal ritual joinRels(p: Planner, which: number[], conds: Cond[]): Planned {
+  ask (which.length === 1) give access(p, which[0], conds, 0);
+  give which.length <= SMALL ? everyOrder(p, which, conds) : greedyOrder(p, which, conds);
+}
+
+// The best way for a set of rels is the best way for one less, and the last one joined to it.
+ritual everyOrder(p: Planner, which: number[], conds: Cond[]): Planned {
+  immortal n = which.length;
+  immortal best: Planned?[] = range(1 << n).map(_ => nobody());
+  chant (immortal i, r of which) best[1 << i] = access(p, r, conds, 0);
+  chant (mortal set: int = 1; set < 1 << n; set++) {
+    ask (bitsIn(set) < 2) continue;
+    // without a condition between them, each row would meet each: only if there is no other way
+    chant (immortal crossing of [no, yes]) {
+      ask (crossing && best[set] !== void) banish;
+      chant (immortal i, r of which) ask ((set & 1 << i) !== 0) {
+        immortal l = best[set & ~(1 << i)];
+        ask (l === void) continue;
+        ask (!crossing && !connected(conds, l.mask, 1 << r)) continue;
+        immortal x = attach(p, Kind.Inner, l, r, conds, no);
+        immortal old = best[set];
+        ask (old === void) best[set] = x;
+        else ask (x.cost < old.cost) best[set] = x;
+      }
+    }
+  }
+  give best[(1 << n) - 1] ?? access(p, which[0], conds, 0);
+}
+ritual nobody(): Planned? { give void; }
+
+// Always takes the one that costs the least next.
+ritual greedyOrder(p: Planner, which: number[], conds: Cond[]): Planned {
+  mortal left = which.slice(0, which.length);
+  mortal now = access(p, left[0], conds, 0);
+  chant (immortal r of which) {
+    immortal x = access(p, r, conds, 0);
+    ask (x.est < now.est) now = x;
+  }
+  immortal start = now.mask;
+  left = left.filter(r => (start & 1 << r) === 0);
+  chant (left.length > 0) {
+    mortal next = attach(p, Kind.Inner, now, left[0], conds, no);
+    mortal best = left[0];
+    mortal bestJoined = connected(conds, now.mask, 1 << best);
+    chant (immortal r of left) {
+      immortal joined = connected(conds, now.mask, 1 << r);
+      ask (!joined && bestJoined) continue;
+      immortal x = attach(p, Kind.Inner, now, r, conds, no);
+      ask (joined && !bestJoined || x.cost + x.est < next.cost + next.est) {
+        next = x;
+        best = r;
+        bestJoined = joined;
+      }
+    }
+    now = next;
+    immortal gone = best;
+    left = left.filter(r => r !== gone);
+  }
+  give now;
+}
+
+// ---- Rows that come in order ----
+
+// Whether a scan gives its rows in this order already.
+ritual gives(s: Scan, columns: number[], keys: Key[], rel: Rel): number {
+  // columns that have only one value do not matter
+  mortal at = s.same.length;
+  mortal down = -1;
+  chant (immortal k of keys) {
+    immortal x = k.x;
+    ask (!(x is Slot)) give -1;
+    immortal column = x.index - rel.offset;
+    chant (mortal i = 0; i < s.same.length; i++) ask (columns[i] === column) give -1;
+    ask (at >= columns.length || columns[at] !== column) give -1;
+    ask (k.nullsFirst === k.down) give -1; // the tree has NULL before everything
+    immortal d = k.down ? 1 : 0;
+    ask (down >= 0 && down !== d) give -1;
+    down = d;
+    at++;
+  }
+  give down;
+}
+
+// For one table: a way that needs no sorting, if it is cheaper than sorting. most is how many rows
+// are needed, or -1.
+reveal ritual ordered(p: Planner, r, conds: Cond[], keys: Key[], most, plain: Planned): Planned? {
+  immortal rel = p.rels[r];
+  immortal table = rel.table;
+  ask (table === void || keys.length === 0) give void;
+  mortal best: Scan? = void;
+  immortal sorting = plain.cost + plain.est * (1 + Math.log(plain.est + 2) * 0.5);
+  mortal least = sorting;
+  chant (mortal i = -1; i < table.indexes.length; i++) {
+    immortal index = i < 0 ? noIndex() : table.indexes[i];
+    immortal columns = index === void ? [table.keyAt] : index.columns;
+    immortal s = scanBy(p, r, table, index, columns, conds.filter(c => c.mask === 1 << r), 0);
+    immortal down = gives(s, columns, keys, rel);
+    ask (down < 0) continue;
+    // with a LIMIT, it stops after a part of the way
+    immortal part = most < 0 || s.est <= most ? 1 : (most + 1) / s.est;
+    immortal cost = s.cost * part;
+    ask (cost >= least) continue;
+    s.down = down === 1;
+    least = cost;
+    best = s;
+  }
+  immortal found = best;
+  ask (found === void) give void;
+  give evoke Planned { node: found, mask: 1 << r, parts: plain.parts, est: found.est, cost: least };
+}
+ritual noIndex(): Index_? { give void; }

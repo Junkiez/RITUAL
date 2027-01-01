@@ -1,0 +1,631 @@
+// What the functions of SQL do. Their values have the right types already, and none of them is
+// NULL, except for those that take anything.
+
+summon { Fault, Trouble, fail } from "../base/fault.rit";
+summon {
+  compareWords, distance, indexFrom, isDigit, isLetter, isSpace, lower, padEnd, padStart, quoted, replaceAll, reverse, times, trim, trimEnd, trimStart, upper
+} from "../base/text.rit";
+summon {
+  DAY, Day, Type, Value, checkedReal, checkedWhole, compare, date, dayOf, daysIn, daysOf, isLeap, isNothing, moment, nothing, real, show, text, truth, typeName, whole
+} from "../base/values.rit";
+summon { showLiteral } from "../sql/show.rit";
+summon { Json, List, Object, atPath, fromJson, kindOf, quoteJson, readJson, setField, showJson, toJson, valueJson, withPath } from "../io/json.rit";
+summon { Regex, compile, match, replace } from "./regex.rit";
+summon { Fn } from "./signatures.rit";
+
+mortal clock = 0;
+// The time of the outside, which a program does not know by itself.
+reveal ritual setClock(ms) { clock = ms; }
+
+immortal LONGEST = 16000000; // of words that a function makes
+
+// ---- Regular expressions ----
+
+mortal regexes: tome<words, Regex> = {};
+
+// Most queries use the same pattern for every row.
+reveal ritual regexFor(pattern: words, blind: thuth): Regex falters Fault {
+  immortal key = blind ? "i" + pattern : "c" + pattern;
+  ask (regexes.has(key)) give regexes[key];
+  ask (regexes.length >= 100) regexes = {};
+  regexes[key] = compile(pattern, blind);
+  give regexes[key];
+}
+
+ritual extract(s: words, pattern: words, group): Value falters Fault {
+  immortal x = regexFor(pattern, no);
+  ask (group < 0 || group >= x.groups) fail(Trouble.Range, `the pattern has no group ${group}`);
+  immortal m = match(x, s, 0);
+  ask (m.length === 0 || m[group * 2] < 0) give nothing;
+  give text(s.substring(m[group * 2], m[group * 2 + 1]));
+}
+
+ritual countMatches(s: words, pattern: words): number falters Fault {
+  immortal x = regexFor(pattern, no);
+  mortal n = 0;
+  mortal at = 0;
+  chant (at <= s.length) {
+    immortal m = match(x, s, at);
+    ask (m.length === 0) banish;
+    n++;
+    at = m[1] === m[0] ? m[1] + 1 : m[1];
+  }
+  give n;
+}
+
+// ---- Words ----
+
+ritual part(s: words, from, count): words {
+  // a place before the start counts as well, but there is nothing
+  immortal start = Math.max(0, from - 1);
+  immortal end = Math.min(s.length, from - 1 + count);
+  give end <= start ? "" : s.substring(start, end);
+}
+
+ritual initcap(s: words): words {
+  mortal out = "";
+  mortal inside = no;
+  immortal small = lower(s);
+  chant (mortal i = 0; i < small.length; i++) {
+    immortal c = small.charCodeAt(i);
+    immortal letter = isLetter(c) || isDigit(c);
+    immortal one = small.substring(i, i + 1);
+    out += letter && !inside ? upper(one) : one;
+    inside = letter;
+  }
+  give out;
+}
+
+ritual splitPart(s: words, by: words, n): words falters Fault {
+  ask (n === 0) fail(Trouble.Range, "the parts are counted from 1, or from -1 at the end");
+  immortal parts = by === "" ? [s] : s.split(by);
+  immortal i = n > 0 ? n - 1 : parts.length + n;
+  give i >= 0 && i < parts.length ? parts[i] : "";
+}
+
+ritual wordAt(s: words, n): words {
+  mortal left = n;
+  mortal start = -1;
+  chant (mortal i = 0; i <= s.length; i++) {
+    immortal space = i === s.length || isSpace(s.charCodeAt(i));
+    ask (!space && start < 0) start = i;
+    ask (space && start >= 0) {
+      left--;
+      ask (left === 0) give s.substring(start, i);
+      start = -1;
+    }
+  }
+  give "";
+}
+
+ritual hexOf(v: Value): words {
+  ask (v.type !== Type.Whole) give upper(toHex(toUtf8(show(v))));
+  mortal left = Math.abs(v.num);
+  mortal out = "";
+  do {
+    out = "0123456789ABCDEF".substring(left % 16, left % 16 + 1) + out;
+    left = Math.floor(left / 16);
+  } chant (left > 0);
+  give (v.num < 0 ? "-" : "") + out;
+}
+
+ritual translate(s: words, from: words, to: words): words {
+  mortal out = "";
+  chant (mortal i = 0; i < s.length; i++) {
+    immortal c = s.substring(i, i + 1);
+    immortal at = from.indexOf(c);
+    out += at < 0 ? c : at < to.length ? to.substring(at, at + 1) : "";
+  }
+  give out;
+}
+
+immortal sounds = "01230120022455012623010202"; // for A to Z
+
+ritual soundex(s: words): words {
+  mortal out = "";
+  mortal last = "";
+  immortal large = upper(s);
+  chant (mortal i = 0; i < large.length && out.length < 4; i++) {
+    immortal c = large.charCodeAt(i);
+    ask (c < 65 || c > 90) continue;
+    immortal code = sounds.substring(c - 65, c - 64);
+    ask (out === "") out = large.substring(i, i + 1);
+    else ask (code !== "0" && code !== last) out += code;
+    // H and W do not come between two letters that sound the same
+    ask (c !== 72 && c !== 87) last = code;
+  }
+  give out === "" ? "" : padEnd(out, 4, "0");
+}
+
+// ---- Numbers ----
+
+ritual round(x, digits): number {
+  ask (digits === 0) give x < 0 ? -Math.floor(-x + 0.5) : Math.floor(x + 0.5);
+  immortal unit = 10 ** digits;
+  immortal scaled = Math.abs(x) * unit;
+  // 1.005 is a little less than that, but nobody expects 1.0
+  immortal whole_ = Math.floor(scaled + 0.5 + scaled * 1e-15);
+  ask (Math.abs(whole_) === Infinity) give x;
+  give (x < 0 ? -1 : 1) * whole_ / unit;
+}
+
+ritual gcd(a, b): number {
+  mortal x = Math.abs(a);
+  mortal y = Math.abs(b);
+  chant (y > 0) {
+    immortal rest = x % y;
+    x = y;
+    y = rest;
+  }
+  give x;
+}
+
+ritual factorial(n): number falters Fault {
+  ask (n < 0) fail(Trouble.Range, "there is no factorial of a negative number");
+  ask (n > 18) fail(Trouble.Range, "the factorial is too large for an INTEGER");
+  mortal out = 1;
+  chant (mortal i = 2; i <= n; i++) out *= i;
+  give out;
+}
+
+// 32 bits, as a number of its own.
+ritual bits(x): int falters Fault {
+  ask (x < -2147483648 || x > 4294967295) fail(Trouble.Range, `${x} has more than 32 bits`);
+  give x | 0;
+}
+
+// Keeps a whole number whole.
+ritual like(v: Value, x): Value falters Fault { give v.type === Type.Whole ? checkedWhole(x) : checkedReal(x); }
+
+// ---- Dates ----
+
+immortal months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+immortal weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+ritual msOf(v: Value): number { give v.type === Type.Date ? v.num * DAY : v.num; }
+ritual daysFrom(v: Value): number { give v.type === Type.Date ? v.num : Math.floor(v.num / DAY); }
+ritual weekday(days): number { give ((days + 4) % 7 + 7) % 7; }
+ritual inDay(v: Value): number { give msOf(v) - daysFrom(v) * DAY; }
+
+// The week belongs to the year in which its Thursday is.
+ritual week(days): number {
+  immortal thursday = days - (weekday(days) + 6) % 7 + 3;
+  give Math.floor((thursday - daysOf(dayOf(thursday).year, 1, 1)) / 7) + 1;
+}
+
+// "Months" and "month" mean the same.
+ritual unitOf(s: words): words {
+  immortal u = lower(trim(s));
+  give u.length > 3 && u.endsWith("s") ? u.substring(0, u.length - 1) : u;
+}
+
+ritual partOf(name: words, v: Value): number falters Fault {
+  immortal days = daysFrom(v);
+  immortal d = dayOf(days);
+  immortal ms = inDay(v);
+  immortal unit = unitOf(name);
+  divine (unit) {
+    "year" => give d.year;
+    "month" => give d.month;
+    "day" => give d.day;
+    "hour" => give Math.floor(ms / 3600000);
+    "minute" => give Math.floor(ms / 60000) % 60;
+    "second" => give ms % 60000 / 1000;
+    "millisecond" => give ms % 60000;
+    "dow", "weekday" => give weekday(days);
+    "isodow" => give (weekday(days) + 6) % 7 + 1;
+    "doy" => give days - daysOf(d.year, 1, 1) + 1;
+    "week" => give week(days);
+    "quarter" => give Math.ceil(d.month / 3);
+    "decade" => give Math.floor(d.year / 10);
+    "century" => give Math.ceil(d.year / 100);
+    "epoch" => give msOf(v) / 1000;
+    else => { }
+  }
+  fail(Trouble.Unknown, `a date has no "${name}"`);
+  give 0;
+}
+
+ritual truncate(name: words, v: Value): Value falters Fault {
+  immortal days = daysFrom(v);
+  immortal d = dayOf(days);
+  mortal start = days;
+  immortal unit = unitOf(name);
+  divine (unit) {
+    "year" => start = daysOf(d.year, 1, 1);
+    "quarter" => start = daysOf(d.year, Math.floor((d.month - 1) / 3) * 3 + 1, 1);
+    "month" => start = daysOf(d.year, d.month, 1);
+    "week" => start = days - (weekday(days) + 6) % 7;
+    "day" => { }
+    "hour", "minute", "second" => {
+      ask (v.type === Type.Date) give v;
+      immortal size = unit === "hour" ? 3600000 : unit === "minute" ? 60000 : 1000;
+      give moment(Math.floor(v.num / size) * size);
+    }
+    else => fail(Trouble.Unknown, `a date cannot be cut to "${name}"`);
+  }
+  give v.type === Type.Date ? date(start) : moment(start * DAY);
+}
+
+// The last day of a shorter month stands for those that it does not have.
+ritual addMonths(days, n): number {
+  immortal d = dayOf(days);
+  immortal all = d.year * 12 + d.month - 1 + n;
+  immortal year = Math.floor(all / 12);
+  immortal month = all - year * 12 + 1;
+  give daysOf(year, month, Math.min(d.day, daysIn(year, month)));
+}
+
+ritual addUnits(v: Value, n, name: words): Value falters Fault {
+  immortal days = daysFrom(v);
+  immortal unit = unitOf(name);
+  mortal to = days;
+  divine (unit) {
+    "year" => to = addMonths(days, n * 12);
+    "quarter" => to = addMonths(days, n * 3);
+    "month" => to = addMonths(days, n);
+    "week" => to = days + n * 7;
+    "day" => to = days + n;
+    "hour", "minute", "second" => {
+      immortal size = unit === "hour" ? 3600000 : unit === "minute" ? 60000 : 1000;
+      immortal ms = msOf(v) + n * size;
+      give v.type === Type.Date ? date(Math.floor(ms / DAY)) : moment(ms);
+    }
+    else => fail(Trouble.Unknown, `there is no unit "${name}"`);
+  }
+  give v.type === Type.Date ? date(to) : moment(to * DAY + inDay(v));
+}
+
+ritual toZero(x): number { give x < 0 ? Math.ceil(x) : Math.floor(x); }
+
+ritual diffUnits(name: words, a: Value, b: Value): number falters Fault {
+  immortal ms = msOf(b) - msOf(a);
+  immortal unit = unitOf(name);
+  divine (unit) {
+    "week" => give toZero(ms / DAY / 7);
+    "day" => give toZero(ms / DAY);
+    "hour" => give toZero(ms / 3600000);
+    "minute" => give toZero(ms / 60000);
+    "second" => give toZero(ms / 1000);
+    "month", "quarter", "year" => {
+      ask (ms < 0) give -diffUnits(name, b, a);
+      immortal from = dayOf(daysFrom(a));
+      immortal to = dayOf(daysFrom(b));
+      mortal n = (to.year - from.year) * 12 + to.month - from.month;
+      ask (msOf(addUnits(a, n, "month")) > msOf(b)) n--;
+      give Math.floor(n / (unit === "month" ? 1 : unit === "quarter" ? 3 : 12));
+    }
+    else => { }
+  }
+  fail(Trouble.Unknown, `there is no unit "${name}"`);
+  give 0;
+}
+
+immortal marks = ["YYYY", "YY", "Month", "MONTH", "month", "Mon", "MON", "mon", "MM", "DDD", "DD", "Day", "DAY", "day", "Dy", "DY", "dy", "HH24", "HH12", "HH", "MI", "SS", "MS", "AM", "PM", "Q", "WW"];
+
+ritual formatMark(mark: words, v: Value): words {
+  immortal days = daysFrom(v);
+  immortal d = dayOf(days);
+  immortal ms = inDay(v);
+  immortal hour = Math.floor(ms / 3600000);
+  immortal month = months[d.month - 1];
+  immortal day = weekdays[weekday(days)];
+  divine (mark) {
+    "YYYY" => give padStart(`${d.year}`, 4, "0");
+    "YY" => give padStart(`${d.year % 100}`, 2, "0");
+    "Month" => give month;
+    "MONTH" => give upper(month);
+    "month" => give lower(month);
+    "Mon" => give month.substring(0, 3);
+    "MON" => give upper(month.substring(0, 3));
+    "mon" => give lower(month.substring(0, 3));
+    "MM" => give padStart(`${d.month}`, 2, "0");
+    "DDD" => give padStart(`${days - daysOf(d.year, 1, 1) + 1}`, 3, "0");
+    "DD" => give padStart(`${d.day}`, 2, "0");
+    "Day" => give day;
+    "DAY" => give upper(day);
+    "day" => give lower(day);
+    "Dy" => give day.substring(0, 3);
+    "DY" => give upper(day.substring(0, 3));
+    "dy" => give lower(day.substring(0, 3));
+    "HH24" => give padStart(`${hour}`, 2, "0");
+    "HH12", "HH" => give padStart(`${(hour + 11) % 12 + 1}`, 2, "0");
+    "MI" => give padStart(`${Math.floor(ms / 60000) % 60}`, 2, "0");
+    "SS" => give padStart(`${Math.floor(ms / 1000) % 60}`, 2, "0");
+    "MS" => give padStart(`${ms % 1000}`, 3, "0");
+    "AM", "PM" => give hour < 12 ? "AM" : "PM";
+    "Q" => give `${Math.ceil(d.month / 3)}`;
+    "WW" => give padStart(`${week(days)}`, 2, "0");
+    else => give mark;
+  }
+}
+
+ritual format(v: Value, pattern: words): words {
+  mortal out = "";
+  mortal i = 0;
+  chant (i < pattern.length) {
+    ask (pattern.substring(i, i + 1) === "\"") { // as it is
+      immortal end = indexFrom(pattern, "\"", i + 1);
+      immortal to = end < 0 ? pattern.length : end;
+      out += pattern.substring(i + 1, to);
+      i = to + 1;
+      continue;
+    }
+    immortal rest = pattern.substring(i, Math.min(pattern.length, i + 5));
+    immortal at = marks.findIndex(m => rest.startsWith(m));
+    ask (at < 0) {
+      out += pattern.substring(i, i + 1);
+      i++;
+      continue;
+    }
+    out += formatMark(marks[at], v);
+    i += marks[at].length;
+  }
+  give out;
+}
+
+ritual makeDate(year, month, day): number falters Fault {
+  ask (month < 1 || month > 12 || day < 1 || day > daysIn(year, month)) fail(Trouble.Range, `there is no day ${year}-${month}-${day}`);
+  give daysOf(year, month, day);
+}
+
+// ---- All of them ----
+
+ritual most(args: Value[], way): Value {
+  mortal out = nothing;
+  chant (immortal a of args) ask (!isNothing(a) && (isNothing(out) || compare(a, out) * way > 0)) out = a;
+  give out;
+}
+
+reveal ritual takesNothing(fn: Fn): thuth {
+  give fn === Fn.Concat || fn === Fn.ConcatWith || fn === Fn.Greatest || fn === Fn.Least || fn === Fn.TypeOf || fn === Fn.Quote ||
+    fn === Fn.JsonList || fn === Fn.JsonObject || fn === Fn.JsonPut || fn === Fn.JsonQuote;
+}
+
+// Whether it gives the same for the same values, so that it can be worked out in advance.
+reveal ritual isSteady(fn: Fn): thuth { give fn !== Fn.Random; }
+
+// ---- JSON ----
+
+// Queries often ask for several parts of the same words, one after the other.
+mortal lastWords = "";
+mortal lastJson: Json? = void;
+
+ritual jsonOf(s: words): Json falters Fault {
+  immortal have = lastJson;
+  ask (have !== void) { ask (lastWords === s) give have; }
+  immortal out = readJson(s);
+  lastWords = s;
+  lastJson = out;
+  give out;
+}
+
+// The part at the path in the second value, if there is one.
+ritual jsonPart(a: Value[]): Json? falters Fault { give a.length > 1 ? atPath(jsonOf(a[0].text), a[1].text) : jsonOf(a[0].text); }
+
+ritual isJson(s: words): thuth {
+  readJson(s) salvage (f) { give no; };
+  give yes;
+}
+
+ritual ofJson(fn: Fn, a: Value[]): Value falters Fault {
+  divine (fn) {
+    Fn.JsonValid => give truth(isJson(a[0].text));
+    Fn.JsonQuote => give text(valueJson(a[0]));
+    Fn.JsonList => give shorter(`[${a.map(v => valueJson(v)).join(",")}]`);
+    Fn.JsonObject => {
+      ask (a.length % 2 !== 0) fail(Trouble.Mismatch, "json_object needs a value for every name");
+      immortal out = evoke Object { fields: [] };
+      chant (mortal i = 0; i < a.length; i += 2) {
+        ask (isNothing(a[i])) fail(Trouble.Mismatch, "a name in json_object is NULL");
+        setField(out, show(a[i]), toJson(a[i + 1]));
+      }
+      give shorter(showJson(out));
+    }
+    Fn.JsonPut => {
+      ask (isNothing(a[0]) || isNothing(a[1])) give nothing;
+      give shorter(showJson(withPath(jsonOf(a[0].text), a[1].text, toJson(a[2]))));
+    }
+    else => { }
+  }
+  immortal j = jsonPart(a);
+  ask (j === void) give nothing;
+  else divine (fn) {
+    Fn.JsonGet => {
+      immortal v = fromJson(j);
+      give isNothing(v) ? nothing : text(show(v));
+    }
+    Fn.JsonKind => give text(kindOf(j));
+    Fn.JsonLength => give whole(j is List ? j.items.length : j is Object ? j.fields.length : 0);
+    else => give j is Object ? text(`[${j.fields.map(f => quoteJson(f.name)).join(",")}]`) : nothing;
+  }
+}
+
+ritual shorter(s: words): Value falters Fault {
+  ask (s.length > LONGEST) fail(Trouble.Range, "the words are too long");
+  give text(s);
+}
+
+ritual ofWords(fn: Fn, a: Value[]): Value falters Fault {
+  immortal s = a.length > 0 ? a[0].text : "";
+  immortal n = a.length;
+  divine (fn) {
+    Fn.Length => give whole(s.length);
+    Fn.Bytes => give whole(toUtf8(s).length);
+    Fn.Upper => give text(upper(s));
+    Fn.Lower => give text(lower(s));
+    Fn.Initcap => give text(initcap(s));
+    Fn.Trim => give text(n > 1 ? trimStart(trimEnd(s, a[1].text), a[1].text) : trim(s));
+    Fn.TrimStart => give text(trimStart(s, n > 1 ? a[1].text : " \t\n\r"));
+    Fn.TrimEnd => give text(trimEnd(s, n > 1 ? a[1].text : " \t\n\r"));
+    Fn.Substr => {
+      ask (n > 2 && a[2].num < 0) fail(Trouble.Range, "a part cannot have fewer than 0 characters");
+      give text(part(s, a[1].num, n > 2 ? a[2].num : s.length + Math.abs(a[1].num) + 1));
+    }
+    Fn.Replace => give shorter(replaceAll(s, a[1].text, a[2].text));
+    Fn.Reverse => give text(reverse(s));
+    Fn.Repeat => {
+      ask (s.length * a[1].num > LONGEST) fail(Trouble.Range, "the words are too long");
+      give text(times(s, Math.max(0, a[1].num)));
+    }
+    Fn.PadStart, Fn.PadEnd => {
+      immortal width = a[1].num;
+      ask (width > LONGEST) fail(Trouble.Range, "the words are too long");
+      ask (width <= s.length) give text(s.substring(0, Math.max(0, width)));
+      immortal fill = n > 2 ? a[2].text : " ";
+      give text(fn === Fn.PadStart ? padStart(s, width, fill) : padEnd(s, width, fill));
+    }
+    Fn.Left => give text(s.substring(0, a[1].num < 0 ? Math.max(0, s.length + a[1].num) : Math.min(s.length, a[1].num)));
+    Fn.Right => give text(s.substring(a[1].num < 0 ? Math.min(s.length, -a[1].num) : Math.max(0, s.length - a[1].num)));
+    Fn.Position => give whole(s.indexOf(a[1].text) + 1);
+    Fn.Concat => give shorter(a.filter(v => !isNothing(v)).map(v => show(v)).join(""));
+    Fn.ConcatWith => {
+      ask (isNothing(a[0])) give nothing;
+      give shorter(a.slice(1, n).filter(v => !isNothing(v)).map(v => show(v)).join(s));
+    }
+    Fn.SplitPart => give text(splitPart(s, a[1].text, a[2].num));
+    Fn.StartsWith => give truth(s.startsWith(a[1].text));
+    Fn.EndsWith => give truth(s.endsWith(a[1].text));
+    Fn.Code => give whole(s === "" ? 0 : s.charCodeAt(0));
+    Fn.FromCode => {
+      ask (a[0].num < 1 || a[0].num > 65535) fail(Trouble.Range, `there is no character ${a[0].num}`);
+      give text(String.fromCharCode(a[0].num));
+    }
+    Fn.Quote => give text(showLiteral(a[0]));
+    Fn.Hex => give text(hexOf(a[0]));
+    Fn.Translate => give text(translate(s, a[1].text, a[2].text));
+    Fn.Distance => {
+      ask (s.length * a[1].text.length > 4000000) fail(Trouble.Range, "the words are too long to compare");
+      give whole(distance(s, a[1].text));
+    }
+    Fn.Overlay => {
+      immortal count = n > 3 ? a[3].num : a[1].text.length;
+      give text(part(s, 1, a[2].num - 1) + a[1].text + part(s, a[2].num + count, s.length));
+    }
+    Fn.Soundex => give text(soundex(s));
+    Fn.Word => give text(wordAt(s, a[1].num));
+    Fn.RegexReplace => {
+      immortal how = n > 3 ? a[3].text : "";
+      give shorter(replace(regexFor(a[1].text, how.includes("i")), s, a[2].text, how.includes("g")));
+    }
+    Fn.RegexExtract => give extract(s, a[1].text, n > 2 ? a[2].num : 0);
+    Fn.RegexCount => give whole(countMatches(s, a[1].text));
+    Fn.RegexPosition => {
+      immortal m = match(regexFor(a[1].text, no), s, 0);
+      give whole(m.length === 0 ? 0 : m[0] + 1);
+    }
+    else => { }
+  }
+  fail(Trouble.Unsupported, `${fn} is missing`);
+  give nothing;
+}
+
+ritual ofNumbers(fn: Fn, a: Value[]): Value falters Fault {
+  immortal x = a.length > 0 ? a[0].num : 0;
+  immortal y = a.length > 1 ? a[1].num : 0;
+  divine (fn) {
+    Fn.Abs => give like(a[0], Math.abs(x));
+    Fn.Sign => give whole(x > 0 ? 1 : x < 0 ? -1 : 0);
+    Fn.Ceil => give like(a[0], Math.ceil(x));
+    Fn.Floor => give like(a[0], Math.floor(x));
+    Fn.Round => give like(a[0], round(x, y));
+    Fn.Trunc => {
+      immortal unit = 10 ** y;
+      give like(a[0], toZero(x * unit) / unit);
+    }
+    Fn.Sqrt => {
+      ask (x < 0) fail(Trouble.Range, "there is no square root of a negative number");
+      give real(Math.sqrt(x));
+    }
+    Fn.Cbrt => give real(x < 0 ? -((-x) ** (1 / 3)) : x ** (1 / 3));
+    Fn.Power => give checkedReal(x ** y);
+    Fn.Exp => give checkedReal(Math.exp(x));
+    Fn.Ln, Fn.Log10, Fn.Log2, Fn.Log => {
+      immortal value = fn === Fn.Log && a.length > 1 ? y : x;
+      ask (value <= 0) fail(Trouble.Range, "there is only a logarithm of numbers above 0");
+      ask (fn === Fn.Ln) give real(Math.log(x));
+      ask (fn === Fn.Log2) give real(Math.log(x) / Math.log(2));
+      ask (fn === Fn.Log && a.length > 1) give checkedReal(Math.log(y) / Math.log(x));
+      immortal near = Math.floor(Math.log(x) / Math.log(10) + 0.5);
+      give real(10 ** near === x ? near : Math.log(x) / Math.log(10)); // whole for 1000
+    }
+    Fn.Sin => give real(Math.sin(x));
+    Fn.Cos => give real(Math.cos(x));
+    Fn.Tan => give real(Math.tan(x));
+    Fn.Asin => give checkedReal(Math.asin(x));
+    Fn.Acos => give checkedReal(Math.acos(x));
+    Fn.Atan => give real(Math.atan(x));
+    Fn.Atan2 => give real(Math.atan2(x, y));
+    Fn.Sinh => give checkedReal((Math.exp(x) - Math.exp(-x)) / 2);
+    Fn.Cosh => give checkedReal((Math.exp(x) + Math.exp(-x)) / 2);
+    Fn.Tanh => give real(x > 20 ? 1 : x < -20 ? -1 : (Math.exp(2 * x) - 1) / (Math.exp(2 * x) + 1));
+    Fn.Degrees => give real(x * 180 / Math.PI);
+    Fn.Radians => give real(x * Math.PI / 180);
+    Fn.Pi => give real(Math.PI);
+    Fn.Mod, Fn.Div => {
+      ask (y === 0) fail(Trouble.Range, "nothing can be divided by 0");
+      ask (fn === Fn.Div) give checkedWhole(toZero(x / y));
+      give a[1].type === Type.Real ? real(x % y) : like(a[0], x % y);
+    }
+    Fn.Gcd => give whole(gcd(x, y));
+    Fn.Lcm => give x === 0 || y === 0 ? whole(0) : checkedWhole(Math.abs(x / gcd(x, y) * y));
+    Fn.Factorial => give whole(factorial(x));
+    Fn.Random => give real(Math.random());
+    Fn.Greatest => give most(a, 1);
+    Fn.Least => give most(a, -1);
+    Fn.Bucket => {
+      immortal high = a[2].num;
+      immortal n = a[3].num;
+      ask (n < 1 || high === y) fail(Trouble.Range, "there have to be parts, and room between the two numbers");
+      immortal at = Math.floor((x - y) / (high - y) * n) + 1;
+      give whole(Math.max(0, Math.min(n + 1, at)));
+    }
+    Fn.IsNaN => give truth(isNaN(x));
+    Fn.BitAnd => give whole((bits(x) & bits(y)) >>> 0);
+    Fn.BitOr => give whole((bits(x) | bits(y)) >>> 0);
+    Fn.BitXor => give whole((bits(x) ^ bits(y)) >>> 0);
+    Fn.BitNot => give whole(~bits(x) >>> 0);
+    Fn.ShiftLeft => give whole((bits(x) << y) >>> 0);
+    Fn.ShiftRight => give whole(bits(x) >>> y);
+    else => { }
+  }
+  give ofWords(fn, a);
+}
+
+reveal ritual callFn(fn: Fn, a: Value[]): Value falters Fault {
+  ask (!takesNothing(fn)) chant (immortal v of a) ask (v.type === Type.Nothing) give nothing;
+  divine (fn) {
+    Fn.TypeOf => give text(typeName(a[0].type));
+    Fn.JsonGet, Fn.JsonKind, Fn.JsonValid, Fn.JsonLength, Fn.JsonKeys, Fn.JsonList, Fn.JsonObject, Fn.JsonPut, Fn.JsonQuote => give ofJson(fn, a);
+    Fn.Now => give moment(clock);
+    Fn.Today => give date(Math.floor(clock / DAY));
+    Fn.Part => give real(partOf(a[0].text, a[1]));
+    Fn.Year => give whole(partOf("year", a[0]));
+    Fn.Month => give whole(partOf("month", a[0]));
+    Fn.Day => give whole(partOf("day", a[0]));
+    Fn.Hour => give whole(partOf("hour", a[0]));
+    Fn.Minute => give whole(partOf("minute", a[0]));
+    Fn.Second => give whole(Math.floor(partOf("second", a[0])));
+    Fn.Weekday => give whole(partOf("dow", a[0]));
+    Fn.DayOfYear => give whole(partOf("doy", a[0]));
+    Fn.Week => give whole(partOf("week", a[0]));
+    Fn.Quarter => give whole(partOf("quarter", a[0]));
+    Fn.MakeDate => give date(makeDate(a[0].num, a[1].num, a[2].num));
+    Fn.MakeMoment => {
+      ask (a[3].num < 0 || a[3].num > 23 || a[4].num < 0 || a[4].num > 59 || a[5].num < 0 || a[5].num >= 60) fail(Trouble.Range, "there is no such time");
+      give moment(makeDate(a[0].num, a[1].num, a[2].num) * DAY + ((a[3].num * 60 + a[4].num) * 60 + a[5].num) * 1000);
+    }
+    Fn.Truncate => give truncate(a[0].text, a[1]);
+    Fn.AddUnits => give addUnits(a[0], a[1].num, a[2].text);
+    Fn.DiffUnits => give whole(diffUnits(a[0].text, a[1], a[2]));
+    Fn.Format => give text(format(a[0], a[1].text));
+    Fn.LastDay => {
+      immortal d = dayOf(daysFrom(a[0]));
+      give date(daysOf(d.year, d.month, daysIn(d.year, d.month)));
+    }
+    Fn.Epoch => give real(msOf(a[0]) / 1000);
+    Fn.FromEpoch => give moment(Math.floor(a[0].num * 1000));
+    else => { }
+  }
+  give ofNumbers(fn, a);
+}

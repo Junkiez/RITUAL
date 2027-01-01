@@ -16,6 +16,8 @@
 /examples/mnist/mnist.js
 /examples/candles/candles.js
 /examples/galaxy/galaxy.js
+/examples/hearthwood/hearthwood.js
+/examples/hearthwood/sounds.js
 /examples/liquid/liquid.js
 /examples/suspension/suspension.js
 
@@ -38,3 +40,6 @@
 /playground/safetensors.js
 /playground/webgpu.js
 /playground/sources.json
+
+# The database of examples/grimoire
+/examples/grimoire/data/db/

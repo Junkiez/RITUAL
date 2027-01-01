@@ -72,6 +72,23 @@ func learns(t Type, fields map[Type][]Param) bool {
 	return visit(t)
 }
 
+// holdsFloat reports whether a t has a float in a field, where a number has 64 bits.
+func holdsFloat(t Type, fields map[Type][]Param, seen map[Type]bool) bool {
+	if t.isArray() {
+		return holdsFloat(t.elem(), fields, seen)
+	}
+	if seen[t] {
+		return false
+	}
+	seen[t] = true
+	for _, f := range fields[t] {
+		if f.Type == Float || holdsFloat(f.Type, fields, seen) {
+			return true
+		}
+	}
+	return false
+}
+
 func fieldsOf(p *Program) map[Type][]Param {
 	out := map[Type][]Param{}
 	for _, r := range p.Archetypes {
@@ -711,6 +728,10 @@ func (g *generator) gradient(e *Call) {
 	g.callKernel("ad_run")
 	g.op("local.get", state)
 	g.callKernel("ad_close")
+	if holdsFloat(first, g.fields, map[Type]bool{}) {
+		g.op("local.get", result)
+		g.callKernel("narrow:%s", first)
+	}
 	if g.cards != nil && g.cards.runs[f] {
 		g.ran()
 	} else if g.cards != nil {
@@ -1296,7 +1317,7 @@ func (g *generator) gradientKernels(part []string, rank int) (kernel, bool) {
 			p f64.const 1 b1 t i32.trunc_sat_f64_u $powi f64.sub f64.store 40 p f64.const 1 b2 t i32.trunc_sat_f64_u $powi f64.sub f64.store 48 p`}, true
 	case "powi":
 		return kernel{"x:f n:i", "f", "r:f", `f64.const 1 =r block loop n ! br_if 1 n #1 & if r x f64.mul =r end x x f64.mul =x n #1 >> =n br 0 end end r`}, true
-	case "watch", "zeros", "descend", "adam":
+	case "watch", "narrow", "zeros", "descend", "adam":
 		return g.learningKernel(part[0], Type(part[1])), true
 	}
 	return kernel{}, false
@@ -1355,6 +1376,7 @@ func (g *generator) adKind(back string) string {
 // first one, such as a gradient, have the same form.
 //
 //	watch (net) -> its gradient, which is 0 so far
+//	narrow (gradient): its sums have 64 bits, and now its floats become floats
 //	zeros (net) -> the same without telling the table
 //	descend (net, gradient, rate)
 //	adam (net, gradient, first, second, settings)
@@ -1473,6 +1495,9 @@ func (g *generator) learningKernel(name string, t Type) kernel {
 		switch {
 		case f.Type.isVec() && name == "watch":
 			body += " w #" + at + " + c #" + at + " + $watch:" + string(f.Type)
+		case f.Type == Float && name == "narrow":
+			body += " w w f64.load " + at + " f32.demote_f64 f64.promote_f32 f64.store " + at
+		case name == "narrow" && !holdsFloat(f.Type, g.fields, map[Type]bool{}):
 		case f.Type.isVec() && name == "zeros":
 		case f.Type.isVec():
 			body += inner(f.Type, func(o string) string { return o + " #" + at + " +" })

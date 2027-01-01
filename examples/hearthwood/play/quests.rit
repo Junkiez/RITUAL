@@ -1,0 +1,71 @@
+// Quests: which are open, how far they are, and what one gets.
+
+summon { Goal, Quest, questOf, quests } from "../data/quests.rit";
+summon { dropsOf } from "../data/drops.rit";
+summon { itemOf } from "../data/items.rit";
+summon { Game, flag, learn, note, sound, tellNews } from "./state.rit";
+summon { countOf, gain, take } from "./bag.rit";
+
+ritual keyFor(q: Quest, i: int): words { give q.id + i; }
+
+reveal ritual stateOf(g: Game, id: words): words { give g.quests.get(id, ""); }
+
+reveal ritual reachedSoFar(g: Game, q: Quest, i: int): int {
+  immortal goal = q.goals[i];
+  divine (goal.kind) {
+    "bring", "have" => give Math.min(goal.count, countOf(g.player.bag, goal.what));
+    "do" => give Math.min(goal.count, flag(g, goal.what));
+    else => give Math.min(goal.count, g.progress.get(keyFor(q, i), 0));
+  }
+}
+reveal ritual goalReached(g: Game, q: Quest, i: int): thuth { give reachedSoFar(g, q, i) >= q.goals[i].count; }
+reveal ritual allReached(g: Game, q: Quest): thuth { give range(q.goals.length).every(i => goalReached(g, q, i)); }
+
+reveal ritual openQuests(g: Game): Quest[] { give quests.filter(q => stateOf(g, q.id) === "open"); }
+
+// What somebody has to say: a new quest, one that is finished, or one that is not.
+reveal ritual offers(g: Game, who: words): Quest[] {
+  give quests.filter(q => q.giver === who && stateOf(g, q.id) === "" && q.after.every(a => stateOf(g, a) === "done"));
+}
+reveal ritual finished(g: Game, who: words): Quest[] { give quests.filter(q => q.taker === who && stateOf(g, q.id) === "open" && allReached(g, q)); }
+reveal ritual waiting(g: Game, who: words): Quest[] { give quests.filter(q => (q.taker === who || q.giver === who) && stateOf(g, q.id) === "open" && !allReached(g, q)); }
+
+reveal ritual accept(g: Game, q: Quest) {
+  g.quests[q.id] = "open";
+  tellNews(g, `New: ${q.name}`, "");
+  sound(g, "quest");
+  ask (q.id === "book") gain(g, "old_book", 1);
+  // whoever was there before does not have to go again
+  chant (immortal i, goal of q.goals) ask (goal.kind === "make" && g.made.get(goal.what, 0) > 0) g.progress[keyFor(q, i)] = goal.count;
+  // a boss does not come back
+  chant (immortal i, goal of q.goals) ask (goal.kind === "kill" && goal.what === "hollow_king" && g.kills.get(goal.what, 0) > 0) g.progress[keyFor(q, i)] = 1;
+}
+
+reveal ritual complete(g: Game, q: Quest) {
+  chant (immortal goal of q.goals) ask (goal.kind === "bring") take(g.player.bag, goal.what, goal.count);
+  g.quests[q.id] = "done";
+  tellNews(g, `Done: ${q.name}`, "");
+  sound(g, "done");
+  chant (immortal d of dropsOf(q.gives)) gain(g, d.item, d.least);
+  learn(g, "Crafting", q.worth / 4);
+  learn(g, "Fighting", q.worth / 3);
+}
+
+// Something has happened that a quest may have waited for.
+reveal ritual count(g: Game, kind: words, what: words, much: int) {
+  chant (immortal q of openQuests(g)) chant (immortal i, goal of q.goals) {
+    ask (goal.kind !== kind || goal.what !== what || goalReached(g, q, i)) continue;
+    g.progress[keyFor(q, i)] = g.progress.get(keyFor(q, i), 0) + much;
+    tellNews(g, `${goal.text} (${reachedSoFar(g, q, i)}/${goal.count})`, "");
+    ask (allReached(g, q)) sound(g, "quest");
+  }
+}
+
+// The one that the picture shows: the first of the story, or else any.
+reveal ritual tracked(g: Game): Quest? {
+  immortal open = openQuests(g);
+  ask (open.length === 0) give void;
+  chant (immortal q of open) ask (flag(g, "track_" + q.id) > 0) give q;
+  chant (immortal q of open) ask (q.main) give q;
+  give open[0];
+}

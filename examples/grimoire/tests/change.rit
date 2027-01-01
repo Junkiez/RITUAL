@@ -1,0 +1,202 @@
+// INSERT, UPDATE, DELETE, constraints, transactions, and changes of tables.
+
+summon { connect, disconnect, openDatabase } from "../engine.rit";
+summon { newDisk } from "../store/disk.rit";
+summon { fails, fresh, gives, run } from "./ask.rit";
+summon { finish } from "./check.rit";
+
+ritual inserting() {
+  immortal s = fresh();
+  run(s, "CREATE TABLE t (id INTEGER PRIMARY KEY, a TEXT DEFAULT 'none', b REAL NOT NULL DEFAULT 1 + 1, d DATE)");
+  gives(s, "INSERT INTO t DEFAULT VALUES RETURNING *", "1 none 2.0 NULL");
+  gives(s, "INSERT INTO t (a, b) VALUES ('x', 3), (NULL, 4.5) RETURNING id, a", "2 x|3 NULL");
+  gives(s, "INSERT INTO t VALUES (10, 'y', 1, '2024-02-29') RETURNING d + 1", "2024-03-01");
+  gives(s, "INSERT INTO t (a) SELECT upper(a) FROM t WHERE a IS NOT NULL RETURNING id, a", "11 NONE|12 X|13 Y");
+  gives(s, "INSERT INTO t (b) VALUES ('7.5') RETURNING b", "7.5");
+  fails(s, "INSERT INTO t (b) VALUES (NULL)", "\"t.b\" cannot be NULL");
+  fails(s, "INSERT INTO t (b) VALUES ('x')", "\"x\" is not a valid REAL");
+  fails(s, "INSERT INTO t (a) VALUES (1)", "\"a\" is TEXT, and this is INTEGER");
+  fails(s, "INSERT INTO t (c) VALUES (1)", "\"t\" has no column \"c\"");
+  fails(s, "INSERT INTO t (a, b) VALUES (1)", "there are 2 columns, but 1 values");
+  fails(s, "INSERT INTO t (id) VALUES (20), (20)", "already a row in \"t\" with id = 20");
+  gives(s, "SELECT count(*), max(id) FROM t", "8 14"); // nothing of what failed is there
+  gives(s, "CREATE TABLE copy AS SELECT id * 2 AS twice, a FROM t WHERE id < 3", "CREATE TABLE 1");
+  gives(s, "SELECT * FROM copy", "2 none|4 x");
+  gives(s, "CREATE TABLE IF NOT EXISTS copy (z INTEGER)", "CREATE TABLE 0");
+  fails(s, "CREATE TABLE copy (z INTEGER)", "there is already something called \"copy\"");
+}
+
+ritual updating() {
+  immortal s = fresh();
+  run(s, "CREATE TABLE t (id INTEGER PRIMARY KEY, n INTEGER UNIQUE, w TEXT); INSERT INTO t VALUES (1, 10, 'a'), (2, 20, 'b'), (3, 30, 'c')");
+  gives(s, "UPDATE t SET n = n + 10", "UPDATE 3"); // 10 becomes 20 while there is still a 20
+  gives(s, "UPDATE t SET id = id + 1 RETURNING id, n", "2 20|3 30|4 40");
+  gives(s, "INSERT INTO t (n) VALUES (50) RETURNING id", "5");
+  fails(s, "UPDATE t SET n = 1 WHERE id < 4", "already a row in \"t\" with n = 1");
+  gives(s, "SELECT n FROM t ORDER BY n", "20|30|40|50");
+  gives(s, "UPDATE t SET n = id, id = n WHERE id = 2 RETURNING *", "20 2 a");
+  gives(s, "UPDATE t SET w = x.w FROM (VALUES (20, 'new'), (3, 'too')) AS x (id, w) WHERE x.id = t.id RETURNING t.id, t.w", "20 new|3 too");
+  gives(s, "UPDATE t AS u SET w = (SELECT max(w) FROM t) WHERE u.w IS NULL RETURNING w", "too");
+  gives(s, "DELETE FROM t WHERE n > 35 RETURNING n", "40|50");
+  gives(s, "DELETE FROM t WHERE id IN (SELECT id FROM t WHERE w = 'too')", "DELETE 1");
+  gives(s, "DELETE FROM t", "DELETE 1");
+  gives(s, "SELECT count(*) FROM t", "0");
+  gives(s, "CHECK DATABASE", "");
+}
+
+ritual upserting() {
+  immortal s = fresh();
+  run(s, "CREATE TABLE words (word TEXT PRIMARY KEY, n INTEGER DEFAULT 1, note TEXT); INSERT INTO words (word) VALUES ('a'), ('b')");
+  gives(s, "INSERT INTO words (word) VALUES ('a'), ('c') ON CONFLICT DO NOTHING RETURNING word", "c");
+  gives(s, "INSERT INTO words (word) VALUES ('a'), ('d') ON CONFLICT (word) DO UPDATE SET n = words.n + excluded.n RETURNING word, n", "a 2|d 1");
+  gives(s, "INSERT INTO words (word, n) VALUES ('a', 9), ('b', 9) ON CONFLICT (word) DO UPDATE SET n = excluded.n WHERE words.n > 1 RETURNING word, n", "a 9");
+  fails(s, "INSERT INTO words (word) VALUES ('z'), ('z') ON CONFLICT (word) DO UPDATE SET n = 5", "twice");
+  fails(s, "INSERT INTO words (word) VALUES ('a') ON CONFLICT (n) DO NOTHING", "nothing makes (n) unique");
+  gives(s, "SELECT word, n FROM words ORDER BY word", "a 9|b 1|c 1|d 1");
+}
+
+ritual constraints() {
+  immortal s = fresh();
+  run(s, `CREATE TABLE teams (id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL);
+    CREATE TABLE people (id INTEGER PRIMARY KEY, team INTEGER REFERENCES teams ON DELETE SET NULL ON UPDATE CASCADE, boss INTEGER REFERENCES people ON DELETE CASCADE,
+      age INTEGER CHECK (age >= 0), start DATE, stop DATE, CONSTRAINT order_of_dates CHECK (start < stop));
+    CREATE TABLE desks (floor INTEGER, place TEXT, person INTEGER DEFAULT 1 REFERENCES people ON DELETE SET DEFAULT, PRIMARY KEY (floor, place));
+    CREATE TABLE keys (floor INTEGER, place TEXT, code TEXT, FOREIGN KEY (floor, place) REFERENCES desks ON UPDATE CASCADE);
+    INSERT INTO teams VALUES (1, 'red'), (2, 'blue');
+    INSERT INTO people VALUES (1, 1, NULL, 50, NULL, NULL), (2, 1, 1, 40, NULL, NULL), (3, 2, 2, 30, NULL, NULL), (4, 2, 1, 20, NULL, NULL);
+    INSERT INTO desks VALUES (1, 'a', 2), (1, 'b', 4), (2, 'a', NULL);
+    INSERT INTO keys VALUES (1, 'a', 'k1'), (NULL, 'z', 'k2')`);
+  fails(s, "INSERT INTO people (age) VALUES (-1)", "breaks the rule \"people_age_check\"");
+  fails(s, "INSERT INTO people (start, stop) VALUES ('2024-02-01', '2024-01-01')", "order_of_dates");
+  gives(s, "INSERT INTO people (id, start) VALUES (9, '2024-02-01')", "INSERT 1"); // unknown is not wrong
+  fails(s, "INSERT INTO teams (name) VALUES ('red')", "with name = red");
+  fails(s, "INSERT INTO people (team) VALUES (7)", "there is no such row in \"teams\"");
+  fails(s, "INSERT INTO keys VALUES (1, 'c', 'k')", "floor, place = 1, c");
+  fails(s, "INSERT INTO desks (floor) VALUES (3)", "\"desks.place\" cannot be NULL");
+  gives(s, "INSERT INTO people (id, boss) VALUES (20, 21), (21, 20)", "INSERT 2"); // each needs the other
+  gives(s, "UPDATE teams SET id = id + 10", "UPDATE 2");
+  gives(s, "SELECT id, team FROM people WHERE team IS NOT NULL ORDER BY id", "1 11|2 11|3 12|4 12");
+  gives(s, "DELETE FROM teams WHERE name = 'blue'", "DELETE 1");
+  gives(s, "SELECT id, team FROM people WHERE id < 5 ORDER BY id", "1 11|2 11|3 NULL|4 NULL");
+  gives(s, "DELETE FROM people WHERE id = 2", "DELETE 1"); // and 3, who worked for them
+  gives(s, "SELECT id FROM people ORDER BY id", "1|4|9|20|21");
+  gives(s, "SELECT floor, place, person FROM desks ORDER BY 1, 2", "1 a 1|1 b 4|2 a NULL");
+  gives(s, "UPDATE desks SET floor = 5 WHERE place = 'a' AND floor = 1", "UPDATE 1");
+  gives(s, "SELECT floor FROM keys WHERE code = 'k1'", "5");
+  fails(s, "DELETE FROM desks WHERE floor = 5", "\"keys\" still has rows with floor, place = 5, a");
+  fails(s, "DROP TABLE teams", "\"people\" refers to \"teams\"");
+  fails(s, "CREATE TABLE x (a INTEGER REFERENCES nobody)", "there is no table \"nobody\"");
+  fails(s, "CREATE TABLE x (a TEXT REFERENCES teams)", "have different types");
+  fails(s, "CREATE TABLE x (a INTEGER REFERENCES people (age))", "UNIQUE or its PRIMARY KEY");
+  fails(s, "CREATE TABLE x (a INTEGER CHECK (b > 1))", "there is no column \"b\"");
+  fails(s, "SELECT * FROM x", "there is no table \"x\"");
+  gives(s, "CHECK DATABASE", "");
+}
+
+ritual transactions() {
+  immortal db = openDatabase(newDisk()) salvage (f) { doom f.text; };
+  immortal a = connect(db);
+  immortal b = connect(db);
+  run(a, "CREATE TABLE t (n INTEGER); INSERT INTO t VALUES (1)");
+  run(a, "BEGIN; INSERT INTO t VALUES (2)");
+  gives(a, "SELECT count(*) FROM t", "2");
+  gives(b, "SELECT count(*) FROM t", "1");
+  fails(b, "INSERT INTO t VALUES (9)", "Busy");
+  fails(a, "INSERT INTO t VALUES (1 / 0)", "divided by 0");
+  gives(a, "SELECT count(*) FROM t", "2"); // the transaction goes on
+  run(b, "BEGIN");
+  gives(b, "SELECT count(*) FROM t", "1");
+  run(a, "COMMIT");
+  gives(b, "SELECT count(*) FROM t", "1"); // still what it was when b began
+  fails(b, "INSERT INTO t VALUES (9)", "somebody else has changed the database");
+  run(b, "ROLLBACK");
+  gives(b, "SELECT count(*) FROM t", "2");
+  run(a, "BEGIN; DELETE FROM t; SAVEPOINT x; INSERT INTO t VALUES (5); CREATE TABLE u (z INTEGER); SAVEPOINT y; DROP TABLE t");
+  fails(a, "SELECT * FROM t", "no table");
+  run(a, "ROLLBACK TO y");
+  gives(a, "SELECT * FROM t", "5");
+  run(a, "ROLLBACK TO x");
+  fails(a, "SELECT * FROM u", "no table");
+  gives(a, "SELECT count(*) FROM t", "0");
+  fails(a, "RELEASE y", "there is no savepoint \"y\"");
+  run(a, "ROLLBACK");
+  gives(a, "SELECT count(*) FROM t", "2");
+  run(a, "BEGIN READ ONLY");
+  fails(a, "DELETE FROM t", "READ ONLY");
+  run(a, "COMMIT");
+  fails(a, "COMMIT", "there is no transaction to commit");
+  run(a, "BEGIN; DELETE FROM t");
+  disconnect(a);
+  gives(b, "DELETE FROM t WHERE n = 1", "DELETE 1");
+  // the names of tables are part of a transaction as well
+  run(a, "BEGIN; ALTER TABLE t RENAME TO tt; ROLLBACK");
+  gives(a, "SELECT count(*) FROM t", "1");
+  fails(a, "ALTER TABLE t ADD COLUMN n INTEGER", "already");
+  gives(a, "SELECT * FROM t", "2");
+}
+
+ritual altering() {
+  immortal s = fresh();
+  run(s, `CREATE TABLE a (id INTEGER PRIMARY KEY, name TEXT, n INTEGER CHECK (n > 0));
+    CREATE TABLE b (x INTEGER REFERENCES a (id), y TEXT, UNIQUE (x, y));
+    CREATE INDEX a_n ON a (n);
+    INSERT INTO a VALUES (1, 'one', 5), (2, 'two', 6);
+    INSERT INTO b VALUES (1, 'p')`);
+  gives(s, "ALTER TABLE a ADD COLUMN extra REAL NOT NULL DEFAULT 0.5", "ALTER TABLE 1");
+  gives(s, "ALTER TABLE b ADD COLUMN z INTEGER UNIQUE", "ALTER TABLE 1");
+  gives(s, "SELECT * FROM a", "1 one 5 0.5|2 two 6 0.5");
+  gives(s, "SELECT * FROM b", "1 p NULL");
+  fails(s, "ALTER TABLE a ADD COLUMN q INTEGER NOT NULL", "it needs a DEFAULT");
+  fails(s, "ALTER TABLE a ADD COLUMN q INTEGER DEFAULT 0 CHECK (q > 1)", "breaks the rule");
+  fails(s, "ALTER TABLE a ADD COLUMN q INTEGER UNIQUE DEFAULT 1", "more than one row");
+  gives(s, "ALTER TABLE a RENAME COLUMN n TO amount", "ALTER TABLE 1");
+  gives(s, "ALTER TABLE a RENAME COLUMN id TO key_", "ALTER TABLE 1");
+  fails(s, "INSERT INTO a (amount) VALUES (-1)", "breaks the rule");
+  fails(s, "INSERT INTO b (x) VALUES (77)", "no such row in \"a\"");
+  gives(s, "ALTER TABLE a RENAME TO first", "ALTER TABLE 1");
+  fails(s, "INSERT INTO b (x) VALUES (77)", "no such row in \"first\"");
+  gives(s, "SELECT name FROM first WHERE amount = 6", "two");
+  gives(s, "ALTER TABLE first DROP COLUMN name", "ALTER TABLE 1");
+  gives(s, "SELECT * FROM first WHERE amount = 6", "2 6 0.5");
+  gives(s, "ALTER TABLE first DROP COLUMN amount", "ALTER TABLE 1");
+  gives(s, "SHOW INDEXES", "b_x_y_key b x, y true|b_z_key b z true");
+  fails(s, "ALTER TABLE first DROP COLUMN key_", "PRIMARY KEY");
+  fails(s, "ALTER TABLE b DROP COLUMN y", "needs \"y\"");
+  fails(s, "ALTER TABLE nothing_ DROP COLUMN y", "there is no table");
+  gives(s, "SHOW COLUMNS FROM first", "key_ INTEGER false PRIMARY NULL|extra REAL false  0.5");
+  gives(s, "CHECK DATABASE", "");
+  run(s, "CREATE VIEW v AS SELECT key_, extra * 2 AS e FROM first");
+  gives(s, "SELECT e FROM v WHERE key_ = 2", "1.0");
+  fails(s, "ALTER TABLE first DROP COLUMN extra", "the view \"v\" would not work");
+  fails(s, "DROP TABLE v", "there is no TABLE \"v\"");
+  fails(s, "INSERT INTO v VALUES (1, 2)", "is a view");
+  gives(s, "CREATE OR REPLACE VIEW v (a) AS SELECT count(*) FROM first", "CREATE VIEW 1");
+  gives(s, "SELECT a + 1 FROM v", "3");
+  gives(s, "DROP VIEW v; DROP TABLE b; DROP TABLE first; SHOW TABLES", "");
+  gives(s, "DROP TABLE IF EXISTS b", "DROP 0");
+  gives(s, "CHECK DATABASE", "");
+}
+
+ritual indexing() {
+  immortal s = fresh();
+  run(s, "CREATE TABLE t (id INTEGER PRIMARY KEY, n INTEGER, w TEXT); INSERT INTO t (n, w) SELECT value % 10, 'w' || value FROM generate_series(1, 50)");
+  gives(s, "CREATE INDEX t_n ON t (n)", "CREATE INDEX 1");
+  run(s, "INSERT INTO t (n) VALUES (77); UPDATE t SET n = 78 WHERE id = 1; DELETE FROM t WHERE id = 2");
+  gives(s, "SELECT id FROM t WHERE n > 70 ORDER BY n", "51|1");
+  fails(s, "CREATE UNIQUE INDEX t_u ON t (n)", "more than one row with n = ");
+  gives(s, "CREATE UNIQUE INDEX t_u ON t (w)", "CREATE INDEX 1");
+  fails(s, "INSERT INTO t (w) VALUES ('w9')", "already a row in \"t\" with w = w9");
+  gives(s, "CREATE INDEX IF NOT EXISTS t_n ON t (w)", "CREATE INDEX 0");
+  fails(s, "DROP INDEX t_m", "there is no INDEX \"t_m\"; did you mean \"t_n\"?");
+  gives(s, "DROP INDEX t_n", "DROP 1");
+  gives(s, "CHECK DATABASE", "");
+}
+
+inserting();
+updating();
+upserting();
+constraints();
+transactions();
+altering();
+indexing();
+finish("change");

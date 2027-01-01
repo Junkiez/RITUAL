@@ -1,0 +1,86 @@
+// CSV as RFC 4180 has it: fields with commas, quotes or line ends stand in quotes.
+
+summon { Fault, Trouble, fail } from "../base/fault.rit";
+summon { trim } from "../base/text.rit";
+summon { Type, Value, show } from "../base/values.rit";
+
+// A field in quotes is words even if it looks like nothing.
+reveal archetype Field { text: words, quoted: thuth }
+
+// Finds out what is between the fields: the first line has it most often.
+reveal ritual separatorOf(s: words): words {
+  mortal best = ",";
+  mortal most = 0;
+  immortal line = s.split("\n")[0];
+  chant (immortal by of [",", ";", "\t", "|"]) {
+    immortal n = line.split(by).length;
+    ask (n > most) {
+      most = n;
+      best = by;
+    }
+  }
+  give best;
+}
+
+reveal ritual readCsv(s: words, by: words): Field[][] falters Fault {
+  immortal out: Field[][] = [];
+  immortal separator = by.charCodeAt(0);
+  immortal n: int = s.length;
+  mortal i: int = s.startsWith("\uFEFF") ? 1 : 0;
+  mortal line = 1;
+  mortal row: Field[] = [];
+  chant (i < n) {
+    // one field
+    ask (s.charCodeAt(i) === 34) {
+      immortal started = line;
+      mortal text = "";
+      mortal from: int = i + 1;
+      i++;
+      chant {
+        ask (i >= n) fail(Trouble.Syntax, `the quote in line ${started} never ends`);
+        immortal c = s.charCodeAt(i);
+        ask (c === 10) line++;
+        ask (c === 34) {
+          text += s.substring(from, i);
+          i++;
+          ask (i >= n || s.charCodeAt(i) !== 34) banish;
+          from = i; // two of them stand for one
+        }
+        i++;
+      }
+      ask (i < n && s.charCodeAt(i) !== separator && s.charCodeAt(i) !== 10 && s.charCodeAt(i) !== 13) {
+        fail(Trouble.Syntax, `in line ${line}, there is something behind a closing quote`);
+      }
+      row.push(evoke Field { text, quoted: yes });
+    } else {
+      immortal from = i;
+      chant (i < n && s.charCodeAt(i) !== separator && s.charCodeAt(i) !== 10 && s.charCodeAt(i) !== 13) i++;
+      row.push(evoke Field { text: s.substring(from, i), quoted: no });
+    }
+    // and what comes after it
+    ask (i < n && s.charCodeAt(i) === separator) {
+      i++;
+      ask (i >= n) row.push(evoke Field { text: "", quoted: no });
+      continue;
+    }
+    ask (i < n && s.charCodeAt(i) === 13) i++;
+    ask (i < n && s.charCodeAt(i) === 10) i++;
+    line++;
+    ask (row.length > 1 || row[0].text !== "" || row[0].quoted) out.push(row); // an empty line is none
+    row = [];
+  }
+  ask (row.length > 0) out.push(row);
+  give out;
+}
+
+reveal ritual writeField(s: words, by: words): words {
+  immortal plain = s !== "" && !s.includes(by) && !s.includes("\"") && !s.includes("\n") && !s.includes("\r") && trim(s) === s;
+  give plain ? s : "\"" + s.split("\"").join("\"\"") + "\"";
+}
+
+// NULL is an empty field, and empty words are "".
+reveal ritual writeCsv(names: words[], rows: Value[][], by: words): words {
+  immortal lines = [names.map(n => writeField(n, by)).join(by)];
+  chant (immortal row of rows) lines.push(row.map(v => v.type === Type.Nothing ? "" : writeField(show(v), by)).join(by));
+  give lines.join("\r\n") + "\r\n";
+}

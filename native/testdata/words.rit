@@ -1,0 +1,70 @@
+// Every kind of value as words and as JSON. native_test.go compares what a native program
+// makes of them with what the host does.
+
+archetype Circle { r: number, name: words }
+archetype Box { w: number, inside: Shape?, parts: Shape[] }
+spirit Shape { Circle, Box }
+glyph Color { Red, Green }
+archetype Leaf { a: number, b: float, c: half, d: int, e: byte, f: tiny, big: thuth, col: Color, s: words }
+archetype Node {
+  name: words, next: Node?, leaf: Leaf, leaves: Leaf[], color: Color,
+  m: float[,], mm: float4x4, v2: float2, v3: float3, hs: half[], bs: byte[], ts: tiny[,,], ints: int[], ww: words[][], vs: float3[],
+  shape: Shape, shapes: Shape[], sizes: tome<words, number>, by: tome<number, Leaf>, maybe: words?, none: Node[]
+}
+
+ritual leaf(i): Leaf {
+  give evoke Leaf { a: i / 3, b: 0.1 * i, c: 0.3 * i, d: i, e: i, f: 0 - i, big: i > 1, col: Color.Green, s: "q\"\\\n\t é ☕ 🔥 " + i };
+}
+
+ritual node(): Node {
+  immortal b = evoke Box { w: 1, inside: void, parts: [] };
+  b.inside = b;
+  b.parts.push(evoke Circle { r: 2, name: "in" });
+  b.parts.push(b);
+  immortal t: tome<words, number> = {};
+  t["plain-1"] = 1;
+  t["with space"] = 0 / 0;
+  t[""] = -1 / 0;
+  t["☕"] = 1e21;
+  immortal by: tome<number, Leaf> = {};
+  by[0.5] = leaf(5);
+  immortal g: float[,] = float[2, 3];
+  g[1, 2] = 0.7;
+  g[0, 0] = 2097152.25;
+  immortal square: float[,] = float[4, 4];
+  square[1, 2] = 0.1;
+  immortal four = float4x4(square);
+  immortal n = evoke Node {
+    name: "first", next: void, leaf: leaf(1), leaves: [leaf(2), leaf(3)], color: Color.Red,
+    m: g, mm: four, v2: float2(1, 0.1), v3: float3(1, 2, 1 / 3), hs: [0.1, 2048.5, 65504], bs: [1, 255], ts: tiny[2, 1, 2],
+    ints: [-1, 2147483647], ww: [["a", "b\""], []], vs: [float3(1, 2, 3), float3(4, 5, 6)],
+    shape: b, shapes: [b, evoke Circle { r: 3, name: "x" }], sizes: t, by: by, maybe: void, none: []
+  };
+  n.next = n;
+  give n;
+}
+
+immortal n = node();
+tell(n);
+tell(`${n}`);
+tell([[leaf(1)], []], ["a", "b"], [["a"], ["b", "c"]], n.sizes, n.by, n.m, n.ts, n.mm, n.v3, n.vs, n.hs, n.shapes);
+tell(`${n.shape} and ${[1, 2]} and ${n.leaves} and ${n.sizes} ${n.color} ${n.m}`);
+tell(leaf(4));
+archetype Inner { at: float3, x: Leaf }
+archetype Outer { big: number, bigger: number, none: Leaf[], rows: number[][], all: Inner[], in_: words, one: Inner, m: float[,] }
+tell("in front", evoke Outer { big: 2 ** 63, bigger: 1e22, none: [], rows: [[1, 0 / 0], []], all: [evoke Inner { at: float3(1, 2, 3), x: leaf(1) }], in_: "\u007f", one: evoke Inner { at: float3(0, 0, 1 / 0), x: leaf(2) }, m: n.m }, "behind");
+tell(n.hs[0], n.hs[1]);
+tell(imprint(json, n.leaves));
+tell(imprint(json, n.m));
+tell(imprint(json, n.ts));
+tell(imprint(json, n.v3), imprint(json, n.vs), imprint(json, n.ww), imprint(json, n.mm), imprint(json, n.hs));
+tell(imprint(json, 0 / 0), imprint(json, "a\u007f"), imprint(json, yes), imprint(json, Color.Red));
+
+mortal x = 12345.678;
+chant (immortal i := range(2000)) {
+  x = (x * 16807.3 + 0.1234567) % 2147483647;
+  immortal scale = 10 ** (i % 60 - 30);
+  immortal f: float[] = [x * scale / 1e5, x];
+  immortal h: half[] = [x / 1e5, x / 1e9, x / 1e12, x / 1e15];
+  tell(x * scale, f, h, [x / 7, Math.round(x)]);
+}

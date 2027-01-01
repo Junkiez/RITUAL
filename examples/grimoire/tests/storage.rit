@@ -1,0 +1,252 @@
+// Trees, transactions and what is left after the power went out.
+
+summon { same, holds, finish } from "./check.rit";
+summon { Dice, chance, newDice, roll } from "./random.rit";
+summon { Fault, Trouble } from "../base/fault.rit";
+summon { times } from "../base/text.rit";
+summon { Value, compareRows, show, text, whole } from "../base/values.rit";
+summon { Disk, Write, newDisk, replay, takeWrites } from "../store/disk.rit";
+summon { Store, Txn, backTo, begin, checkpoint, commit, mark, open, release, rollback, startWriting } from "../store/pages.rit";
+summon { back, clear, examine, find, first, forth, keyAt, last, newTree, put, remove, rowAt, saveTrees, seek, seekBack, treeOf } from "../store/btree.rit";
+
+// The same content, simply as a tome.
+archetype Model { rows: tome<number, words> }
+
+ritual keyFor(n): Value[] { give [text(`key ${n % 7}`), whole(n)]; }
+
+ritual change(t: Txn, tree, m: Model, d: Dice, most) falters Fault {
+  immortal n = roll(d, most);
+  ask (chance(d, 60)) {
+    immortal s = times(`${n}-`, 1 + roll(d, 30));
+    put(t, tree, keyFor(n), [text(s)]);
+    m.rows[n] = s;
+  } else {
+    immortal was = remove(t, tree, keyFor(n));
+    ask (was !== m.rows.has(n)) same("remove", was, !was);
+    ask (was) m.rows.drop(n);
+  }
+}
+
+// Everything that is in a tree, as words.
+ritual content(t: Txn, tree): words falters Fault {
+  immortal out: words[] = [];
+  immortal c = first(t, treeOf(t, tree).root);
+  chant (!c.over) {
+    out.push(`${show(keyAt(c)[1])}=${show(rowAt(c)[0])}`);
+    forth(c);
+  }
+  give out.join(" ");
+}
+ritual expectedOf(m: Model): words {
+  give m.rows.keys().sort(n => (n % 7) * 1000000 + n).map(n => `${n}=${m.rows[n]}`).join(" ");
+}
+ritual problems(t: Txn, tree): words falters Fault {
+  immortal wrong: words[] = [];
+  immortal seen: tome<number, thuth> = {};
+  examine(t, tree, seen, wrong);
+  examine(t, 0, seen, wrong);
+  give wrong.join("; ");
+}
+
+// ---- Trees ----
+
+ritual trees(seed, most, steps) falters Fault {
+  immortal d = newDice(seed);
+  immortal s = open(newDisk());
+  immortal m = evoke Model { rows: {} };
+  mortal t = begin(s, no);
+  startWriting(t);
+  immortal tree = newTree(t);
+  chant (mortal i = 0; i < steps; i++) {
+    change(t, tree, m, d, most);
+    ask (i % 97 === 0) {
+      saveTrees(t);
+      commit(t);
+      t = begin(s, no);
+      startWriting(t);
+    }
+  }
+  same(`tree ${seed}`, content(t, tree), expectedOf(m));
+  same(`examine ${seed}`, problems(t, tree), "");
+  same(`count ${seed}`, treeOf(t, tree).count, m.rows.length);
+  // backwards
+  immortal down: number[] = [];
+  immortal c = last(t, treeOf(t, tree).root);
+  chant (!c.over) { down.push(keyAt(c)[1].num); back(c); }
+  same(`back ${seed}`, down.map(String).join(" "), m.rows.keys().sort(n => -((n % 7) * 1000000 + n)).map(String).join(" "));
+  // looking for a place, with whole keys and only their start
+  immortal sorted = m.rows.keys().sort(n => (n % 7) * 1000000 + n);
+  chant (mortal i = 0; i < 60; i++) {
+    immortal key = keyFor(roll(d, most));
+    immortal bound = chance(d, 30) ? [key[0]] : key;
+    immortal after = chance(d, 50);
+    // the first one that is not before the bound
+    immortal at = sorted.findIndex(n => startOrder(keyFor(n), bound) > (after ? 0 : -1));
+    immortal up = seek(t, treeOf(t, tree).root, bound, after);
+    same("seek", up.over ? -1 : keyAt(up)[1].num, at < 0 ? -1 : sorted[at]);
+    immortal low = seekBack(t, treeOf(t, tree).root, bound, after);
+    immortal under = at < 0 ? sorted.length - 1 : at - 1;
+    same("seekBack", low.over ? -1 : keyAt(low)[1].num, under < 0 ? -1 : sorted[under]);
+    immortal n = key[1].num;
+    immortal row = find(t, treeOf(t, tree).root, key);
+    same("find", row === void ? "nothing" : show(row[0]), m.rows.get(n, "nothing"));
+  }
+  clear(t, tree);
+  same("clear", content(t, tree), "");
+  rollback(t);
+  t = begin(s, yes);
+  same("nothing of it happened", treeOf(t, tree).count > 0, m.rows.length > 0);
+}
+ritual startOrder(key: Value[], bound: Value[]): number { give compareRows(key.slice(0, bound.length), bound); }
+
+chant (immortal seed, most of [40, 300, 5000, 5000]) trees(seed, most, 4000) salvage (f) { doom f.text; };
+
+// ---- Savepoints and snapshots ----
+
+ritual savepoints() falters Fault {
+  immortal d = newDice(77);
+  immortal s = open(newDisk());
+  mortal m = evoke Model { rows: {} };
+  immortal t = begin(s, no);
+  startWriting(t);
+  immortal tree = newTree(t);
+  immortal models: Model[] = [];
+  chant (mortal i = 0; i < 400; i++) {
+    immortal what = roll(d, 10);
+    ask (what < 3) {
+      mark(t, `m${models.length}`);
+      models.push(mirror(m));
+    } else ask (what === 3 && models.length > 0) {
+      immortal to = roll(d, models.length);
+      backTo(t, to);
+      chant (models.length > to + 1) models.pop();
+      m = mirror(models[to]);
+      same("back to a savepoint", content(t, tree), expectedOf(m));
+    } else ask (what === 4 && models.length > 0) {
+      immortal to = roll(d, models.length);
+      release(t, to);
+      chant (models.length > to) models.pop();
+    } else chant (immortal _ := range(20)) change(t, tree, m, d, 500);
+  }
+  same("after savepoints", content(t, tree), expectedOf(m));
+  same("examine after savepoints", problems(t, tree), "");
+  saveTrees(t);
+  commit(t);
+  // every page is either in a tree or free
+  immortal r = begin(s, yes);
+  immortal seen: tome<number, thuth> = {};
+  immortal wrong: words[] = [];
+  examine(r, tree, seen, wrong);
+  examine(r, 0, seen, wrong);
+  same("no page is lost", seen.length + s.free.length, s.next - 1);
+}
+savepoints() salvage (f) { doom f.text; };
+
+ritual snapshots() falters Fault {
+  immortal d = newDice(5);
+  immortal s = open(newDisk());
+  immortal m = evoke Model { rows: {} };
+  mortal t = begin(s, no);
+  startWriting(t);
+  immortal tree = newTree(t);
+  saveTrees(t);
+  commit(t);
+  immortal readers: Txn[] = [];
+  immortal seen: words[] = [];
+  chant (mortal i = 0; i < 60; i++) {
+    t = begin(s, no);
+    startWriting(t);
+    chant (immortal _ := range(15)) change(t, tree, m, d, 300);
+    saveTrees(t);
+    commit(t);
+    readers.push(begin(s, yes));
+    seen.push(expectedOf(m));
+    ask (chance(d, 30)) {
+      immortal i = roll(d, readers.length);
+      rollback(readers[i]);
+      readers[i] = begin(s, yes);
+      seen[i] = expectedOf(m);
+    }
+  }
+  chant (immortal i, r of readers) same(`snapshot ${i}`, content(r, tree), seen[i]);
+  chant (immortal r of readers) rollback(r);
+  same("nothing waits", s.waiting.length, 0);
+
+  immortal a = begin(s, no);
+  immortal b = begin(s, no);
+  startWriting(a);
+  startWriting(b) salvage (f) { same("one writer", f.kind, Trouble.Busy); };
+  put(a, tree, keyFor(1), [text("a")]);
+  saveTrees(a);
+  commit(a);
+  startWriting(b) salvage (f) { same("too late", f.text, "somebody else has changed the database since this transaction began"); };
+}
+snapshots() salvage (f) { doom f.text; };
+
+// ---- Without power ----
+
+ritual crashes(seed, commits, points) falters Fault {
+  immortal d = newDice(seed);
+  immortal disk = newDisk();
+  immortal s = open(disk);
+  immortal m = evoke Model { rows: {} };
+  immortal states: words[] = [""];     // the content after each commit
+  immortal writes: Write[] = [];
+  immortal commitOf: number[] = [];    // for each write, how many commits are complete before it
+  mortal tree = 0;
+  chant (mortal i = 1; i <= commits; i++) {
+    immortal t = begin(s, no);
+    startWriting(t);
+    ask (i === 1) tree = newTree(t);
+    chant (immortal _ := range(12)) change(t, tree, m, d, 250);
+    saveTrees(t);
+    commit(t);
+    states.push(expectedOf(m));
+    ask (chance(d, 25)) checkpoint(s);
+    chant (immortal j, w of takeWrites(disk)) {
+      writes.push(w);
+      commitOf.push(j === 0 ? i - 1 : i); // the log is the first of them
+    }
+  }
+  mortal wrong = 0;
+  immortal step = Math.max(1, Math.floor(writes.length / points));
+  chant (mortal k = 0; k < writes.length; k += step) chant (immortal part of [0, 0.4, 0.99]) {
+    immortal after = replay(newDisk(), writes, k, part);
+    immortal again = open(after);
+    immortal t = begin(again, no);
+    immortal got = again.commit === 0 ? "" : content(t, tree);
+    ask (got !== states[commitOf[k]] || again.commit !== commitOf[k]) wrong++;
+    ask (again.commit > 0) {
+      // and it goes on from there
+      startWriting(t);
+      put(t, tree, keyFor(999), [text("later")]);
+      saveTrees(t);
+      commit(t);
+      checkpoint(again);
+      immortal third = open(after);
+      immortal r = begin(third, yes);
+      ask (find(r, treeOf(r, tree).root, keyFor(999)) === void || problems(r, tree) !== "") wrong++;
+    }
+  }
+  same(`crashes ${seed} at ${writes.length} writes`, wrong, 0);
+}
+chant (immortal seed := range(1, 4)) crashes(seed, 30, 60) salvage (f) { doom f.text; };
+
+// What is damaged is noticed.
+ritual damaged() falters Fault {
+  immortal disk = newDisk();
+  immortal s = open(disk);
+  immortal t = begin(s, no);
+  startWriting(t);
+  immortal tree = newTree(t);
+  chant (immortal i := range(200)) put(t, tree, keyFor(i), [text("x")]);
+  saveTrees(t);
+  commit(t);
+  checkpoint(s);
+  immortal path = s.groups[0];
+  disk.files[path][100] = disk.files[path][100] + 1;
+  open(disk) salvage (f) { same("damaged", f.text, `${path} is damaged`); give; };
+  same("damaged", "opened", "a fault");
+}
+damaged() salvage (f) { doom f.text; };
+finish("storage");

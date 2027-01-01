@@ -1,0 +1,366 @@
+// Regular expressions. The pattern becomes a small program, and all ways through it are followed at
+// the same time, so that no pattern can take forever.
+
+summon { Fault, Trouble, fail } from "../base/fault.rit";
+summon { isDigit, isLetter, isSpace, lower } from "../base/text.rit";
+
+glyph Op {
+  One,     // a character
+  Any,
+  Set,     // one of a set
+  Start, End, Border, NoBorder,
+  Fork,    // goes on at both a and b
+  Jump,
+  Save,    // notes the place, for a group
+  Done
+}
+
+archetype Range { from, to }
+archetype Chars { ranges: Range[], not: thuth }
+archetype Step { op: Op, a, b, set: Chars? }
+
+reveal archetype Regex { steps: Step[], groups, blind: thuth }
+
+archetype Reader { text: words, at, steps: Step[], groups, blind: thuth, depth }
+
+ritual more(r: Reader): thuth { give r.at < r.text.length; }
+ritual now(r: Reader): number { give r.text.charCodeAt(r.at); }
+ritual sees(r: Reader, c: words): thuth { give more(r) && r.text.substring(r.at, r.at + 1) === c; }
+ritual take(r: Reader, c: words): thuth {
+  ask (!sees(r, c)) give no;
+  r.at++;
+  give yes;
+}
+
+ritual step(op: Op, a, b): Step { give evoke Step { op, a, b, set: void }; }
+ritual emit(r: Reader, s: Step) falters Fault {
+  ask (r.steps.length >= 5000) fail(Trouble.Range, "this pattern is too large");
+  r.steps.push(s);
+}
+
+reveal ritual compile(pattern: words, blind: thuth): Regex falters Fault {
+  immortal r = evoke Reader { text: blind ? lower(pattern) : pattern, at: 0, steps: [], groups: 1, blind, depth: 0 };
+  choice(r);
+  ask (more(r)) fail(Trouble.Syntax, "this pattern has a \")\" too many");
+  emit(r, step(Op.Done, 0, 0));
+  give evoke Regex { steps: r.steps, groups: r.groups, blind };
+}
+
+// Puts a step in front of those from a place on; everything that jumps moves along.
+ritual squeeze(r: Reader, at, s: Step) falters Fault {
+  emit(r, s);
+  chant (mortal i = r.steps.length - 1; i > at; i--) {
+    immortal x = r.steps[i - 1];
+    ask (x.op === Op.Fork || x.op === Op.Jump) {
+      ask (x.a >= at) x.a++;
+      ask (x.b >= at && x.op === Op.Fork) x.b++;
+    }
+    r.steps[i] = x;
+  }
+  r.steps[at] = s;
+}
+
+// a|b|c
+ritual choice(r: Reader) falters Fault {
+  r.depth++;
+  ask (r.depth > 100) fail(Trouble.Range, "this pattern is nested too deeply");
+  immortal start = r.steps.length;
+  sequence(r);
+  chant (take(r, "|")) {
+    squeeze(r, start, step(Op.Fork, start + 1, r.steps.length + 2));
+    immortal jump = step(Op.Jump, 0, 0);
+    emit(r, jump);
+    // what comes next is the other way; it may have choices itself
+    sequenceOrChoice(r);
+    jump.a = r.steps.length;
+  }
+  r.depth--;
+}
+ritual sequenceOrChoice(r: Reader) falters Fault { choice(r); }
+
+ritual sequence(r: Reader) falters Fault {
+  chant (more(r) && !sees(r, "|") && !sees(r, ")")) {
+    immortal start = r.steps.length;
+    atom(r);
+    repeats(r, start);
+  }
+}
+
+ritual copySteps(r: Reader, from, to) falters Fault {
+  immortal by = r.steps.length - from;
+  chant (mortal i = from; i < to; i++) {
+    immortal x = r.steps[i];
+    immortal moves = x.op === Op.Fork || x.op === Op.Jump;
+    emit(r, evoke Step { op: x.op, a: moves ? x.a + by : x.a, b: x.op === Op.Fork ? x.b + by : x.b, set: x.set });
+  }
+}
+
+ritual numberIn(r: Reader): number {
+  mortal n = -1;
+  chant (more(r) && isDigit(now(r))) {
+    n = Math.max(n, 0) * 10 + now(r) - 48;
+    r.at++;
+  }
+  give n;
+}
+
+// *, +, ?, {2}, {2,} and {2,5}, each perhaps with a ? behind it to take as little as possible.
+ritual repeats(r: Reader, start) falters Fault {
+  mortal least = 0;
+  mortal most = -1;
+  ask (take(r, "*")) { }
+  else ask (take(r, "+")) least = 1;
+  else ask (take(r, "?")) most = 1;
+  else ask (sees(r, "{") && r.at + 1 < r.text.length && isDigit(r.text.charCodeAt(r.at + 1))) {
+    r.at++;
+    least = numberIn(r);
+    most = take(r, ",") ? numberIn(r) : least;
+    ask (!take(r, "}")) fail(Trouble.Syntax, "this pattern has a \"{\" without \"}\"");
+    ask (least > 1000 || most > 1000 || most >= 0 && most < least) fail(Trouble.Range, "this pattern repeats something too often");
+  } else give;
+  immortal lazy = take(r, "?");
+  immortal end = r.steps.length;
+  ask (least === 0) {
+    ask (most === 0) {
+      chant (r.steps.length > start) r.steps.pop();
+      give;
+    }
+    squeeze(r, start, step(Op.Fork, 0, 0));
+    ask (most < 0) emit(r, step(Op.Jump, start, 0));
+    immortal template = start + 1;
+    immortal size = end - start;
+    immortal forks = [r.steps[start]];
+    chant (mortal i = 1; i < most; i++) {
+      immortal f = step(Op.Fork, 0, 0);
+      emit(r, f);
+      copySteps(r, template, template + size);
+      forks.push(f);
+    }
+    chant (immortal f of forks) aim(r, f, lazy);
+    give;
+  }
+  chant (mortal i = 1; i < least; i++) copySteps(r, start, end);
+  immortal lastStart = r.steps.length - (end - start);
+  ask (most < 0) {
+    emit(r, lazy ? step(Op.Fork, r.steps.length + 1, lastStart) : step(Op.Fork, lastStart, r.steps.length + 1));
+    give;
+  }
+  immortal forks: Step[] = [];
+  chant (mortal i = least; i < most; i++) {
+    immortal f = step(Op.Fork, 0, 0);
+    emit(r, f);
+    copySteps(r, start, end);
+    forks.push(f);
+  }
+  chant (immortal f of forks) aim(r, f, lazy);
+}
+
+// The fork goes on right behind itself, or leaves the loop, which ends here.
+ritual aim(r: Reader, f: Step, lazy: thuth) {
+  mortal at = 0;
+  chant (r.steps[at] !== f) at++;
+  f.a = lazy ? r.steps.length : at + 1;
+  f.b = lazy ? at + 1 : r.steps.length;
+}
+
+ritual classOf(c: words): Chars? {
+  divine (c) {
+    "d" => give evoke Chars { ranges: [evoke Range { from: 48, to: 57 }], not: no };
+    "w" => give evoke Chars { ranges: [evoke Range { from: 48, to: 57 }, evoke Range { from: 65, to: 90 }, evoke Range { from: 95, to: 95 }, evoke Range { from: 97, to: 122 }, evoke Range { from: 0xC0, to: 0xFFFF }], not: no };
+    "s" => give evoke Chars { ranges: [evoke Range { from: 9, to: 13 }, evoke Range { from: 32, to: 32 }, evoke Range { from: 160, to: 160 }], not: no };
+    "D", "W", "S" => {
+      immortal c2 = classOf(lower(c));
+      ask (c2 === void) give void;
+      give evoke Chars { ranges: c2.ranges, not: yes };
+    }
+    else => give void;
+  }
+}
+
+ritual escaped(c: words): number {
+  divine (c) {
+    "n" => give 10;
+    "t" => give 9;
+    "r" => give 13;
+    else => give c.charCodeAt(0);
+  }
+}
+
+ritual atom(r: Reader) falters Fault {
+  immortal c = r.text.substring(r.at, r.at + 1);
+  r.at++;
+  divine (c) {
+    "." => emit(r, step(Op.Any, 0, 0));
+    "^" => emit(r, step(Op.Start, 0, 0));
+    "$" => emit(r, step(Op.End, 0, 0));
+    "*", "+", "?" => fail(Trouble.Syntax, `this pattern has a "${c}" with nothing to repeat`);
+    "(" => {
+      immortal counts = !(sees(r, "?") && r.text.substring(r.at, r.at + 2) === "?:");
+      immortal group = r.groups;
+      ask (counts) {
+        r.groups++;
+        emit(r, step(Op.Save, group * 2, 0));
+      } else r.at += 2;
+      choice(r);
+      ask (!take(r, ")")) fail(Trouble.Syntax, "this pattern has a \"(\" without \")\"");
+      ask (counts) emit(r, step(Op.Save, group * 2 + 1, 0));
+    }
+    "[" => emit(r, setOf(r));
+    "\\" => {
+      ask (!more(r)) fail(Trouble.Syntax, "this pattern ends with a \"\\\"");
+      immortal e = r.text.substring(r.at, r.at + 1);
+      r.at++;
+      ask (e === "b") { emit(r, step(Op.Border, 0, 0)); give; }
+      ask (e === "B") { emit(r, step(Op.NoBorder, 0, 0)); give; }
+      immortal set = classOf(e);
+      ask (set !== void) emit(r, evoke Step { op: Op.Set, a: 0, b: 0, set });
+      else emit(r, step(Op.One, escaped(e), 0));
+    }
+    else => emit(r, step(Op.One, c.charCodeAt(0), 0));
+  }
+}
+
+ritual setOf(r: Reader): Step falters Fault {
+  immortal out = evoke Chars { ranges: [], not: take(r, "^") };
+  mortal isFirst = yes;
+  chant (isFirst || !sees(r, "]")) {
+    ask (!more(r)) fail(Trouble.Syntax, "this pattern has a \"[\" without \"]\"");
+    isFirst = no;
+    mortal from = now(r);
+    r.at++;
+    ask (from === 92 && more(r)) {
+      immortal e = r.text.substring(r.at, r.at + 1);
+      r.at++;
+      immortal set = classOf(e);
+      ask (set !== void) {
+        ask (set.not) fail(Trouble.Unsupported, `\\${e} cannot be inside of [ ]`);
+        chant (immortal x of set.ranges) out.ranges.push(x);
+        continue;
+      }
+      from = escaped(e);
+    }
+    mortal to = from;
+    ask (sees(r, "-") && r.at + 1 < r.text.length && r.text.substring(r.at + 1, r.at + 2) !== "]") {
+      r.at++;
+      to = now(r);
+      r.at++;
+      ask (to < from) fail(Trouble.Syntax, "this pattern has a range that ends before it starts");
+    }
+    out.ranges.push(evoke Range { from, to });
+  }
+  r.at++;
+  give evoke Step { op: Op.Set, a: 0, b: 0, set: out };
+}
+
+// ---- Matching ----
+
+ritual isIn(c, set: Chars?): thuth {
+  ask (set === void) give no;
+  give set.ranges.some(r => c >= r.from && c <= r.to) !== set.not;
+}
+
+ritual isWord(s: words, i): thuth {
+  ask (i < 0 || i >= s.length) give no;
+  immortal c = s.charCodeAt(i);
+  give isLetter(c) || isDigit(c);
+}
+
+// One way through the program: where it is, and where its groups are.
+archetype Way { at: int, saved: int[] }
+archetype Matcher { x: Regex, s: words, ways: Way[], last: int[] }
+
+// Follows everything that takes no character.
+ritual follow(m: Matcher, start: int, saved: int[], i) {
+  ask (m.last[start] === i) give;
+  m.last[start] = i;
+  immortal st = m.x.steps[start];
+  divine (st.op) {
+    Op.Jump => follow(m, st.a, saved, i);
+    Op.Fork => {
+      follow(m, st.a, saved, i);
+      follow(m, st.b, saved, i);
+    }
+    Op.Save => {
+      immortal own = saved.slice(0, saved.length);
+      own[st.a] = i;
+      follow(m, start + 1, own, i);
+    }
+    Op.Start => { ask (i === 0) follow(m, start + 1, saved, i); }
+    Op.End => { ask (i === m.s.length) follow(m, start + 1, saved, i); }
+    Op.Border => { ask (isWord(m.s, i - 1) !== isWord(m.s, i)) follow(m, start + 1, saved, i); }
+    Op.NoBorder => { ask (isWord(m.s, i - 1) === isWord(m.s, i)) follow(m, start + 1, saved, i); }
+    else => m.ways.push(evoke Way { at: start, saved });
+  }
+}
+
+// Where the first match at or after a place is: its start and end, then those of the groups, each
+// -1 if it took no part. Nothing if there is no match.
+reveal ritual match(x: Regex, text: words, from): int[] {
+  immortal s = x.blind ? lower(text) : text;
+  immortal m = evoke Matcher { x, s, ways: [], last: x.steps.map(_ => -1) };
+  mortal found: int[] = [];
+  chant (mortal i = from; i <= s.length; i++) {
+    immortal ways = m.ways;
+    m.ways = [];
+    // the ways from before come first, because they started earlier
+    immortal c = i > from ? s.charCodeAt(i - 1) : -1;
+    chant (immortal w of ways) {
+      immortal st = x.steps[w.at];
+      immortal goes = st.op === Op.One ? c === st.a : st.op === Op.Any ? c !== 10 : isIn(c, st.set);
+      ask (!goes) continue;
+      follow(m, w.at + 1, w.saved, i);
+    }
+    ask (found.length === 0) {
+      immortal saved: int[] = range(x.groups * 2).map(_ => -1);
+      saved[0] = i;
+      follow(m, 0, saved, i);
+    }
+    // those behind one that is done are worse
+    immortal done = m.ways.findIndex(w => x.steps[w.at].op === Op.Done);
+    ask (done >= 0) {
+      found = m.ways[done].saved.slice(0, x.groups * 2);
+      found[1] = i;
+      m.ways = m.ways.slice(0, done);
+    }
+    ask (m.ways.length === 0 && found.length > 0) banish;
+  }
+  give found;
+}
+
+reveal ritual matches(x: Regex, s: words): thuth { give match(x, s, 0).length > 0; }
+
+// Replaces the first match, or all of them. In the new text, \1 stands for the first group, and \0
+// for all of it.
+reveal ritual replace(x: Regex, s: words, by: words, all: thuth): words {
+  mortal out = "";
+  mortal at = 0;
+  mortal from = 0;
+  chant (from <= s.length) {
+    immortal m = match(x, s, from);
+    ask (m.length === 0) banish;
+    out += s.substring(at, m[0]);
+    mortal i = 0;
+    chant (i < by.length) {
+      immortal c = by.substring(i, i + 1);
+      ask (c === "\\" && i + 1 < by.length) {
+        immortal d = by.charCodeAt(i + 1) - 48;
+        i += 2;
+        ask (d >= 0 && d < x.groups) {
+          ask (m[d * 2] >= 0) out += s.substring(m[d * 2], m[d * 2 + 1]);
+        } else out += by.substring(i - 1, i);
+        continue;
+      }
+      out += c;
+      i++;
+    }
+    at = m[1];
+    // an empty match must not be found again
+    ask (m[1] === m[0]) {
+      ask (at < s.length) out += s.substring(at, at + 1);
+      at++;
+    }
+    from = at;
+    ask (!all) banish;
+  }
+  give at < s.length ? out + s.substring(at) : out;
+}

@@ -25,7 +25,12 @@ conditions, structured concurrency, and isolated services.
 
 ## Start
 
-You need [Go](https://go.dev/dl/) 1.25; an older one since 1.21 downloads that by itself. In this folder:
+Ready-made programs for Windows, Linux and macOS, each for x86-64 (`amd64`) and ARM (`arm64`), are under
+[Releases](https://github.com/Junkiez/RITUAL/releases). On Linux they need glibc, so Alpine does not run them. macOS refuses programs from the
+internet that are not signed: `xattr -d com.apple.quarantine ritual` allows this one. They cannot make native programs, for which you have to build
+`ritual` with LLVM, see "Native programs".
+
+To build it yourself, you need [Go](https://go.dev/dl/) 1.25; an older one since 1.21 downloads that by itself. In this folder:
 
 ```
 go build                                 # makes the program "ritual"
@@ -585,6 +590,11 @@ Everything is statically typed:
     `ritual build examples/candles/candles.rit -gpu auto`, then `ritual serve examples/candles`. Its `page.js` is made to be copied: it gives a program the keys
     and the mouse, see [Mouse and keyboard](#mouse-and-keyboard).
   - `examples/digits.rit` learns to read digits in a few seconds; `examples/neurons.rit` works out its gradients by hand.
+- `examples/grimoire` is a SQL database of nearly 12,000 lines, with a page to try it out: `ritual realm examples/grimoire/realm.json`, then
+  http://localhost:8095/grimoire/. Its [README](examples/grimoire/README.md) says what it understands and how it works.
+- `examples/hearthwood` is a game of more than 12,000 lines: a world to explore, crafting, building, 28 quests, sounds and music, all of it made by code.
+  `ritual build examples/hearthwood/hearthwood.rit` and `ritual build examples/hearthwood/sounds.rit`, then `ritual serve examples/hearthwood`. See its
+  [README](examples/hearthwood/README.md).
 - **Sigils** give a meaning to operators:
 
   ```ts
@@ -1040,6 +1050,78 @@ result, err := program.Call(ctx, "fib", 20) // 6765.0
 - A program of several files is compiled with `compiler.CompileFile(path)`.
 - `from "./page.js"` means nothing here; functions are found by name, and `Load` reports those that are missing.
 
+## Native programs
+
+`ritual build tale.rit -native` makes `tale.exe`, or `tale` on Linux and macOS: a small program for the processor itself, which needs neither a browser nor
+`ritual`. The compiler makes wasm as always, and [LLVM](https://llvm.org) turns that into machine code. This is an experiment, so `ritual` only has it if you
+build it with LLVM 22 and a C compiler. On Windows, with [MSYS2](https://www.msys2.org) and its packages `mingw-w64-ucrt-x86_64-gcc` and
+`mingw-w64-ucrt-x86_64-llvm`:
+
+```powershell
+$env:PATH = "C:\msys64\ucrt64\bin;$env:PATH"   # also for starting ritual-native
+$env:CGO_LDFLAGS = "-lLLVM-22"
+go build -tags "llvm22,byollvm" -o ritual-native.exe .
+.\ritual-native build examples/liquid/measure.rit -native
+.\examples\liquid\measure
+```
+
+On Linux and macOS, `go build -tags llvm22` finds LLVM where the usual packages put it. That has not been tried yet.
+
+Five seconds of `examples/liquid` with 6,000 drops, on one core:
+
+| | Seconds |
+| --- | --- |
+| Native | 1.7 |
+| Node | 2.5 |
+| `ritual run` | 4.5 |
+
+- All three give the same digits. The exceptions are functions such as `Math.sin`, whose last digit depends on the C library.
+- `-cpu x86-64-v3` is for processors with AVX2, and no others can run the result. Without it, any since about 2009 can.
+- The whole language works, and memory is freed while a program waits, as elsewhere.
+- Large matrices are multiplied by all cores; `tale -cores 1` takes one.
+- `behold` opens no window. `tale -picture out.png` keeps the last picture that a program shows.
+- `-gpu auto` or `-gpu on` when building lets a program use the graphics card, as described under "Graphics card". It needs the same library when it
+  runs: beside the program, in the PATH or in `WGPU_NATIVE_PATH`. Without it, `auto` uses the processor and `on` is an error.
+- Rituals that a program summons can be written in C, see below.
+- A program that summons `read`, `write`, `erase` or `list` is told its folder when it starts: `tale -files folder`, and `-readonly` if you like. As
+  described below, it cannot leave that folder. Pictures work as well, except that JPEGs in CMYK are refused, and that the colors of other JPEGs may be a
+  little different from those of `ritual run`.
+- A program that looks outside of its memory is stopped, as with wasm.
+
+### Summoning C
+
+```
+summon ritual blend(a: float[], by: number): words;
+tell(blend([1, 2], 0.5));
+```
+
+`ritual build tale.rit -native -header tale.h` writes what such rituals have to look like in C. The same is there as `ritual.h` for the files given with
+`-with`, which can be repeated:
+
+```c
+#include "ritual.h"
+#include <stdio.h>
+
+const char *summoned_blend(ritual_float_list a, double by) { // the program sees what this changes in a list
+  for (uint32_t i = 0; i < a.count; i++) a.data[i] *= by;
+  char *out = ritual_room(40); // freed after the call
+  snprintf(out, 40, "%u numbers", a.count);
+  return out;
+}
+```
+
+```
+ritual build tale.rit -native -with blend.c
+```
+
+Call `ritual_falter("why")` in a ritual that `falters words`. A `distant` ritual is called the same way, and its result arrives at the
+next turn of the program.
+C cannot have types with `?`, tomes, archetypes that contain themselves, or falters other than `words`. A missing ritual is an error when building, which
+shows what to write.
+
+`go test -tags "llvm22,byollvm" ./native` compares every instruction, values of all kinds, thousands of damaged texts, files and some big programs
+with `ritual run`.
+
 ## Files
 
 A program sees no files unless you give it a folder:
@@ -1217,6 +1299,8 @@ IntelliJ start it by themselves.
 | `compiler/tomes.go` | tomes and `sort` |
 | `compiler/spirits.go` | spirits, `void`, and what is known after a check |
 | `self/` | the whole compiler once more, written in Ritual; tests check that it makes the same files and gives the same messages as the one in Go |
+| `examples/grimoire` | a SQL database |
+| `examples/hearthwood` | a game |
 | `playground/` | a page that runs that compiler in the browser |
 | `compiler/sigils.go` | operators for archetypes |
 | `compiler/files.go` | programs of several files |
@@ -1226,6 +1310,7 @@ IntelliJ start it by themselves.
 | `compiler/codegen.go`, `runtime.go`, `wasm.go` | code generation, built-in helper functions, binary encoder |
 | `compiler/jsmodule.go`, `loader.js` | generated JS module and typings; conversion of strings, arrays and archetypes; freeing memory |
 | `compiler/formats.js`, `host/toml.go`, `host/csv.go` | TOML and CSV, once for JavaScript and once for Go; tests check that both agree |
+| `native/` | native programs: `translate.go` turns wasm into LLVM's language, `tables.go` describes its types, and `runtime/` is what such a program gets from outside, in C |
 | `host/` | runs programs inside Go: values, waiting and freeing memory, like `loader.js` |
 | `host/cores.go` | big multiplications on several cores |
 | `host/chants.go` | chants with `@gpu`: what the graphics card needs, and when it is faster |
@@ -1239,6 +1324,11 @@ IntelliJ start it by themselves.
 | `web/index.html`, `web/page.js` | test page, and the functions it provides to the demo |
 | `editors/zed`, `editors/tree-sitter-ritual` | Zed extension and its grammar; `extension.rit` starts the language server, and `setup/component.go` wraps it for Zed |
 | `editors/intellij` | plugin for JetBrains editors; `Colors.java` does the same as `playground/colors.js` |
+
+## Releases
+
+GitHub runs `.github/workflows/release.yml` on every push to `main`. If the tests pass and each program starts on its own system, a new release
+`v0.1.N` comes out, where N counts the runs. For other branches and pull requests, only `test.yml` runs.
 
 ## License
 

@@ -1,0 +1,32 @@
+// Chants that the program does not wait for, of which some turn out to be too much for the
+// graphics card. Then the processor does them and everything after them again.
+immortal N = 500;
+immortal a = float[N]; immortal b = float[N]; immortal big = float[N];
+archetype Dot { at: float2, hits: int }
+immortal dots = range(N).map(i => evoke Dot { at: float2(i, 1), hits: 0 });
+mortal all = 0;
+
+ritual fill(by: number) { @gpu chant (mortal i = 0; i < N; i++) big[i] = (i + 1) * by; }
+ritual pick() { @gpu chant (mortal i = 0; i < N; i++) { immortal k = (big[i] | 0) % 97; a[i] = a[i] * 0.5 + k; } }
+ritual next(by: float) { @gpu chant (mortal i = 0; i < N; i++) b[i] = a[i] + b[i] * by; }
+ritual move() { @gpu chant (immortal i, d of dots) { d.at += float2(b[i] * 0.01, 1); d.hits += 1; } }
+ritual add(): number { mortal s = 0; @gpu chant (mortal i = 0; i < N; i++) s += a[i]; give s; }
+
+chant (immortal step := range(12)) {
+  fill(step === 7 ? 16777216 : 3);
+  pick();
+  next(0.5);
+  move();
+  all += add();
+  next(0.25);
+  ask (step % 3 === 2) tell(step, Math.round(a[7]), Math.round(b[N - 1]), dots[9].hits, Math.round(dots[9].at.x), Math.round(all));
+}
+
+// An error comes at the chant that made it, whatever has been sent since.
+ritual take(from: number) { @gpu chant (mortal i = 0; i < N; i++) a[i] = b[i + from]; }
+chant (immortal step := range(6)) { take(0); next(0); }
+tell("now beyond the end");
+take(1);
+next(0);
+move();
+tell(Math.round(b[3]));

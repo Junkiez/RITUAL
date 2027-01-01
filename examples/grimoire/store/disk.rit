@@ -1,0 +1,44 @@
+// A disk that is only a tome. The database never touches real files: whoever runs it copies the
+// changes to them, in their order. So it works in a browser, and tests can cut the power after
+// any of the changes.
+
+reveal archetype Write { path: words, bytes: byte[], gone: thuth }
+reveal archetype Disk { files: tome<words, byte[]>, writes: Write[] }
+
+reveal ritual newDisk(): Disk { give evoke Disk { files: {}, writes: [] }; }
+
+reveal ritual putFile(d: Disk, path: words, bytes: byte[]) {
+  d.files[path] = bytes;
+  d.writes.push(evoke Write { path, bytes, gone: no });
+}
+
+reveal ritual dropFile(d: Disk, path: words) {
+  ask (!d.files.has(path)) give;
+  d.files.drop(path);
+  d.writes.push(evoke Write { path, bytes: [], gone: yes });
+}
+
+// The names of the files that start with this, in their order.
+reveal ritual filesIn(d: Disk, start: words): words[] {
+  give d.files.keys().filter(k => k.startsWith(start)).sort();
+}
+
+// Gives what has changed since the last time, and forgets it.
+reveal ritual takeWrites(d: Disk): Write[] {
+  immortal out = d.writes;
+  d.writes = [];
+  give out;
+}
+
+// The disk after only some of the writes have happened, and only a part of the last one.
+reveal ritual replay(start: Disk, writes: Write[], whole, part): Disk {
+  immortal out = newDisk();
+  chant (immortal path, bytes of start.files) out.files[path] = bytes;
+  chant (immortal i, w of writes) {
+    ask (i > whole || i === whole && part <= 0) banish;
+    ask (w.gone) {
+      ask (i < whole && out.files.has(w.path)) out.files.drop(w.path);
+    } else out.files[w.path] = i < whole ? w.bytes : w.bytes.slice(0, Math.floor(w.bytes.length * part));
+  }
+  give out;
+}

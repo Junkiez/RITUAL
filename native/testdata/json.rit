@@ -1,0 +1,78 @@
+// JSON that is right, and JSON that is wrong in every way. native_test.go compares what a
+// native program says about it with what the host does.
+
+archetype Circle { r: number, name: words }
+archetype Box { w: number }
+spirit Shape { Circle, Box }
+glyph Color { Red, Green }
+archetype P { name: words, age: int, tags: words[], color: Color, ok: thuth, at: float3, g: float[,], c: Circle }
+archetype Tree { v: number, kids: Tree[] }
+archetype Deep { d: number[][][], m: float4x4, b: byte[], t: tiny, f: float, h: half[] }
+
+ritual person(s: words): words { immortal x: P = reveal(json, s) salvage (why) { give why; }; give `${x}` + imprint(json, x); }
+ritual tree(s: words): words { immortal x: Tree = reveal(json, s) salvage (why) { give why; }; give imprint(json, x); }
+ritual deep(s: words): words { immortal x: Deep = reveal(json, s) salvage (why) { give why; }; tell(x); give imprint(json, x); }
+ritual cube(s: words): words { immortal x: float[,,] = reveal(json, s) salvage (why) { give why; }; tell(x); give imprint(json, x); }
+ritual num(s: words): words { immortal x: number = reveal(json, s) salvage (why) { give why; }; give "" + x; }
+ritual txt(s: words): words { immortal x: words = reveal(json, s) salvage (why) { give why; }; give x + "|" + x.length; }
+ritual vecs(s: words): words { immortal x: float3[] = reveal(json, s) salvage (why) { give why; }; give `${x}`; }
+ritual ints(s: words): words { immortal x: int[] = reveal(json, s) salvage (why) { give why; }; give `${x}`; }
+ritual round(s: words): words {
+  immortal c: Circle = reveal(json, s) salvage (why) { give why; };
+  immortal shape: Shape = c; // it has to know what it is
+  ask (shape is Circle) { give "a circle"; }
+  give "a box";
+}
+
+// swap replaces a part, to make something wrong of what is right.
+ritual swap(s: words, a: words, b: words): words { give s.split(a).join(b); }
+
+immortal good = "{\"name\": \"A\\u00e9\\ud83d\\udd25\\n\", \"age\": 3, \"tags\": [\"x\", \"\"], \"color\": \"Green\", \"ok\": true, \"at\": [1,2.5,3], \"g\": [[1,2],[3,4]], \"c\": {\"r\": 1e2, \"name\": \"c\"}}";
+tell(person(good));
+tell(round("{\"r\": 1, \"name\": \"\"}"));
+immortal swaps = [
+  ["3,", "3.5,"], ["3,", "99999999999,"], ["3,", "\"3\","], ["3,", "null,"], ["3,", "-0,"], ["true", "1"], ["Green", "Blue"], ["\"Green\"", "7"],
+  ["[1,2.5,3]", "[1,2]"], ["[1,2.5,3]", "[1,2,3,4]"], ["[1,2.5,3]", "[1,\"2\",3]"], ["[1,2.5,3]", "{}"], ["[3,4]", "[3]"], ["[3,4]", "3"],
+  ["[3,4]", "[3,null]"], ["[[1,2],[3,4]]", "[]"], ["[[1,2],[3,4]]", "[[],[]]"], ["\"c\": {", "\"d\": {"], ["1e2", "1e400"], ["1e2", "1e-400"],
+  ["1e2", "01"], ["1e2", "+1"], ["1e2", "1."], ["1e2", ".5"], ["1e2", "-"], ["1e2", "1e"], ["\"c\"}", "[]}"],
+  ["\"c\"}", "\"c\", \"extra\": {\"a\": [1, {\"b\": \"}\"}]}, \"r\": 7}"], ["\"c\"}", "\"c\",}"], ["\"c\"}", "\"c\""], ["\"c\"}", "\"c\"} x"],
+  ["\"x\", \"\"", "\"x\" \"\""], ["[\"x\", \"\"]", "5"], ["\"x\", \"\"", ""], ["\\n", "\\x"], ["\\n", "\\u12g4"], ["\\n", "\n"], ["\\udd25", ""],
+  ["\\ud83d", ""], ["\\ud83d\\udd25", "\\udd25\\ud83d"], ["\"age\"", "\"\\u0061ge\""], ["true", "false"], ["true", "tru"], ["true", "nul"]
+];
+chant (immortal s := swaps) tell(s[0] + " -> " + s[1] + "\n" + person(swap(good, s[0], s[1])));
+
+chant (immortal s := ["", " ", "{}", "[]", "1 2", " 1 ", "-0", "0", "1E5", "\"", "\"a\"", "null", "\u00a01", "[1", "{\"a\"}", "{\"a\":1,\"a\":2}", "{1:2}", "tRue"]) {
+  tell(s + " = " + num(s) + " " + txt(s) + " " + tree(s));
+}
+chant (immortal s := [
+  "{\"v\":1,\"kids\":[{\"v\":2,\"kids\":[]},{\"v\":3}]}", "{\"v\":1,\"kids\":[{\"v\":2,\"kids\":[{\"v\":\"x\",\"kids\":[]}]}]}",
+  "{\"kids\":[],\"v\":1,\"v\":2,\"kids\":[{\"kids\":[],\"v\":9}]}"
+]) tell(tree(s));
+
+// How deep it may be.
+ritual repeat(s: words, n): words {
+  mortal parts: words[] = [];
+  chant (immortal i := range(n)) parts.push(s);
+  give parts.join("");
+}
+chant (immortal n := [10, 400, 499, 500, 501, 600, 4000, 6000]) {
+  immortal s = repeat("{\"v\":1,\"kids\":[", n) + repeat("]}", n);
+  tell(n, tree(s).length, num(s));
+}
+chant (immortal n := [999, 1000, 9999, 10000, 10001]) {
+  immortal s = repeat("[", n) + repeat("]", n);
+  tell(n, num(s), num("{\"a\":" + s + "}"));
+}
+
+immortal d = "{\"d\":[[[1,2],[]],[]],\"m\":[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]],\"b\":[0,255],\"t\":-128,\"f\":0.1,\"h\":[0.1,70000,1e-9]}";
+tell(deep(d));
+chant (immortal s := [
+  ["255", "256"], ["-128", "-129"], ["0,0,0,1", "0,0,1"], ["[0,1,0,0],", ""], ["[1,0,0,0]", "1"], ["255", "1.5"], ["[1,2]", "[1,[2]]"],
+  ["0.1,7", "true,7"], ["70000", "true"], ["[0,255]", "\"\""]
+]) tell(deep(swap(d, s[0], s[1])));
+chant (immortal s := [
+  "[[[1,2],[3,4]],[[5,6],[7,8]]]", "[[[1,2],[3,4]],[[5,6]]]", "[]", "[[]]", "[[],[]]", "[[[]]]", "[[],[[1]]]", "[[1]]", "[[[1,\"a\"]]]", "[[[[1]]]]",
+  "5", "[[[1],[2,3]],[[\"x\"]]]"
+]) tell(cube(s));
+chant (immortal s := ["[[1,2,3],[4,5,6]]", "[[1,2,3],[4,5]]", "[]", "[1]", "[[1,2,1e99]]"]) tell(vecs(s));
+chant (immortal s := ["[1,2,-2147483648]", "[1,2147483648]", "[1,[2]]", "{}", "[ 1 , 2 ]"]) tell(ints(s));

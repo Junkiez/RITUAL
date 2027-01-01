@@ -1,0 +1,40 @@
+// Random numbers that are the same for the same seed, so a world only needs to remember its seed.
+
+reveal archetype Dice { seed: int }
+
+reveal ritual mixed(n: int): int {
+  mortal h: int = n;
+  h = (h ^ h >>> 16) * 0x45d9f3b;
+  h = (h ^ h >>> 16) * 0x45d9f3b;
+  give h ^ h >>> 16;
+}
+
+reveal ritual newDice(seed: int): Dice {
+  immortal h = mixed(seed + 0x3c6ef372);
+  give evoke Dice { seed: h === 0 ? 1 : h };
+}
+
+reveal ritual next(d: Dice): int {
+  mortal x: int = d.seed;
+  x = x ^ x << 13;
+  x = x ^ x >>> 17;
+  x = x ^ x << 5;
+  d.seed = x;
+  give x;
+}
+
+// From 0 up to 1.
+reveal ritual chanceOf(d: Dice): number { give (next(d) & 0xFFFFFF) / 0x1000000; }
+
+// A whole number from 0 to n - 1.
+reveal ritual roll(d: Dice, n: int): int { give n <= 1 ? 0 : (next(d) & 0x7FFFFFFF) % n; }
+
+reveal ritual between(d: Dice, from: int, to: int): int { give from + roll(d, to - from + 1); }
+reveal ritual around(d: Dice, wide): number { give (chanceOf(d) * 2 - 1) * wide; }
+reveal ritual happens(d: Dice, chance): thuth { give chanceOf(d) < chance; }
+reveal ritual pick<T>(d: Dice, list: T[]): T { give list[roll(d, list.length)]; }
+
+// The same number for the same place, from 0 to 1.
+reveal ritual at(x: int, y: int, seed: int): number {
+  give (mixed(x * 0x1f1f1f1f ^ y * 0x5f356495 ^ seed * 0x2545f491) & 0xFFFFFF) / 0x1000000;
+}

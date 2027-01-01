@@ -1,0 +1,83 @@
+// Sounds made of nothing but numbers: waves that are added up in a list, 22050 numbers for each second.
+
+summon { at } from "../base/random.rit";
+
+reveal immortal RATE: int = 22050;
+
+reveal ritual silence(seconds: number): float[] { give float[Math.floor(seconds * RATE)]; }
+
+ritual wave(shape: words, phase: number): number {
+  divine (shape) {
+    "soft" => give Math.sin(phase * Math.PI * 2);
+    "warm" => give Math.sin(phase * Math.PI * 2) * 0.7 + Math.sin(phase * Math.PI * 4) * 0.2 + Math.sin(phase * Math.PI * 6) * 0.1;
+    "reed" => {
+      immortal p = phase - Math.floor(phase);
+      give 4 * Math.abs(p - 0.5) - 1;
+    }
+    else => { // a square with round corners
+      immortal s = Math.sin(phase * Math.PI * 2);
+      give Math.max(-1, Math.min(1, s * 3)) * 0.6;
+    }
+  }
+}
+
+// From one pitch to another, in Hertz. attack: how long it takes to be there; then it fades until the end.
+reveal ritual tone(out: float[], start: number, long: number, from: number, to: number, shape: words, loud: number, attack: number) {
+  immortal first: int = Math.floor(start * RATE);
+  immortal many: int = Math.min(Math.floor(long * RATE), out.length - first);
+  mortal phase = 0;
+  immortal rise = Math.max(1, attack * RATE);
+  chant (mortal i: int = 0; i < many; i++) {
+    immortal t = i / many;
+    phase += (from + (to - from) * t) / RATE;
+    immortal fade = 1 - t;
+    out[first + i] += wave(shape, phase) * loud * Math.min(1, i / rise) * fade * fade;
+  }
+}
+
+// Noise. dull: 0 hisses, and close to 1 it rumbles
+reveal ritual hiss(out: float[], start: number, long: number, loud: number, dull: number, attack: number) {
+  immortal first: int = Math.floor(start * RATE);
+  immortal many: int = Math.min(Math.floor(long * RATE), out.length - first);
+  mortal last = 0;
+  immortal rise = Math.max(1, attack * RATE);
+  chant (mortal i: int = 0; i < many; i++) {
+    immortal fade = 1 - i / many;
+    last = last * dull + (at(i, first, 99) * 2 - 1) * (1 - dull);
+    out[first + i] += last * loud * (1 + dull * 3) * Math.min(1, i / rise) * fade * fade;
+  }
+}
+
+// A string that is plucked: noise in a loop as long as one wave, which gets softer and softer.
+reveal ritual pluck(out: float[], start: number, long: number, pitch: number, loud: number, soft: number) {
+  immortal size: int = Math.max(2, Math.floor(RATE / pitch));
+  immortal loop = float[size];
+  chant (mortal i: int = 0; i < size; i++) loop[i] = at(i, size, 7) * 2 - 1;
+  // the first round takes the sharpness away
+  chant (immortal _ of range(Math.round(soft * 6))) chant (mortal i: int = 1; i < size; i++) loop[i] = (loop[i] + loop[i - 1]) / 2;
+  immortal first: int = Math.floor(start * RATE);
+  immortal many: int = Math.min(Math.floor(long * RATE), out.length - first);
+  mortal j: int = 0;
+  chant (mortal i: int = 0; i < many; i++) {
+    immortal next: int = j + 1 === size ? 0 : j + 1;
+    immortal x = loop[j];
+    loop[j] = (x + loop[next]) * 0.4985;
+    out[first + i] += x * loud * Math.min(1, (many - i) / 400);
+    j = next;
+  }
+}
+
+// What was heard comes back a little later, and softer.
+reveal ritual echo(out: float[], later: number, share: number) {
+  immortal d: int = Math.floor(later * RATE);
+  chant (mortal i: int = d; i < out.length; i++) out[i] += out[i - d] * share;
+}
+
+// The end goes on into the beginning, so that it can be played again and again.
+reveal ritual looped(out: float[], tail: number): float[] {
+  immortal d: int = Math.floor(tail * RATE);
+  immortal n: int = out.length - d;
+  immortal r = float[n];
+  chant (mortal i: int = 0; i < n; i++) r[i] = out[i] + (i < d ? out[n + i] : 0);
+  give r;
+}

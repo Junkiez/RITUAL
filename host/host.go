@@ -43,7 +43,8 @@ type Options struct {
 	// first time: 1 MB if zero, and at every opportunity if negative.
 	MinHeap int
 
-	// MaxMemory limits the memory of the program, in bytes; 4 GB if zero.
+	// MaxMemory limits the memory of the program, in bytes; if zero, it is
+	// 64 KB less than 4 GB, so that its size still fits into 32 bits.
 	MaxMemory int
 
 	// Cores is how many cores may work on a big multiplication of matrices: one
@@ -166,9 +167,10 @@ func Load(ctx context.Context, wasm []byte, opts Options) (_ *Program, err error
 	p.ctx, p.cancel = context.WithCancel(context.WithoutCancel(ctx))
 	config := wazero.NewRuntimeConfig().WithCloseOnContextDone(!types.Killable)
 	p.maxMemory = 1 << 32
+	config = config.WithMemoryLimitPages(65535)
 	if opts.MaxMemory > 0 {
 		p.maxMemory = opts.MaxMemory
-		config = config.WithMemoryLimitPages(uint32(min(max(opts.MaxMemory>>16, 1), 65536)))
+		config = config.WithMemoryLimitPages(uint32(min(max(opts.MaxMemory>>16, 1), 65535)))
 	}
 	if types.Killable { // otherwise the module is for JavaScript
 		p.team = team{wasm: customSection(wasm, "ritual-cores"), size: opts.Cores, card: opts.Accelerator, always: opts.AlwaysAccelerate}

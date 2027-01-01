@@ -1,0 +1,39 @@
+// The graphics card has the newest numbers, and everything that reads them has to ask for them.
+immortal N = 400;
+archetype Dot { at: float3, hits: int, size: float }
+archetype World { dots: Dot[], field: float[], grid: matrix, name: words }
+archetype Row { hits: int, size: float }
+archetype Weights { field: float[], grid: matrix }
+summon ritual twice(all: float[]);
+summon ritual grow(all: Dot[]): number;
+
+immortal world = evoke World { dots: range(N).map(i => evoke Dot { at: float3(i, 0, 1), hits: 0, size: 1 }), field: float[N], grid: float[20, 20], name: "w" };
+immortal rows = range(N).map(i => evoke Row { hits: i, size: 0 });
+immortal field = world.field; immortal dots = world.dots; immortal grid = world.grid;
+ritual turn(by: int) {
+  @gpu chant (mortal i = 0; i < N; i++) field[i] = field[i] + i * by;
+  @gpu chant (immortal i, d of dots) { d.at.x = d.at.x * 2 + field[i]; d.hits += by; d.size += 0.5; }
+  @gpu chant (mortal i = 0; i < 20; i++) { chant (mortal j = 0; j < 20; j++) grid[i, j] = (i * 20 + j) * by; }
+  @gpu chant (immortal r of rows) { r.hits += by; r.size += 0.25; }
+}
+chant (immortal i := range(5)) turn(1);
+tell(field);
+turn(2); tell(dots[3]);
+turn(2); tell(`${dots[N - 1].at} ${grid}`);
+turn(2); tell(imprint(json, world).length, imprint(json, dots[7]));
+turn(2); tell(imprint(toml, rows[5]));
+turn(2); tell(imprint(csv, rows));
+turn(2); { immortal copy = mirror(world); turn(1); tell(copy.dots[9], copy.field[9], copy.grid[3, 3], dots[9], field[9], grid[3, 3]); }
+turn(2); { immortal b = imprint(safetensors, evoke Weights { field: field, grid: grid }); immortal again: Weights = reveal(safetensors, b) salvage (why) { doom why; }; tell(b.length, again.field[N - 1], again.grid[19, 19]); }
+turn(2); twice(field); turn(1); tell(field[5], sum(field));
+turn(2); tell(grow(dots)); turn(1); tell(dots[5], field[5]);
+chant (immortal step := range(4)) { turn(1); ask (step === 2) field[0] = 1000; mortal kept: float[][] = []; chant (immortal k := range(50)) kept.push(float[3000]); turn(1); }
+tell(field[0], dots[0], sum(grid));
+
+// What is multiplied may be on the card, too.
+immortal a = float[300, 300]; immortal b = normal(1, 300, 300);
+chant (immortal step := range(4)) {
+  @gpu chant (mortal i = 0; i < 300; i++) { chant (mortal j = 0; j < 300; j++) a[i, j] = (i - j) * 0.001 * (step + 1); }
+  immortal c = a @ b;
+  tell(Math.round(c[5, 5] * 1000) / 1000, Math.round(sum(c @ b) * 100) / 100);
+}

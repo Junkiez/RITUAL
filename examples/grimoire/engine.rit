@@ -1,0 +1,243 @@
+// Grimoire: a database that speaks SQL. A Database has the pages, and each Session has its own
+// transaction.
+//
+//   immortal db = openDatabase(newDisk());
+//   immortal s = connect(db);
+//   execute(s, "SELECT 1 + 1", []);
+
+summon { Fault, Trouble, fail, failAt } from "./base/fault.rit";
+summon { Type, Value, text } from "./base/values.rit";
+summon { Statement } from "./sql/tree.rit";
+summon { Parsed, parse } from "./sql/parser.rit";
+summon { Disk } from "./store/disk.rit";
+summon { Page, Store, Txn, backTo, begin, checkpoint, commit, mark, markAt, pageOf, release, rollback, startWriting } from "./store/pages.rit";
+summon { none, saveTrees, treeOf } from "./store/btree.rit";
+summon { open as openStore } from "./store/pages.rit";
+summon { CATALOG, Catalog, load } from "./query/catalog.rit";
+summon { bindQuery } from "./query/bind.rit";
+summon { checkDatabase, show_, vacuum } from "./query/care.rit";
+summon { Outcome, Work, delete_, insert, modify, newWork } from "./query/change.rit";
+summon { alter, analyze, createIndex, createTable, createView, drop_ } from "./query/define.rit";
+summon { explainPlan } from "./query/explain.rit";
+summon { Named } from "./query/plan.rit";
+summon { collect, open } from "./query/run.rit";
+summon { Binder, newLevel } from "./query/scope.rit";
+
+reveal archetype Database { store: Store, page: Page?, catalog: Catalog } // the last catalog, and the page that it is from
+reveal archetype Session { db: Database, txn: Txn? }
+
+// What a statement has given. kind is its first word.
+reveal archetype Result { kind: words, columns: Named[], rows: Value[][], count }
+
+ritual noCatalog(): Catalog { give evoke Catalog { tables: {}, views: {}, indexes: {} }; }
+
+reveal ritual openDatabase(disk: Disk): Database falters Fault {
+  give evoke Database { store: openStore(disk), page: void, catalog: noCatalog() };
+}
+
+reveal ritual connect(db: Database): Session { give evoke Session { db, txn: void }; }
+
+// Gives up what has not been committed.
+reveal ritual disconnect(s: Session) {
+  ask (immortal t := s.txn) rollback(t);
+  s.txn = void;
+}
+
+reveal ritual inTransaction(s: Session): thuth { give s.txn !== void; }
+
+// ---- The catalog ----
+
+// Pages never change once they are committed, so the same page means the same catalog.
+ritual pageNow(t: Txn): Page? falters Fault {
+  ask (t.root === 0) give void;
+  immortal root = treeOf(t, CATALOG).root;
+  give root === 0 ? void : pageOf(t.store, root); // everything may have been dropped
+}
+
+ritual catalogFor(db: Database, t: Txn): Catalog falters Fault {
+  immortal page = pageNow(t);
+  ask (page === void) give noCatalog();
+  ask (db.page !== page) {
+    db.catalog = load(t);
+    db.page = page;
+  }
+  give db.catalog;
+}
+
+// ---- Statements ----
+
+ritual changes(s: Statement): thuth {
+  divine (s) {
+    Ask, Explain, Verify, Show, Begin, Commit, Rollback, Savepoint, Release => give no;
+    else => give yes;
+  }
+}
+
+ritual changesCatalog(s: Statement): thuth {
+  divine (s) {
+    CreateTable, CreateIndex, CreateView, Drop, Alter, Analyze => give yes;
+    else => give no;
+  }
+}
+
+ritual result(kind: words, o: Outcome): Result { give evoke Result { kind, columns: o.columns, rows: o.rows, count: o.count }; }
+ritual plain(kind: words, count): Result { give evoke Result { kind, columns: [], rows: [], count }; }
+
+ritual run(w: Work, s: Statement): Result falters Fault {
+  divine (s) {
+    Ask x => {
+      immortal b = bindQuery(w.b, x.query, newLevel(void), void);
+      open(b.node, w.run, none);
+      immortal rows = collect(b.node, w.run);
+      give evoke Result { kind: "SELECT", columns: b.columns, rows, count: rows.length };
+    }
+    Explain x => {
+      immortal b = bindQuery(w.b, x.query, newLevel(void), void);
+      ask (x.run) {
+        open(b.node, w.run, none);
+        collect(b.node, w.run);
+      }
+      immortal rows = explainPlan(b.node, x.run).map(l => [text(l)]);
+      give evoke Result { kind: "EXPLAIN", columns: [evoke Named { name: "plan", type: Type.Text }], rows, count: rows.length };
+    }
+    Insert x => give result("INSERT", insert(w, x));
+    Modify x => give result("UPDATE", modify(w, x));
+    Delete x => give result("DELETE", delete_(w, x));
+    CreateTable x => give plain("CREATE TABLE", createTable(w, x) ? 1 : 0);
+    CreateIndex x => give plain("CREATE INDEX", createIndex(w, x) ? 1 : 0);
+    CreateView x => {
+      createView(w, x);
+      give plain("CREATE VIEW", 1);
+    }
+    Drop x => give plain("DROP", drop_(w, x) ? 1 : 0);
+    Alter x => {
+      alter(w, x);
+      give plain("ALTER TABLE", 1);
+    }
+    Analyze x => {
+      analyze(w, x.table, x.place);
+      give plain("ANALYZE", 0);
+    }
+    Verify => give result("CHECK", checkDatabase(w));
+    Show x => give result("SHOW", show_(w, x));
+    Vacuum => {
+      vacuum(w);
+      give plain("VACUUM", 0);
+    }
+    else => { }
+  }
+  fail(Trouble.Unsupported, "this statement cannot run here");
+  give plain("", 0);
+}
+
+// Starts, ends and marks transactions. Gives nothing if the statement is another one.
+ritual control(s: Session, x: Statement): Result? falters Fault {
+  immortal t = s.txn;
+  divine (x) {
+    Begin y => {
+      ask (t !== void) failAt(Trouble.State, "there is a transaction already", y.place);
+      s.txn = begin(s.db.store, y.readOnly);
+      give plain("BEGIN", 0);
+    }
+    Commit y => {
+      ask (t === void) failAt(Trouble.State, "there is no transaction to commit", y.place);
+      else {
+        s.txn = void;
+        finish(t);
+      }
+      give plain("COMMIT", 0);
+    }
+    Rollback y => {
+      ask (t === void) failAt(Trouble.State, "there is no transaction to roll back", y.place);
+      else ask (y.to === "") {
+        rollback(t);
+        s.txn = void;
+      } else backTo(t, markOf(t, y.to, y.place));
+      give plain("ROLLBACK", 0);
+    }
+    Savepoint y => {
+      ask (t === void) failAt(Trouble.State, "a savepoint needs a transaction; start one with BEGIN", y.place);
+      else mark(t, y.name);
+      give plain("SAVEPOINT", 0);
+    }
+    Release y => {
+      ask (t === void) failAt(Trouble.State, "there is no transaction", y.place);
+      else release(t, markOf(t, y.name, y.place));
+      give plain("RELEASE", 0);
+    }
+    else => give void;
+  }
+}
+
+ritual markOf(t: Txn, name: words, place): number falters Fault {
+  immortal i = markAt(t, name);
+  ask (i < 0) failAt(Trouble.Unknown, `there is no savepoint "${name}"`, place);
+  give i;
+}
+
+ritual finish(t: Txn) falters Fault {
+  ask (t.store.writer === t.id) {
+    saveTrees(t) salvage (f) {
+      rollback(t);
+      falter f;
+    };
+    commit(t);
+  } else rollback(t); // it has only looked
+}
+
+ritual workFor(s: Session, t: Txn, params: Value[]): Work falters Fault {
+  give newWork(evoke Binder { txn: t, catalog: catalogFor(s.db, t), params, views: 0 });
+}
+
+// Runs one statement. If it fails, nothing of it stays, but the transaction around it goes on.
+reveal ritual executeOne(s: Session, p: Parsed, params: Value[]): Result falters Fault {
+  ask (p.params > params.length) fail(Trouble.State, `the statement needs ${p.params} parameters, and there are ${params.length}`);
+  immortal x = p.statement;
+  ask (immortal done := control(s, x)) give done;
+  immortal writes = changes(x);
+  immortal own = s.txn;
+  immortal t = own ?? begin(s.db.store, !writes);
+  immortal level = t.marks.length;
+  immortal out = attempt(s, t, x, params, writes) salvage (f) {
+    // the catalog in memory may have changed halfway
+    ask (changesCatalog(x)) s.db.page = void;
+    ask (own === void) rollback(t);
+    else ask (t.marks.length > level) {
+      backTo(t, level);
+      release(t, level);
+    }
+    falter f;
+  };
+  ask (own === void) finish(t);
+  else ask (t.marks.length > level) release(t, level);
+  ask (x is Vacuum && own === void) checkpoint(s.db.store);
+  give out;
+}
+summon { Vacuum } from "./sql/tree.rit";
+
+ritual attempt(s: Session, t: Txn, x: Statement, params: Value[], writes: thuth): Result falters Fault {
+  ask (writes) {
+    startWriting(t);
+    ask (s.txn !== void) mark(t, "");
+  }
+  immortal w = workFor(s, t, params);
+  immortal out = run(w, x);
+  ask (changesCatalog(x)) {
+    s.db.catalog = w.b.catalog;
+    s.db.page = pageNow(t);
+  }
+  give out;
+}
+
+// Runs all statements in a text, which are separated by ";".
+reveal ritual execute(s: Session, sql: words, params: Value[]): Result[] falters Fault {
+  immortal out: Result[] = [];
+  chant (immortal p of parse(sql)) out.push(executeOne(s, p, params));
+  give out;
+}
+
+// The rows of the last statement.
+reveal ritual ask_(s: Session, sql: words): Value[][] falters Fault {
+  immortal all = execute(s, sql, []);
+  give all.length === 0 ? [] : all[all.length - 1].rows;
+}

@@ -1,0 +1,198 @@
+// The story, and what else people need help with.
+
+summon { items } from "./items.rit";
+summon { beasts } from "./beasts.rit";
+summon { villagers } from "./people.rit";
+
+// kind: "bring" (it is handed over), "have", "kill", "make", "reach" (a place), "talk" (to somebody), "do" (a flag of the game)
+reveal archetype Goal { kind: words, what: words, count: int, text: words }
+
+reveal archetype Quest {
+  id: words, name: words,
+  giver: words, taker: words,     // who has it, and who wants to hear of it in the end
+  after: words[],                 // quests that have to be done before
+  main: thuth,
+  says: words[],                   // what the giver says, page by page
+  wait: words,                    // in between
+  thanks: words[],
+  goals: Goal[],
+  gives: words,                   // "bread:2 coin:30"
+  worth: number
+}
+
+reveal immortal quests: Quest[] = [];
+
+ritual quest(id: words, name: words, giver: words, taker: words, after: words, main: thuth, goals: words[], gives: words, worth, says: words[], wait: words, thanks: words[]) {
+  // "bring log 10 Bring ten logs"
+  immortal list = goals.map(g => evoke Goal { kind: g.split(" ")[0], what: g.split(" ")[1], count: Number(g.split(" ")[2]), text: g.split(" ").slice(3, 99).join(" ") });
+  ask (!villagers.has(giver) || !villagers.has(taker)) doom `quest ${id}: there is nobody called ${giver} or ${taker}`;
+  chant (immortal g of list) ask ((g.kind === "bring" || g.kind === "have" || g.kind === "make") && !items.has(g.what) || g.kind === "kill" && !beasts.has(g.what)) doom `quest ${id}: there is no ${g.what}`;
+  quests.push(evoke Quest { id, name, giver, taker, after: after.split(" ").filter(a => a !== ""), main, says, wait, thanks, goals: list, gives, worth });
+}
+
+// ---- The story ----
+
+quest("cold", "The cold hearth", "maren", "maren", "", yes, ["bring log 6 Bring six logs", "make workbench 1 Make a workbench"], "coin:20 bread:3 torch:6", 20, [
+  "You are awake. Good. We found you among the standing stones, and nobody sleeps there by choice.",
+  "This is Hearthwood. And that, on the square, is what the name is about. The Hearth. It burned for nine hundred years. It went out in autumn, in one breath, as if somebody had drawn it in.",
+  "Since then the nights are longer, and things walk in them. If you want to stay alive here, you need wood, and tools. Fell a few trees. You had an axe in the chest by the stones, did you see it?",
+  "Bring me six logs for the winter. And make yourself a workbench, you will need one."
+], "Six logs, and a workbench of your own. Trees are not hard to find here.", [
+  "Well done. You have good hands. I had hoped for good hands.",
+  "Come back to me when you are rested. There is more that you should hear."
+]);
+quest("sharp", "Something with an edge", "maren", "bram", "cold", yes, ["make stone_sword 1 Make a stone sword", "kill slime 3 Defeat three slimes"], "coin:30 wood_shield:1 potion_health:2", 30, [
+  "Nobody goes far without a blade. String is made of plant fibers, and you find those in high grass. With string, stone and a stick you can make a sword.",
+  "Try it on slimes first. They are slow, and they do not hold a grudge.",
+  "Then go and see Bram, the smith. He is loud, but he knows iron."
+], "Has Bram seen that sword yet?", [
+  "So you are the one from the stones. Show me. Hm. Crooked, but it is sharp. That is the right way round.",
+  "Take this shield. Somebody ordered it, and then did not come back for it. I do not want to look at it any longer."
+]);
+quest("book", "What the old book says", "maren", "ansgar", "sharp", yes, ["bring old_book 1 Bring the Song of the Hearth to Ansgar", "reach northwatch 1 Walk to Northwatch"], "coin:40 star_map:1 potion_warm:2", 40, [
+  "There is an old song about the Hearth. I can only sing the first half. The second half is about how it was lit, and of course that is the half we need.",
+  "Take the book to Ansgar in Northwatch. Follow the road to the north. He reads things that nobody else can read.",
+  "It is cold there. Ask Linnea for wool, or Yara for something warm. I mean it."
+], "Ansgar lives in Northwatch, at the end of the northern road. Dress warmly.", [
+  "The Song of the Hearth! With notes in the margins! Do you know what this is? No, of course not. Sit down.",
+  "Here. The fire was not lit. It was put together, from three Embers. One was kept in a barrow, one in the ice, and one under the sand. And when the Hearth went out, they went home.",
+  "Somebody took the fire. But he could not take the Embers. Bring them back, and it can burn again.",
+  "I have marked them on this map. Begin with the Barrow. The dead there are merely old. The others are worse."
+]);
+quest("ember1", "The Ember of the Barrow", "ansgar", "maren", "book", yes, ["have ember_barrow 1 Take the Ember from the Barrow King"], "coin:80 potion_life:1", 80, [
+  "The Barrow lies west of Hearthwood, a road leads there. It is a hill with graves around it. Take torches, and food, and more than one potion.",
+  "Its innermost door is locked. They buried the key as well, in a golden chest, as far from the door as they could. People were like that.",
+  "Bring the Ember to the elder. She should be the first to see it."
+], "The Barrow, west of Hearthwood. The key is in a golden chest, deep inside.", [
+  "Is that … May I? No. No, you hold it. It is not warm. I had thought that it would be warm.",
+  "One. That is one more than we had yesterday."
+]);
+quest("ember2", "The Ember of the Frost", "maren", "sigrun", "ember1", yes, ["have ember_frost 1 Take the Ember from the Frost Warden"], "coin:120 iron_helm:1 iron_coat:1", 120, [
+  "The second one is in the ice. The Frozen Halls lie beyond Northwatch. Speak with Sigrun, their warden. Her people built those halls.",
+  "You will want iron for this. And wool under the iron."
+], "The Frozen Halls are in the white north. Look at your map.", [
+  "You have seen him, then. The Warden. He was my grandfather's captain. He was told to hold the door, and nobody ever told him to stop.",
+  "He can rest now. Take this. It was made for somebody who would do what you did."
+]);
+quest("ember3", "The Ember of the Sand", "sigrun", "safiya", "ember2", yes, ["have ember_sand 1 Take the Ember from the Worm"], "coin:160 ring_swift:1 potion_life:2", 160, [
+  "The last one is as far from here as anything can be. In the south, under the desert. Safiya in Dustwell keeps the well there, and the well is older than the tomb.",
+  "Cover your head. I have heard that the sun is a kind of weather there."
+], "The tomb is in the southern desert. Safiya in Dustwell knows it.", [
+  "Listen. Do you hear it? The sand has stopped breathing. I have heard it every night of my life.",
+  "Three Embers. Go home, and put them where they belong. And take this, you should be quick."
+]);
+quest("relight", "Relight the Hearth", "safiya", "maren", "ember3", yes, ["do hearth 1 Put the three Embers into the Hearth"], "coin:200 amulet_warm:1 honey_cake:2", 200, [
+  "Go to the square in Hearthwood, and lay all three into the cold Hearth. You do not need words. It knows them."
+], "The Hearth waits, in Hearthwood.", [
+  "Look at it. Look at their faces.",
+  "And now look at the Darkwood. Do you see the light between the trees? He has felt it. The gate is open. He wants it back."
+]);
+quest("king", "The Hollow King", "maren", "maren", "relight", yes, ["kill hollow_king 1 Defeat the Hollow King"], "coin:500 amulet_life:1", 500, [
+  "His halls lie deeper than all caves, where the stone is black. The gate in the Darkwood leads down to them, through the caves and further.",
+  "The hermit in the Darkwood knew him. Ask Corvin, if he lets you.",
+  "Moonsilver hurts the dead. Bring as much of it as you can carry. And come back. That is not a request."
+], "The Hollow lies in the depths, below the gate in the Darkwood.", [
+  "It is done, then. Sit down. No, here, in the ring, where the snow has melted.",
+  "He was cold, and nobody let him in. We will do better. Whoever comes out of the dark from now on, we ask them first whether they are cold.",
+  "Stay as long as you want. There is always a bed at the Fox, and there is always a fire."
+]);
+
+// ---- Hearthwood ----
+
+quest("carrots", "Pip's rabbit", "pip", "pip", "", no, ["bring carrot 3 Bring three carrots"], "coin:5 honey:1", 10, [
+  "There is a rabbit. It is MY rabbit, but it does not know yet. It likes carrots. Father says that carrots are for people.",
+  "Can you get three? High grass has seeds sometimes. Or you could just buy seeds from father. But do not tell him what for!"
+], "It is waiting! It has very big eyes when it waits.", ["It ate them ALL. It looked at me. We are friends now. Here, I found this honey. I mean, I was given it."]);
+quest("flowers", "Colors", "linnea", "linnea", "", no, ["bring red_flower 5 Bring five poppies", "bring blue_flower 5 Bring five cornflowers", "bring yellow_flower 3 Bring three buttercups"], "coin:25 cloth_coat:1", 15, [
+  "Everything I have is gray. Gray wool, gray linen, gray people. I need color. Flowers will do it. Five red, five blue, and a few yellow ones if you see them.",
+  "I will make it worth your while. Something woolen."
+], "Red, blue, yellow. The meadows are full of them.", ["Look at that red! I am going to make something entirely unreasonable. And this coat is for you. It is gray. I am sorry."]);
+quest("herbs", "Before the winter", "yara", "yara", "cold", no, ["bring redleaf 8 Bring eight redleaf"], "potion_health:3 coin:30", 20, [
+  "My shelf is empty, and it is not even winter. I need redleaf. It grows in the meadows and in the red forest, close to the ground.",
+  "Eight would do. I will brew some for you as well."
+], "Redleaf is small and red, and it grows where the grass is short.", ["These are good. You did not pull out the roots, so they will grow back. Most people pull out the roots."]);
+quest("wolves", "The howling", "tilda", "tilda", "sharp", no, ["kill wolf 6 Defeat six wolves"], "coin:60 stew:2 leather_boots:1", 40, [
+  "Every night they come closer. My guests cannot sleep. Well, I have no guests. That is why I have no guests!",
+  "Six wolves. That should make the others think."
+], "They come out at night, between the trees.", ["It was so quiet last night that I woke up from it. Eat something. These boots were left here by somebody who paid in advance."]);
+quest("lute", "The broken lute", "tilda", "tilda", "wolves", no, ["bring lute 1 Find the lute in the old mill", "bring silk 3 Bring three spider silk for the strings"], "coin:80 potion_swift:2 apple_pie:2", 40, [
+  "Joren was our singer. One morning he went to the old mill, to be alone with a verse. He did not come back. That was in spring.",
+  "If you find his lute there, bring it. And spider silk. It makes the best strings, he always said."
+], "The old mill is a ruin somewhere in the meadows. Look at the map when you have been near it.", ["That is his. That scratch is from when he fell off this very table.", "I will put the strings on myself. I cannot play. But somebody will come who can."]);
+quest("harvest", "Hands for the harvest", "oswin", "oswin", "", no, ["bring wheat 10 Bring ten wheat of your own", "bring potato 5 Bring five potatoes"], "coin:50 copper_hoe:1 pumpkin_seed:4", 30, [
+  "You want to know how one lives here? Not with a sword. With a hoe.",
+  "Make yourself a field. Turn the earth, sow, water it, wait. Bring me ten wheat and five potatoes from it, and I will know that you are staying."
+], "Has it rained on your field? No? Then you need a can.", ["Smell that. That is a year of somebody's life, that smell. Here, my old hoe. It is copper. It knows the way by itself."]);
+quest("ore", "An honest metal", "bram", "bram", "sharp", no, ["bring copper_ore 12 Bring twelve copper ore", "bring coal 8 Bring eight coal"], "coin:60 copper_pick:1", 30, [
+  "I have a hammer and no copper. It is like having a mouth and no soup.",
+  "There is ore at the foot of the mountains, and more of it in the caves. You need a pickaxe of stone at least for it. Twelve lumps, and coal to melt it."
+], "Orange spots in gray stone. That is copper.", ["Good weight. Good color. Here, I had started a pickaxe for myself, but I am never going to go there. Take it, and break something."]);
+quest("ring", "Anna's ring", "marta", "marta", "", no, ["bring lost_ring 1 Find a ring in the drowned hall"], "coin:70 amulet_warm:1", 40, [
+  "It was my mother's ring, and then it was mine. My son took it along, for luck, when he went to the drowned hall. He was going to ask somebody a question.",
+  "I do not hope for him. But the ring might still be there."
+], "The drowned hall is a ruin. They say that ghosts live there.", ["That is it. It still has the scratch.", "Take this. I made it for him, against the cold. He would have liked you. You also do not wipe your feet."]);
+quest("eggs", "Breakfast for twelve", "tilda", "tilda", "cold", no, ["bring egg 6 Bring six eggs", "bring milk 2 Bring two bottles of milk", "bring wheat 4 Bring four wheat"], "coin:35 honey_cake:1", 20, [
+  "Pancakes! I have decided that there will be pancakes. Eggs, milk, wheat.",
+  "Chickens lay if you give them seeds and leave them alone. And cows can be milked with an empty bottle."
+], "Eggs, milk, wheat. In my head they are already in the pan.", ["Everybody came. Even Bram. He ate nine. I am so happy that I made you a cake."]);
+
+// ---- Saltmouth ----
+
+quest("fish", "Patience", "nerys", "nerys", "", no, ["bring fish 4 Catch four fish", "bring trout 1 Catch a trout"], "coin:40 fish_soup:2", 25, [
+  "You walk like somebody who has never waited for anything. Fishing helps against that.",
+  "Take a rod, stand at the water, throw the line. When it splashes, pull. Bring me four fish, and a trout. Trouts like rivers."
+], "Do not count the minutes. Count the clouds.", ["You see? You are already breathing more slowly. I made soup."]);
+quest("moonfish", "What bites at night", "nerys", "nerys", "fish", no, ["bring moon_fish 1 Catch a moonfish at night"], "coin:120 potion_night:3", 50, [
+  "My grandmother caught one, once. It lit up the whole boat. Nobody believed her, so she threw it back out of spite.",
+  "I would like to see one. Just one."
+], "At night. When the water is black.", ["Oh.", "She was right. She was right about everything, then. I have to go and tell my brother."]);
+quest("goblins", "The toll", "dov", "dov", "sharp", no, ["kill goblin 6 Defeat six goblins", "kill goblin_chief 1 Defeat a goblin chief"], "coin:150 leather_coat:1 iron_arrow:20", 70, [
+  "Goblins! They have started to take tolls on my road. On MY road! I am the one who takes tolls on that road!",
+  "They have camps with a fence around them. One of them has a chief, with a red shirt and red hair. Without him they forget what they were doing."
+], "The one with the red shirt. He hits hard. Stand elsewhere when he does.", ["They ran? All of them? Splendid. Here is your share of the tolls. Of the tolls that I would have taken, had I taken any."]);
+quest("captain", "The captain's boots", "holt", "holt", "", no, ["bring leather 5 Bring five leather", "bring string 6 Bring six string"], "coin:45 potion_stone:2", 25, [
+  "A captain without a ship is a man in a house. But a captain without boots is not even that.",
+  "Five pieces of leather, and string. I sew them myself. A sailor can sew."
+], "Leather is made of hides, on a workbench.", ["Feel that. That is what a deck feels like. Almost.", "I have something here from my last voyage. I cannot use it. You go to such places, I can tell."]);
+
+// ---- Northwatch ----
+
+quest("huskhunt", "The night watch", "sigrun", "sigrun", "sharp", no, ["kill frost_husk 8 Defeat eight frozen husks"], "coin:110 iron_shield:1", 60, [
+  "They come up to the walls at night. They do not attack. They just stand there, and look at our windows.",
+  "I liked it better when they attacked. Take eight of them off my hands."
+], "They come with the dark. Stand near the fire while you wait.", ["Some of them had our coats on. I know. I should have told you.", "Take the shield. Mine are too heavy for the young ones."]);
+quest("deer", "Ten arrows", "eirik", "eirik", "", no, ["kill deer 3 Shoot three deer", "bring hide 6 Bring six hides"], "coin:50 horn_bow:1", 35, [
+  "You have a bow? Then show me. If not, make one: three sticks, three strings.",
+  "Three deer. Do not chase them, they are faster. Bring the hides, all of them. Nothing is left behind."
+], "They stand at the edge of the forest in the morning.", ["Clean. You did not enjoy it, and you did not turn away. That is how it should be.", "This was my father's bow. I have two arms and three bows."]);
+quest("crystals", "Light to read by", "ansgar", "ansgar", "book", no, ["bring amethyst 4 Bring four amethysts", "bring glow_mushroom 6 Bring six glowing mushrooms"], "coin:130 amulet_light:1", 50, [
+  "Candles are forbidden in here, for reasons that you can smell in the corner over there. So I read by day, and the day has six hours.",
+  "Amethysts keep light, if one feeds them. With glowing mushrooms. It sounds silly. It is in a book."
+], "Both are found in caves. Take a good pickaxe.", ["It works! It is purple, but it works! I made a small one for you, to wear. You will never have to carry a torch again."]);
+
+// ---- Dustwell ----
+
+quest("stings", "A cure for stings", "safiya", "safiya", "", no, ["bring sting 5 Bring five scorpion stings", "bring sunpetal 5 Bring five sunpetals"], "coin:90 potion_cool:3", 45, [
+  "Against the sting there is only the sting. We boil it, with sunpetals. Do not ask who found that out.",
+  "Five of each, before the hot months."
+], "Scorpions hide by day. They do not hide well.", ["Now the children can play outside again. You will always have water here."]);
+quest("skulls", "An embarrassing collection", "isolde", "isolde", "", no, ["bring skull_cup 1 Bring a goblin's skull cup", "bring bone 15 Bring fifteen bones"], "coin:100 iron_pick:1", 45, [
+  "The museum in the capital wants a goblin cup. There is no capital any more, I know. But I had promised.",
+  "Their chiefs drink from them. And I need bones, to compare. Do not ask with what."
+], "Ask a goblin chief. Not with words.", ["Hideous! Wonderful! It still smells of … No. I am not going to write that down.", "Take my second pickaxe. My second-best back says hello."]);
+quest("worms", "The ruby road", "karim", "karim", "stings", no, ["bring ruby 3 Bring three rubies"], "coin:320 ring_strong:1", 60, [
+  "Far below, where the stone is black and the rivers burn, there are rubies as big as thumbs.",
+  "Three of them, and I will give you a ring that I should not have."
+], "Below the caves are deeper caves. Bring something against the heat.", ["As big as thumbs! Bigger! My thumbs, at least. Here is the ring. We have never met."]);
+
+// ---- The hermit ----
+
+quest("hermit", "Silence", "corvin", "corvin", "", no, ["kill spider 8 Defeat eight spiders", "kill ghost 3 Lay three ghosts to rest"], "coin:120 silver_arrow:15 potion_regrow:2", 60, [
+  "Spiders. In the roof. In the soup. And the dead walk through my walls and sigh. I came here for the silence!",
+  "Eight spiders. Three ghosts. Then we shall see whether I can stand you."
+], "I can still hear them.", ["There. Hear that? No? Exactly.", "Take these arrows. They are moonsilver. They are for him, if you ever get that far. He will know them. I made them for him."]);
+
+reveal ritual questOf(id: words): Quest {
+  chant (immortal q of quests) ask (q.id === id) give q;
+  doom `there is no quest "${id}"`;
+}

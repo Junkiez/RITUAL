@@ -1,0 +1,310 @@
+// From a number to a whole world. The same number always gives the same one.
+
+summon { Dice, between, newDice, pick, roll } from "../base/random.rit";
+summon { DARK_MOSS, DIRT, GRASS, GRAVEL, PATH, SAND, SNOW, WATER, grounds } from "../data/grounds.rit";
+summon { CLIFF, NOTHING, OLD_WALL, STAIRS_DOWN, STAIRS_UP, isTree, isWall, things } from "../data/things.rit";
+summon { Biome, CAVES, DEPTHS, Place, SIZE, Slot, Spot, World, biomes, keyOf, middleX, middleY, newWorld, placeOf, setGround, setThing, thingAt } from "./world.rit";
+summon { Land, makeSurface, road, roadCosts } from "./surface.rit";
+summon { REACH, hut, level, raiseHouse, settle, siteFor, villages } from "./villages.rit";
+summon { hideChests, makeCaves, tunnel } from "./caves.rit";
+summon { dig, dungeons } from "./dungeons.rit";
+summon { Style, linesOf, raise, wideOf } from "./plans.rit";
+
+immortal circle = `
+  ,,m,,m,,
+ ,,,,,,,,,,
+,m,,,__,,,m,
+,,,,____,,,,
+,,,,____,,C,
+,m,,,__,,,m,
+ ,,,,,,,,,,
+  ,,m,,m,,
+`;
+immortal barrowTop = `
+ ,,g,,,g,,
+,,,#####,,,
+,g,#...#,g,
+,,,#.d.#,,,
+,,,T...T,,,
+ ,,,,_,,,,
+ ,g,,_,,g,
+`;
+immortal frostTop = `
+,,#######,,
+,,#S...S#,,
+,,#..d..#,,
+,,#.....#,,
+,,##i.i##,,
+,,,,___,,,,
+`;
+immortal sandTop = `
+,,,#####,,,
+,,##...##,,
+,,#S.d.S#,,
+,,#.....#,,
+,,#T...T#,,
+,,,,___,,,,
+,S,,___,,S,
+`;
+immortal hollowTop = `
+,,,,,,,,,,,
+,,##...##,,
+,,#..d..#,,
+,,.......,,
+,,#i...i#,,
+,,##...##,,
+,,,,,,,,,,,
+`;
+immortal camps = [`
+,,ff,,fff,,
+,f,,,,,,,f,
+,,0,,z,,1,,
+,f,,,,,,C,,
+,f,2,,,x,f,
+,,fff,ff,,,
+`, `
+,fff,,fff,,
+,x,1,,,,rf,
+,,,,z,2,,,,
+,f0,,,,,Cf,
+,,,,3,,,,f,
+,ff,,,fff,,
+`];
+immortal ruins = [`
+##,,####
+#o..,.C#
+,...#..#
+#.,....,
+#..0..o#
+##,.,###
+`, `
+,##,,##,
+#S....S#
+,..**..,
+,..**..,
+#o.0..C#
+###..###
+`, `
+###,,,##
+#o.,...#
+#..#,..,
+,.C#.0.#
+##,#..##
+`];
+immortal shrine = `
+,,,,,
+,_Y_,
+,___,
+,,_,,
+`;
+
+immortal old = evoke Style { wall: "stone_wall", floor: "stone_floor", loot: "ruin" };
+immortal ancient = evoke Style { wall: "old_wall", floor: "brick", loot: "ruin" };
+immortal wild = evoke Style { wall: "wood_wall", floor: "dirt", loot: "camp" };
+
+// Puts a plan with its middle there, on flat ground.
+ritual build(w: World, id: words, name: words, kind: words, plan: words, style: Style, x: int, y: int, ground: int, guards: words[], d: Dice) {
+  immortal wide = wideOf(plan);
+  immortal high = linesOf(plan).length;
+  level(w, x, y, Math.max(wide, high) / 2 + 2, ground, d);
+  immortal x0: int = x - (wide >> 1);
+  immortal y0: int = y - (high >> 1);
+  chant (immortal m of raise(w, 0, x0, y0, plan, style, d)) w.spots.push(evoke Spot { who: guards[Number(m.letter) % guards.length], level: 0, x: m.x, y: m.y });
+  w.places.push(evoke Place { id, name, kind, level: 0, x: x0, y: y0, wide, high });
+}
+
+ritual stairsAt(w: World, level: int, x: int, y: int) {
+  setThing(w, level, x, y, STAIRS_DOWN, 0);
+  setThing(w, level + 1, x, y, STAIRS_UP, 0);
+  // room in front of both
+  chant (immortal l of [level, level + 1]) chant (mortal j: int = 0; j <= 2; j++) chant (mortal i: int = -1; i <= 1; i++) {
+    ask (j > 0 || i !== 0) setThing(w, l, x + i, y + j, NOTHING, 0);
+    ask (grounds[w.levels[l].ground[(y + j) * SIZE + x + i]].wet) setGround(w, l, x + i, y + j, GRAVEL);
+  }
+}
+
+reveal ritual makeWorld(seed: int): World {
+  immortal w = newWorld(seed);
+  immortal d = newDice(seed + 12345);
+  immortal land = makeSurface(w);
+  immortal half: int = SIZE / 2;
+
+  // ---- Villages ----
+  immortal taken: Place[] = [];
+  immortal wanted: Biome[][] = [[Biome.Meadow, Biome.Forest], [Biome.Meadow, Biome.Beach, Biome.Forest], [Biome.Snow], [Biome.Desert, Biome.Dryland]];
+  immortal nearX = [half, half + (roll(d, 2) === 0 ? 95 : -95), half + between(d, -50, 50), half + between(d, -50, 50)];
+  immortal nearY = [half, half + between(d, -20, 20), half - 110, half + 105];
+  chant (immortal i, v of villages) {
+    immortal at = siteFor(w, land, wanted[i], nearX[i], nearY[i], REACH, taken, [], d);
+    settle(w, v, at[0], at[1], d);
+    taken.push(placeOf(w, v.id));
+  }
+  immortal home = placeOf(w, "hearthwood");
+  immortal hx: int = middleX(home);
+  immortal hy: int = middleY(home);
+
+  // ---- Other places with a name ----
+  standingStones(w, taken, hx, hy, d);
+  immortal entries: tome<words, int> = {};
+  immortal sites: Biome[][] = [[Biome.Forest, Biome.Meadow, Biome.Maple], [Biome.Snow], [Biome.Desert], [Biome.Darkwood, Biome.Swamp]];
+  immortal tops = [barrowTop, frostTop, sandTop, hollowTop];
+  immortal soil = [GRASS, SNOW, SAND, DARK_MOSS];
+  immortal aimX = [half - 60, half + 60, half - 60, half + 50];
+  immortal aimY = [half - 40, half - 120, half + 125, half];
+  immortal wide: Place[] = [];
+  chant (immortal i, plan of dungeons) {
+    immortal at = siteFor(w, land, sites[i], aimX[i], aimY[i], 9, taken, wide, d);
+    build(w, plan.id + "_entry", plan.name, "entry", tops[i], ancient, at[0], at[1], soil[i], [""], d);
+    taken.push(placeOf(w, plan.id + "_entry"));
+    wide.push(placeOf(w, plan.id + "_entry"));
+    chant (immortal y of range(linesOf(tops[i]).length)) chant (immortal x of range(wideOf(tops[i]))) {
+      immortal p = placeOf(w, plan.id + "_entry");
+      ask (thingAt(w, 0, p.x + x, p.y + y) === STAIRS_DOWN) entries[plan.id] = (p.y + y) * SIZE + p.x + x;
+    }
+  }
+  immortal hutAt = siteFor(w, land, [Biome.Darkwood], half, half, 7, taken, [], d);
+  level(w, hutAt[0], hutAt[1], 7, DARK_MOSS, d);
+  raiseHouse(w, hut, hutAt[0] - 3, hutAt[1] - 2, old, d);
+  taken.push(placeOf(w, "hut"));
+  immortal campNames = ["Rattletooth camp", "Mudfoot camp", "Crookspear camp", "Gnawbone camp"];
+  chant (immortal i of range(4)) {
+    immortal at = siteFor(w, land, [Biome.Forest, Biome.Maple, Biome.Dryland, Biome.Meadow], 70 + roll(d, SIZE - 140), 90 + roll(d, SIZE - 180), 8, taken, [], d);
+    build(w, `camp${i}`, campNames[i], "camp", camps[i % 2], wild, at[0], at[1], DIRT, ["goblin", "goblin", "goblin_archer", "goblin_chief"], d);
+    taken.push(placeOf(w, `camp${i}`));
+  }
+  immortal ruinNames = ["The old mill", "The broken chapel", "The fallen watchtower", "The toll house", "The drowned hall", "The lost garden"];
+  chant (immortal i of range(6)) {
+    immortal at = siteFor(w, land, [Biome.Meadow, Biome.Snow, Biome.Desert, Biome.Swamp, Biome.Darkwood, Biome.Dryland], 60 + roll(d, SIZE - 120), 60 + roll(d, SIZE - 120), 8, taken, [], d);
+    build(w, `ruin${i}`, ruinNames[i], "ruin", ruins[i % 3], old, at[0], at[1], GRASS, [["husk", "skeleton_sleeper", "slime", "spider", "ghost", "slime"][i]], d);
+    taken.push(placeOf(w, `ruin${i}`));
+  }
+  hide(w, "ruin0", "lute");
+  hide(w, "ruin4", "lost_ring");
+  immortal shrineNames = ["The shrine of rain", "The shrine of dawn", "The shrine of roots", "The shrine of wind"];
+  chant (immortal i of range(4)) {
+    immortal at = siteFor(w, land, [Biome.Forest, Biome.Maple, Biome.Mountain, Biome.Dryland], 80 + (i % 2) * (SIZE - 160), 90 + (i >> 1) * (SIZE - 180), 5, taken, [], d);
+    build(w, `shrine${i}`, shrineNames[i], "shrine", shrine, old, at[0], at[1], GRASS, [""], d);
+    taken.push(placeOf(w, `shrine${i}`));
+  }
+
+  // ---- Roads ----
+  immortal costs = roadCosts(w.levels[0]);
+  // houses and what else was built stay as they are
+  chant (immortal p of w.places) {
+    ask (p.kind === "village") continue;
+    chant (mortal y: int = p.y - 1; y <= p.y + p.high; y++) chant (mortal x: int = p.x - 1; x <= p.x + p.wide; x++) costs[y * SIZE + x] = -1;
+  }
+  keepHouses(w, home, costs);
+  chant (immortal v of villages) ask (v.id !== "hearthwood") {
+    immortal p = placeOf(w, v.id);
+    keepHouses(w, p, costs);
+    road(w.levels[0], costs, (hy + 4) * SIZE + hx + 1, (middleY(p) + 3) * SIZE + middleX(p) + 1);
+  }
+  chant (immortal id of ["circle", "barrow_entry"]) {
+    immortal p = placeOf(w, id);
+    road(w.levels[0], costs, (hy + 4) * SIZE + hx + 1, (p.y + p.high + 1) * SIZE + middleX(p));
+    // and from there to the middle, without a tree in between
+    chant (mortal y: int = middleY(p) + 2; y <= p.y + p.high + 2; y++) chant (mortal x: int = middleX(p) - 1; x <= middleX(p); x++) {
+      immortal t = thingAt(w, 0, x, y);
+      ask (isTree(t) || things[t].strong > 0 && things[t].use === "") setThing(w, 0, x, y, NOTHING, 0);
+      setGround(w, 0, x, y, PATH);
+    }
+  }
+
+  // ---- Below ----
+  makeCaves(w);
+  chant (immortal plan of dungeons) {
+    immortal at = entries[plan.id];
+    ask (plan.level === 1) dig(w, plan, at % SIZE, Math.floor(at / SIZE));
+    else {
+      // one goes through the caves to get there
+      chant (mortal j: int = 0; j < 3; j++) chant (mortal i: int = -1; i < 2; i++) setThing(w, 1, at % SIZE + i, Math.floor(at / SIZE) + j, NOTHING, 0);
+      setThing(w, 1, at % SIZE, Math.floor(at / SIZE), STAIRS_UP, 0);
+    }
+  }
+  immortal openings = holes(w, 9, d);
+  chant (immortal at of openings) stairsAt(w, 0, at % SIZE, Math.floor(at / SIZE));
+  immortal hollow = entries["hollow"];
+  immortal all = [hollow];
+  chant (immortal o of openings) all.push(o);
+  chant (immortal i, at of all) ask (i > 0) tunnel(w, CAVES, below(all[i - 1]), below(at));
+  // the depths are reached from the caves
+  immortal deeper: int[] = [];
+  chant (mortal tries: int = 0; tries < 20000 && deeper.length < 5; tries++) {
+    immortal x: int = 40 + roll(d, SIZE - 80);
+    immortal y: int = 40 + roll(d, SIZE - 80);
+    immortal i: int = y * SIZE + x;
+    ask (w.levels[1].thing[i] !== NOTHING || w.levels[1].biome[i] !== biomes.indexOf(Biome.Cave) || deeper.some(o => Math.abs(o % SIZE - x) + Math.abs(Math.floor(o / SIZE) - y) < 70) || all.some(o => Math.abs(o % SIZE - x) + Math.abs(Math.floor(o / SIZE) - y) < 12)) continue;
+    deeper.push(i);
+    stairsAt(w, 1, x, y);
+    tunnel(w, CAVES, below(all[deeper.length % all.length]), below(i));
+  }
+  immortal gate = deeper[0];
+  dig(w, dungeons[3], gate % SIZE, Math.floor(gate / SIZE));
+  chant (immortal i, at of deeper) ask (i > 1) tunnel(w, DEPTHS, below(deeper[i - 1]), below(at));
+  hideChests(w, CAVES, 34, "cave");
+  hideChests(w, DEPTHS, 26, "depth");
+  w.changed = {};
+  give w;
+}
+
+// Puts something that somebody is looking for into the chest of a ruin.
+ritual hide(w: World, id: words, item: words) {
+  immortal p = placeOf(w, id);
+  chant (mortal y: int = p.y; y < p.y + p.high; y++) chant (mortal x: int = p.x; x < p.x + p.wide; x++) {
+    ask (w.boxes.has(keyOf(0, x, y))) w.boxes[keyOf(0, x, y)].push(evoke Slot { item, count: 1 });
+  }
+}
+
+// The tile in front of stairs.
+ritual below(i: int): int { give i + SIZE; }
+
+// The place where the story begins, near the first village.
+ritual standingStones(w: World, taken: Place[], hx: int, hy: int, d: Dice) {
+  immortal land = w.levels[0];
+  mortal best: int = 0;
+  mortal score = -1e9;
+  chant (immortal i of range(64)) {
+    immortal a = i / 64 * Math.PI * 2;
+    immortal x: int = Math.round(hx + Math.cos(a) * 42);
+    immortal y: int = Math.round(hy + Math.sin(a) * 42);
+    mortal s = luck(d);
+    chant (mortal j: int = -6; j <= 6; j += 3) chant (mortal k: int = -6; k <= 6; k += 3) {
+      immortal place: int = (y + j) * SIZE + x + k;
+      ask (grounds[land.ground[place]].wet || land.thing[place] === CLIFF) s -= 2;
+    }
+    ask (s > score) {
+      score = s;
+      best = y * SIZE + x;
+    }
+  }
+  build(w, "circle", "The stone circle", "circle", circle, evoke Style { wall: "old_wall", floor: "grass", loot: "start" }, best % SIZE, Math.floor(best / SIZE), GRASS, [""], d);
+  taken.push(placeOf(w, "circle"));
+}
+ritual luck(d: Dice): number { give roll(d, 100) / 100; }
+
+// Roads leave a village over its paths, not through its houses.
+ritual keepHouses(w: World, p: Place, costs: float[]) {
+  chant (mortal y: int = p.y; y < p.y + p.high; y++) chant (mortal x: int = p.x; x < p.x + p.wide; x++) {
+    immortal t = w.levels[0].thing[y * SIZE + x];
+    ask (t !== NOTHING && things[t].solid && (things[t].takes !== "" || things[t].use !== "" && things[t].use !== "pluck")) costs[y * SIZE + x] = -1;
+  }
+}
+
+// Cave mouths, at the foot of mountains.
+ritual holes(w: World, many: int, d: Dice): int[] {
+  immortal out: int[] = [];
+  immortal mountain: int = biomes.indexOf(Biome.Mountain);
+  chant (mortal tries: int = 0; tries < 60000 && out.length < many; tries++) {
+    immortal x: int = 30 + roll(d, SIZE - 60);
+    immortal y: int = 30 + roll(d, SIZE - 60);
+    immortal i: int = y * SIZE + x;
+    immortal l = w.levels[0];
+    ask (l.biome[i] !== mountain || l.thing[i] !== CLIFF || l.thing[i + SIZE] === CLIFF || l.thing[i + SIZE * 2] === CLIFF || grounds[l.ground[i + SIZE]].wet) continue;
+    ask (w.levels[1].thing[i] === OLD_WALL || w.levels[1].biome[i] === biomes.indexOf(Biome.Dungeon) || w.levels[1].biome[i + SIZE * 3] === biomes.indexOf(Biome.Dungeon)) continue;
+    ask (out.some(o => Math.abs(o % SIZE - x) + Math.abs(Math.floor(o / SIZE) - y) < 45)) continue;
+    ask (w.places.some(p => p.level === 0 && x >= p.x - 3 && x < p.x + p.wide + 3 && y >= p.y - 3 && y < p.y + p.high + 3)) continue;
+    out.push(i);
+  }
+  give out;
+}

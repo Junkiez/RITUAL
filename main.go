@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,12 +23,16 @@ import (
 	"ritual/gpu"
 	"ritual/host"
 	"ritual/lsp"
+	"ritual/native"
 	"ritual/realm"
 )
 
 const usage = `usage:
   ritual build <file.rit> [-o out.wasm] [-gpu off|auto|on]
                                           compile to out.wasm, out.js and out.d.ts
+  ritual build <file.rit> -native [-o program] [-gpu off|auto|on] [-cpu name] [-with file.c] [-header out.h]
+                                          make a program that this system can start by itself; what it summons
+                                          can be in C files, and -header writes what they have to look like
   ritual run <file.rit> [-cores n] [-gpu off|auto|on] [-files folder] [-readonly] [-picture out.png]
                                           run it here, without a browser; it sees no files but those in the folder,
                                           and the last picture that it shows goes to out.png
@@ -44,10 +49,14 @@ func main() {
 	}
 	switch os.Args[1] {
 	case "build":
-		in, flags := parseArgs(os.Args[2:], "-o", "-gpu")
+		in, flags := parseArgs(os.Args[2:], "-o", "-gpu", "-native", "-cpu", "-with", "-header")
 		out, mode := flags["-o"], gpuMode(flags)
-		if in == "" {
+		if in == "" || flags["-native"] == "" && flags["-cpu"]+flags["-with"]+flags["-header"] != "" {
 			exit(usage)
+		}
+		if flags["-native"] != "" {
+			buildNative(in, out, flags, mode)
+			return
 		}
 		if out == "" {
 			out = strings.TrimSuffix(in, filepath.Ext(in)) + ".wasm"
@@ -87,16 +96,19 @@ func main() {
 }
 
 // parseArgs accepts one positional argument and the given flags, in any order.
-// Each has a value, except for -readonly.
+// Each has a value, except for -readonly and -native.
 func parseArgs(args []string, allowed ...string) (pos string, flags map[string]string) {
 	flags = map[string]string{}
 	for i := 0; i < len(args); i++ {
 		switch a := args[i]; {
-		case slices.Contains(allowed, a) && a == "-readonly":
+		case slices.Contains(allowed, a) && (a == "-readonly" || a == "-native"):
 			flags[a] = "yes"
 		case slices.Contains(allowed, a) && i+1 < len(args):
 			i++
-			flags[a] = args[i]
+			if a == "-with" && flags[a] != "" { // there can be several
+				flags[a] += "\n"
+			}
+			flags[a] += args[i]
 		case pos == "" && !strings.HasPrefix(a, "-"):
 			pos = a
 		default:
@@ -194,6 +206,44 @@ func build(in, out, mode string) {
 	write(out, res.Wasm)
 	write(base+".js", res.JS)
 	write(base+".d.ts", res.Types)
+}
+
+// buildNative makes a program for the processor itself; see package native.
+func buildNative(in, out string, flags map[string]string, mode string) {
+	wasm, warnings, err := compiler.CompileFile(in)
+	if err != nil {
+		exit(err.Error())
+	}
+	warn(warnings)
+	if file := flags["-header"]; file != "" {
+		header, err := native.Header(wasm)
+		if err != nil {
+			exit(err.Error())
+		}
+		if old, err := os.ReadFile(file); err == nil && !strings.HasPrefix(string(old), header[:strings.IndexByte(header, '\n')]) {
+			exit(file + " exists and is not such a header; choose another name")
+		}
+		write(file, []byte(header))
+		return
+	}
+	if out == "" {
+		out = strings.TrimSuffix(in, filepath.Ext(in))
+	}
+	if runtime.GOOS == "windows" && filepath.Ext(out) != ".exe" {
+		out += ".exe"
+	}
+	opts := native.Options{CPU: flags["-cpu"], GPU: mode}
+	if with := flags["-with"]; with != "" {
+		opts.With = strings.Split(with, "\n")
+	}
+	if err := native.Build(wasm, out, opts); err != nil {
+		exit(err.Error())
+	}
+	info, err := os.Stat(out)
+	if err != nil {
+		exit(err.Error())
+	}
+	fmt.Printf("%s: %d bytes\n", out, info.Size())
 }
 
 // keepHandwritten exits rather than let a build replace a file it did not generate.

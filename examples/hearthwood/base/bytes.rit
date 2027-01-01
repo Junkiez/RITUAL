@@ -1,0 +1,71 @@
+// Values as bytes and back, for saving.
+
+reveal archetype Writer { bytes: byte[] }
+reveal archetype Reader { bytes: byte[], at: int }
+
+reveal ritual newWriter(): Writer { give evoke Writer { bytes: [] }; }
+reveal ritual readerOf(bytes: byte[]): Reader { give evoke Reader { bytes, at: 0 }; }
+
+reveal ritual putByte(w: Writer, n: int) { w.bytes.push(n & 255); }
+
+// Small numbers take one byte, and larger ones more.
+reveal ritual putCount(w: Writer, n) {
+  mortal rest = Math.max(0, Math.floor(n));
+  chant (rest >= 128) {
+    w.bytes.push(rest % 128 + 128);
+    rest = Math.floor(rest / 128);
+  }
+  w.bytes.push(rest);
+}
+
+// With a sign, and three digits behind the point.
+reveal ritual putNumber(w: Writer, x) {
+  putByte(w, x < 0 ? 1 : 0);
+  putCount(w, Math.round(Math.abs(x) * 1000));
+}
+
+reveal ritual putWords(w: Writer, s: words) {
+  immortal b = toUtf8(s);
+  putCount(w, b.length);
+  chant (immortal x of b) w.bytes.push(x);
+}
+
+reveal ritual getByte(r: Reader): int falters words {
+  ask (r.at >= r.bytes.length) falter "the saved game ends too early";
+  immortal b: int = r.bytes[r.at];
+  r.at++;
+  give b;
+}
+
+reveal ritual getCount(r: Reader): number falters words {
+  mortal n = 0;
+  mortal unit = 1;
+  chant {
+    immortal b = getByte(r);
+    n += (b & 127) * unit;
+    ask (b < 128) give n;
+    unit *= 128;
+    ask (unit > 72057594037927936) falter "a number in the saved game never ends";
+  }
+}
+
+reveal ritual getNumber(r: Reader): number falters words {
+  immortal minus = getByte(r) === 1;
+  immortal n = getCount(r) / 1000;
+  give minus ? -n : n;
+}
+
+reveal ritual getWords(r: Reader): words falters words {
+  immortal n = getCount(r);
+  ask (r.at + n > r.bytes.length) falter "the saved game ends too early";
+  immortal part = r.bytes.slice(r.at, r.at + n);
+  r.at += n;
+  give fromUtf8(part);
+}
+
+// To notice what was cut off or changed.
+reveal ritual checksum(bytes: byte[], length: int): int {
+  mortal h: int = 0x811c9dc5;
+  chant (mortal i: int = 0; i < length; i++) h = (h ^ bytes[i]) * 16777619;
+  give h & 0x7FFFFFFF;
+}

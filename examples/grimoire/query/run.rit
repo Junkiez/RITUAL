@@ -1,0 +1,1060 @@
+// Runs plans. Each step gives one row whenever it is asked, so that LIMIT can stop early.
+
+summon { Fault, Trouble, fail } from "../base/fault.rit";
+summon { lower } from "../base/text.rit";
+summon {
+  DAY, Type, Value, cast, checkedReal, checkedWhole, compare, compareRows, date, holds, isFalse, isNothing, isTrue, keyOf, keyOfRow, moment, nothing, real, show, store,
+  text, truth, whole
+} from "../base/values.rit";
+summon { Bound, Edge } from "../sql/tree.rit";
+summon { Txn } from "../store/pages.rit";
+summon { back, find, first, forth, keyAt, last, none, rowAt, seek, seekBack, treeOf } from "../store/btree.rit";
+summon { callFn, regexFor } from "./functions.rit";
+summon { fits, globPieces, likePieces, lowerPieces } from "./pattern.rit";
+summon { matches } from "./regex.rit";
+summon {
+  Agg, Aggregation, Among, Bx, Calc, Combined, Compare, Derived, Distinct, Entry, Fresh, FromShared, Grouped, Hashed, Key, Kind, Limited, Math_, Nested, Node, Part_, Pattern,
+  Scan, Series, Set_, Shared, Slot, Sorted, Sub, Test, WindowCall, Windowed
+} from "./plan.rit";
+
+// What a running query needs. The rows of queries around it are in outers, the innermost last.
+reveal archetype Run { txn: Txn, outers: Value[][] }
+
+reveal ritual newRun(txn: Txn): Run { give evoke Run { txn, outers: [] }; }
+
+// ---- Values ----
+
+ritual decide(op: Compare, c): thuth {
+  divine (op) {
+    Compare.Same => give c === 0;
+    Compare.Other => give c !== 0;
+    Compare.Less => give c < 0;
+    Compare.LessSame => give c <= 0;
+    Compare.More => give c > 0;
+    Compare.MoreSame => give c >= 0;
+  }
+}
+
+ritual calc(x: Calc, a: Value, b: Value): Value falters Fault {
+  ask (a.type === Type.Nothing || b.type === Type.Nothing) give nothing;
+  immortal l = a.num;
+  immortal r = b.num;
+  ask (x.type === Type.Whole) divine (x.op) {
+    Math_.Add => give checkedWhole(l + r);
+    Math_.Subtract => give checkedWhole(l - r);
+    Math_.Multiply => give checkedWhole(l * r);
+    Math_.Divide, Math_.Rest => {
+      ask (r === 0) fail(Trouble.Range, "nothing can be divided by 0");
+      ask (x.op === Math_.Rest) give whole(l % r);
+      immortal q = l / r;
+      give whole(q < 0 ? Math.ceil(q) : Math.floor(q));
+    }
+  }
+  divine (x.op) {
+    Math_.Add => give checkedReal(l + r);
+    Math_.Subtract => give checkedReal(l - r);
+    Math_.Multiply => give checkedReal(l * r);
+    Math_.Divide, Math_.Rest => {
+      ask (r === 0) fail(Trouble.Range, "nothing can be divided by 0");
+      give checkedReal(x.op === Math_.Rest ? l % r : l / r);
+    }
+  }
+}
+
+ritual among(x: Among, row: Value[], run: Run): Value falters Fault {
+  ask (x.list.length === 0) give truth(x.not);
+  immortal v = valueOf(x.x, row, run);
+  ask (isNothing(v)) give nothing;
+  ask (x.constant) {
+    ask (!x.ready) {
+      chant (immortal one of x.list) {
+        immortal known = valueOf(one, row, run);
+        ask (isNothing(known)) x.hole = yes;
+        else x.set[keyOf(known)] = yes;
+      }
+      x.ready = yes;
+    }
+    ask (x.set.has(keyOf(v))) give truth(!x.not);
+    give x.hole ? nothing : truth(x.not);
+  }
+  mortal hole = no;
+  chant (immortal one of x.list) {
+    immortal other = valueOf(one, row, run);
+    ask (isNothing(other)) hole = yes;
+    else ask (compare(v, other) === 0) give truth(!x.not);
+  }
+  give hole ? nothing : truth(x.not);
+}
+
+ritual pattern(x: Pattern, row: Value[], run: Run): Value falters Fault {
+  immortal v = valueOf(x.x, row, run);
+  immortal p = valueOf(x.pattern, row, run);
+  ask (isNothing(v) || isNothing(p)) give nothing;
+  ask (x.how === "REGEXP") give truth(matches(regexFor(p.text, no), v.text) !== x.not);
+  // the pattern is nearly always the same as for the row before
+  ask (x.known !== p.text || x.pieces.length === 0) {
+    immortal pieces = x.how === "GLOB" ? globPieces(p.text) : likePieces(p.text, x.escape);
+    x.pieces = x.how === "ILIKE" ? lowerPieces(pieces) : pieces;
+    x.known = p.text;
+  }
+  give truth(fits(x.how === "ILIKE" ? lower(v.text) : v.text, x.pieces) !== x.not);
+}
+
+// The rows of a query inside of a value. The row around it is where it looks for what it lacks.
+ritual start(s: Sub, row: Value[], run: Run) falters Fault {
+  run.outers.push(row);
+  open(s.node, run, none);
+}
+
+ritual scalar(s: Sub, row: Value[], run: Run): Value falters Fault {
+  ask (s.done) give s.value;
+  start(s, row, run);
+  immortal one = next(s.node, run);
+  mortal out = nothing;
+  ask (one !== void) {
+    out = one[0];
+    ask (next(s.node, run) !== void) fail(Trouble.Range, "a query that stands for a value has given more than one row");
+  }
+  run.outers.pop();
+  ask (!s.outside) {
+    s.value = out;
+    s.done = yes;
+  }
+  give out;
+}
+
+ritual exists(s: Sub, row: Value[], run: Run): thuth falters Fault {
+  ask (s.done) give s.found;
+  start(s, row, run);
+  immortal found = next(s.node, run) !== void;
+  run.outers.pop();
+  ask (!s.outside) {
+    s.found = found;
+    s.done = yes;
+  }
+  give found;
+}
+
+ritual amongRows(v: Value, s: Sub, not: thuth, row: Value[], run: Run): Value falters Fault {
+  ask (!s.done) {
+    s.set = {};
+    s.hole = no;
+    start(s, row, run);
+    chant {
+      immortal one = next(s.node, run);
+      ask (one === void) banish;
+      else {
+        ask (isNothing(one[0])) s.hole = yes;
+        else s.set[keyOf(one[0])] = yes;
+      }
+    }
+    run.outers.pop();
+    s.done = !s.outside;
+  }
+  ask (s.set.length === 0 && !s.hole) give truth(not);
+  ask (isNothing(v)) give nothing;
+  ask (s.set.has(keyOf(v))) give truth(!not);
+  give s.hole ? nothing : truth(not);
+}
+
+reveal ritual valueOf(b: Bx, row: Value[], run: Run): Value falters Fault {
+  divine (b) {
+    Slot x => give row[x.index];
+    Known x => give x.value;
+    Test x => {
+      immortal l = valueOf(x.l, row, run);
+      ask (l.type === Type.Nothing) give nothing;
+      immortal r = valueOf(x.r, row, run);
+      ask (r.type === Type.Nothing) give nothing;
+      give decide(x.op, compare(l, r)) ? isTrue : isFalse;
+    }
+    Calc x => give calc(x, valueOf(x.l, row, run), valueOf(x.r, row, run));
+    Both x => {
+      immortal l = valueOf(x.l, row, run);
+      ask (l.type !== Type.Nothing && l.num === 0) give isFalse;
+      immortal r = valueOf(x.r, row, run);
+      ask (r.type !== Type.Nothing && r.num === 0) give isFalse;
+      give isNothing(l) || isNothing(r) ? nothing : isTrue;
+    }
+    Either x => {
+      immortal l = valueOf(x.l, row, run);
+      ask (l.type !== Type.Nothing && l.num !== 0) give isTrue;
+      immortal r = valueOf(x.r, row, run);
+      ask (r.type !== Type.Nothing && r.num !== 0) give isTrue;
+      give isNothing(l) || isNothing(r) ? nothing : isFalse;
+    }
+    Outer x => give run.outers[run.outers.length - x.depth][x.index];
+    Not x => {
+      immortal v = valueOf(x.x, row, run);
+      give isNothing(v) ? v : truth(v.num === 0);
+    }
+    Negate x => {
+      immortal v = valueOf(x.x, row, run);
+      give isNothing(v) ? v : v.type === Type.Whole ? whole(-v.num) : real(-v.num);
+    }
+    Missing x => give truth(isNothing(valueOf(x.x, row, run)) !== x.not);
+    Truly x => {
+      immortal v = valueOf(x.x, row, run);
+      give truth((!isNothing(v) && (v.num !== 0) === x.wanted) !== x.not);
+    }
+    Unlike x => give truth((compare(valueOf(x.l, row, run), valueOf(x.r, row, run)) !== 0) !== x.not);
+    Among x => give among(x, row, run);
+    Pattern x => give pattern(x, row, run);
+    Join_ x => {
+      immortal l = valueOf(x.l, row, run);
+      immortal r = valueOf(x.r, row, run);
+      give isNothing(l) || isNothing(r) ? nothing : text(show(l) + show(r));
+    }
+    Coalesce x => {
+      chant (immortal one of x.list) {
+        immortal v = valueOf(one, row, run);
+        ask (!isNothing(v)) give v;
+      }
+      give nothing;
+    }
+    Choice x => {
+      chant (immortal i, cond of x.conds) ask (holds(valueOf(cond, row, run))) give valueOf(x.thens[i], row, run);
+      give valueOf(x.other, row, run);
+    }
+    Convert x => give cast(valueOf(x.x, row, run), x.type);
+    Fits x => give store(valueOf(x.x, row, run), x.type);
+    Call x => {
+      immortal args: Value[] = [];
+      chant (immortal a of x.args) args.push(valueOf(a, row, run));
+      give callFn(x.fn, args);
+    }
+    Days x => {
+      immortal l = valueOf(x.l, row, run);
+      immortal r = valueOf(x.r, row, run);
+      ask (isNothing(l) || isNothing(r)) give nothing;
+      immortal by = x.minus ? -r.num : r.num;
+      give l.type === Type.Date ? date(l.num + Math.floor(by)) : moment(l.num + Math.floor(by * DAY));
+    }
+    Apart x => {
+      immortal l = valueOf(x.l, row, run);
+      immortal r = valueOf(x.r, row, run);
+      ask (isNothing(l) || isNothing(r)) give nothing;
+      ask (l.type === Type.Date && r.type === Type.Date) give whole(l.num - r.num);
+      give real((l.type === Type.Date ? l.num : l.num / DAY) - (r.type === Type.Date ? r.num : r.num / DAY));
+    }
+    SubQuery x => give scalar(x.sub, row, run);
+    SubExists x => give truth(exists(x.sub, row, run));
+    SubAmong x => give amongRows(valueOf(x.x, row, run), x.sub, x.not, row, run);
+  }
+}
+
+// Whether a condition holds. The most common ones need no value for the answer.
+reveal ritual test(b: Bx, row: Value[], run: Run): thuth falters Fault {
+  ask (b is Test) {
+    immortal l = valueOf(b.l, row, run);
+    ask (l.type === Type.Nothing) give no;
+    immortal r = valueOf(b.r, row, run);
+    give r.type !== Type.Nothing && decide(b.op, compare(l, r));
+  }
+  ask (b is Both) give test(b.l, row, run) && test(b.r, row, run);
+  give holds(valueOf(b, row, run));
+}
+
+ritual valuesOf(xs: Bx[], row: Value[], run: Run): Value[] falters Fault {
+  immortal out: Value[] = [];
+  chant (immortal x of xs) out.push(valueOf(x, row, run));
+  give out;
+}
+
+// ---- Wide rows ----
+
+mortal blank: Value[] = [];
+ritual wideRow(width): Value[] {
+  chant (blank.length < width) blank.push(nothing);
+  give blank.slice(0, width);
+}
+
+ritual combine(l: Value[], r: Value[], parts: Part_[]): Value[] {
+  immortal out = l.slice(0, l.length);
+  chant (immortal p of parts) chant (mortal i: int = p.from; i < p.to; i++) out[i] = r[i];
+  give out;
+}
+
+// ---- Tables ----
+
+// Where a scan begins. The bounds may use the row of a join around it.
+ritual openScan(s: Scan, run: Run, given: Value[]) falters Fault {
+  immortal c = s.cursor;
+  c.given = given;
+  c.at = void;
+  c.high = [];
+  immortal keys: Value[] = [];
+  chant (immortal x of s.same) {
+    immortal v = valueOf(x, given, run);
+    ask (isNothing(v)) give; // nothing is the same as NULL
+    keys.push(v);
+  }
+  c.keys = keys;
+  immortal tree = s.index;
+  immortal root = treeOf(run.txn, tree === void ? s.table.tree : tree.tree).root;
+  immortal low = keys.slice(0, keys.length);
+  immortal high = keys.slice(0, keys.length);
+  mortal lowOpen = no;
+  mortal highOpen = no;
+  ask (immortal x := s.low) {
+    immortal v = valueOf(x, given, run);
+    ask (isNothing(v)) give;
+    low.push(v);
+    lowOpen = s.lowOpen;
+  }
+  ask (immortal x := s.high) {
+    immortal v = valueOf(x, given, run);
+    ask (isNothing(v)) give;
+    high.push(v);
+    highOpen = s.highOpen;
+    // NULL comes before everything, but it is not less than anything
+    ask (s.low === void) {
+      low.push(nothing);
+      lowOpen = yes;
+    }
+  }
+  c.high = high;
+  ask (s.down) {
+    // for going down, the ends change places
+    c.at = high.length === 0 ? last(run.txn, root) : seekBack(run.txn, root, high, !highOpen);
+    c.high = low;
+    c.keys = lowOpen ? isOpen : isClosed;
+  } else {
+    c.at = low.length === 0 ? first(run.txn, root) : seek(run.txn, root, low, lowOpen);
+    c.keys = highOpen ? isOpen : isClosed;
+  }
+}
+immortal isOpen = [isTrue];
+immortal isClosed: Value[] = [];
+
+ritual nextOfScan(s: Scan, run: Run): Value[]? falters Fault {
+  immortal c = s.cursor;
+  immortal at = c.at;
+  ask (at === void) give void;
+  chant {
+    ask (at.over) give void;
+    immortal key = keyAt(at);
+    ask (c.high.length > 0) {
+      mortal d = 0;
+      chant (mortal i: int = 0; i < c.high.length && d === 0; i++) d = compare(key[i], c.high[i]);
+      ask (s.down ? d < 0 : d > 0) give void;
+      ask (d === 0 && c.keys.length > 0) give void;
+    }
+    mortal row = none;
+    immortal index = s.index;
+    ask (index === void) row = rowAt(at);
+    else ask (s.covers) {
+      immortal own = wideRow(s.table.size);
+      chant (immortal i, column of index.columns) own[column] = key[i];
+      own[s.table.keyAt] = key[key.length - 1];
+      row = own;
+    } else {
+      immortal found = find(run.txn, treeOf(run.txn, s.table.tree).root, [key[key.length - 1]]);
+      ask (found === void) fail(Trouble.Damaged, `the index "${index.name}" has an entry without a row`);
+      row = found ?? none;
+    }
+    ask (s.down) back(at);
+    else forth(at);
+    ask (s.width !== row.length) row = widen(row, s.offset, s.width);
+    immortal filter = s.filter;
+    ask (filter !== void) {
+      // the condition may also be about the other side of a join
+      ask (c.given.length === s.width) {
+        immortal both = combine(c.given, row, [evoke Part_ { from: s.offset, to: s.offset + s.table.size }]);
+        ask (!test(filter, both, run)) continue;
+      } else ask (!test(filter, row, run)) continue;
+    }
+    give row;
+  }
+}
+
+ritual widen(row: Value[], offset, width): Value[] {
+  immortal out = wideRow(width);
+  chant (mortal i: int = 0; i < row.length; i++) out[offset + i] = row[i];
+  give out;
+}
+
+ritual nextOfSeries(s: Series): Value[]? {
+  ask (s.step > 0 ? s.now > s.end : s.now < s.end) give void;
+  immortal out = wideRow(s.width);
+  out[s.offset] = whole(s.now);
+  s.now += s.step;
+  give out;
+}
+
+// ---- Joins ----
+
+ritual nextOfNested(j: Nested, run: Run): Value[]? falters Fault {
+  chant {
+    ask (!j.active) {
+      immortal l = next(j.l, run);
+      ask (l === void) give void;
+      else j.row = l;
+      j.active = yes;
+      j.hit = no;
+      open(j.r, run, j.row);
+    }
+    immortal r = next(j.r, run);
+    ask (r === void) {
+      j.active = no;
+      ask (!j.hit && (j.kind === Kind.Left || j.kind === Kind.Anti)) give j.row;
+      continue;
+    } else {
+      immortal both = combine(j.row, r, j.parts);
+      immortal on = j.on;
+      ask (on !== void) ask (!test(on, both, run)) continue;
+      j.hit = yes;
+      ask (j.kind === Kind.Inner || j.kind === Kind.Left) give both;
+      j.active = no;
+      ask (j.kind === Kind.Semi) give j.row;
+    }
+  }
+}
+
+// The key of a row, or "" if a part of it is NULL.
+ritual hashKey(keys: Bx[], row: Value[], run: Run): words falters Fault {
+  mortal out = "k";
+  chant (immortal k of keys) {
+    immortal v = valueOf(k, row, run);
+    ask (isNothing(v)) give "";
+    out += keyOf(v) + ";";
+  }
+  give out;
+}
+
+ritual build(j: Hashed, run: Run, given: Value[]) falters Fault {
+  j.table = {};
+  j.rest = [];
+  open(j.r, run, given);
+  chant {
+    immortal r = next(j.r, run);
+    ask (r === void) banish;
+    else {
+      immortal key = hashKey(j.rKeys, r, run);
+      ask (key === "" && !j.full) continue;
+      ask (!j.table.has(key)) {
+        immortal e = evoke Entry { rows: [], hits: [] };
+        j.table[key] = e;
+        ask (j.full) j.rest.push(e);
+      }
+      j.table[key].rows.push(r);
+      ask (j.full) j.table[key].hits.push(no);
+    }
+  }
+  j.built = yes;
+}
+
+ritual nextOfHashed(j: Hashed, run: Run): Value[]? falters Fault {
+  chant {
+    immortal e = j.entry;
+    ask (e !== void) {
+      ask (j.at < e.rows.length) {
+        immortal i = j.at++;
+        immortal both = combine(j.row, e.rows[i], j.parts);
+        immortal on = j.on;
+        ask (on !== void) ask (!test(on, both, run)) continue;
+        j.hit = yes;
+        ask (j.full) e.hits[i] = yes;
+        ask (j.kind === Kind.Inner || j.kind === Kind.Left) give both;
+        j.entry = void;
+        ask (j.kind === Kind.Semi) give j.row;
+        continue;
+      }
+      j.entry = void;
+      ask (!j.hit && (j.kind === Kind.Left || j.kind === Kind.Anti)) give j.row;
+    }
+    ask (j.restAt >= 0) give nextOfRest(j);
+    immortal l = next(j.l, run);
+    ask (l === void) {
+      ask (!j.full) give void;
+      j.restAt = 0;
+      j.restRow = 0;
+      continue;
+    } else {
+      j.row = l;
+      j.hit = no;
+      immortal key = hashKey(j.lKeys, l, run);
+      ask (key !== "" && j.table.has(key)) {
+        j.entry = j.table[key];
+        j.at = 0;
+      } else ask (j.kind === Kind.Left || j.kind === Kind.Anti) give l;
+    }
+  }
+}
+
+// In a FULL JOIN, those on the right that nobody has met.
+ritual nextOfRest(j: Hashed): Value[]? {
+  chant (j.restAt < j.rest.length) {
+    immortal e = j.rest[j.restAt];
+    ask (j.restRow >= e.rows.length) {
+      j.restAt++;
+      j.restRow = 0;
+      continue;
+    }
+    immortal i = j.restRow++;
+    ask (!e.hits[i]) give e.rows[i];
+  }
+  give void;
+}
+
+// ---- Groups ----
+
+archetype State { count, sum, rest, mean, square, value: Value, parts: words[], seen: tome<words, thuth> }
+ritual newState(): State { give evoke State { count: 0, sum: 0, rest: 0, mean: 0, square: 0, value: nothing, parts: [], seen: {} }; }
+
+// Adds without losing small numbers beside large ones (Neumaier).
+ritual addTo(s: State, x) {
+  immortal t = s.sum + x;
+  s.rest += Math.abs(s.sum) >= Math.abs(x) ? s.sum - t + x : x - t + s.sum;
+  s.sum = t;
+}
+
+ritual feed(a: Aggregation, s: State, row: Value[], run: Run) falters Fault {
+  immortal f = a.filter;
+  ask (f !== void) ask (!test(f, row, run)) give;
+  ask (a.fn === Agg.CountAll) {
+    s.count++;
+    give;
+  }
+  immortal v = valueOf(a.args[0], row, run);
+  ask (a.fn === Agg.First) {
+    ask (s.count === 0) s.value = v;
+    s.count++;
+    give;
+  }
+  ask (isNothing(v)) give;
+  ask (a.distinct) {
+    immortal k = keyOf(v);
+    ask (s.seen.has(k)) give;
+    s.seen[k] = yes;
+  }
+  s.count++;
+  divine (a.fn) {
+    Agg.Sum, Agg.Average => addTo(s, v.num);
+    Agg.Least => { ask (s.count === 1 || compare(v, s.value) < 0) s.value = v; }
+    Agg.Most => { ask (s.count === 1 || compare(v, s.value) > 0) s.value = v; }
+    Agg.Joined => {
+      ask (s.count > 1) s.parts.push(show(valueOf(a.args[1], row, run)));
+      s.parts.push(show(v));
+    }
+    Agg.Every => s.value = truth(v.num !== 0 && (s.count === 1 || s.value.num !== 0));
+    Agg.Any => s.value = truth(v.num !== 0 || s.value.num !== 0);
+    Agg.Variance, Agg.Deviation => {
+      immortal d = v.num - s.mean;
+      s.mean += d / s.count;
+      s.square += d * (v.num - s.mean);
+    }
+    else => { }
+  }
+}
+
+ritual finish(a: Aggregation, s: State): Value falters Fault {
+  divine (a.fn) {
+    Agg.Count, Agg.CountAll => give whole(s.count);
+    Agg.Sum => {
+      ask (s.count === 0) give nothing;
+      give a.type === Type.Whole ? checkedWhole(s.sum + s.rest) : checkedReal(s.sum + s.rest);
+    }
+    Agg.Average => give s.count === 0 ? nothing : checkedReal((s.sum + s.rest) / s.count);
+    Agg.Least, Agg.Most, Agg.Every, Agg.Any, Agg.First => give s.value;
+    Agg.Joined => give s.count === 0 ? nothing : text(s.parts.join(""));
+    Agg.Variance, Agg.Deviation => {
+      ask (s.count < 2) give nothing;
+      immortal x = s.square / (s.count - 1);
+      give real(a.fn === Agg.Variance ? x : Math.sqrt(x));
+    }
+  }
+}
+
+archetype Group { keys: Value[], states: State[] }
+
+ritual group(g: Grouped, run: Run) falters Fault {
+  immortal known: tome<words, number> = {};
+  immortal groups: Group[] = [];
+  ask (g.keys.length === 0) groups.push(evoke Group { keys: [], states: g.aggs.map(_ => newState()) });
+  chant {
+    immortal row = next(g.of_, run);
+    ask (row === void) banish;
+    else {
+      mortal at = 0;
+      ask (g.keys.length > 0) {
+        immortal keys = valuesOf(g.keys, row, run);
+        immortal k = keyOfRow(keys);
+        at = known.get(k, -1);
+        ask (at < 0) {
+          at = groups.length;
+          known[k] = at;
+          groups.push(evoke Group { keys, states: g.aggs.map(_ => newState()) });
+        }
+      }
+      immortal states = groups[at].states;
+      chant (immortal i, a of g.aggs) feed(a, states[i], row, run);
+    }
+  }
+  g.groups = [];
+  chant (immortal x of groups) {
+    immortal out = x.keys;
+    chant (immortal i, a of g.aggs) out.push(finish(a, x.states[i]));
+    g.groups.push(out);
+  }
+}
+
+// ---- Sorting ----
+
+archetype Sortable { keys: Value[], row: Value[], at }
+
+ritual compareKeys(a: Value[], b: Value[], keys: Key[], from): number {
+  chant (mortal i: int = 0; i < keys.length; i++) {
+    immortal x = a[from + i];
+    immortal y = b[from + i];
+    immortal k = keys[i];
+    ask (isNothing(x) !== isNothing(y)) give isNothing(x) === k.nullsFirst ? -1 : 1;
+    immortal c = compare(x, y);
+    ask (c !== 0) give k.down ? -c : c;
+  }
+  give 0;
+}
+
+// Merges longer and longer runs. What is equal keeps its order.
+ritual sortBy(list: Sortable[], keys: Key[], from): Sortable[] {
+  mortal a = list.slice(0, list.length);
+  mortal b = list.slice(0, list.length);
+  immortal n: int = list.length;
+  chant (mortal size: int = 1; size < n; size *= 2) {
+    chant (mortal start: int = 0; start < n; start += size * 2) {
+      immortal mid: int = Math.min(start + size, n);
+      immortal end: int = Math.min(start + size * 2, n);
+      mortal i: int = start;
+      mortal j: int = mid;
+      chant (mortal k: int = start; k < end; k++) {
+        ask (i < mid && (j >= end || compareKeys(a[i].keys, a[j].keys, keys, from) <= 0)) b[k] = a[i++];
+        else b[k] = a[j++];
+      }
+    }
+    immortal t = a;
+    a = b;
+    b = t;
+  }
+  give a;
+}
+
+ritual keysOf(keys: Key[], row: Value[], run: Run): Value[] falters Fault {
+  immortal out: Value[] = [];
+  chant (immortal k of keys) out.push(valueOf(k.x, row, run));
+  give out;
+}
+
+ritual sortAll(s: Sorted, run: Run) falters Fault {
+  mortal all: Sortable[] = [];
+  immortal enough = s.most < 0 ? -1 : Math.max(64, s.most * 4);
+  chant {
+    immortal row = next(s.of_, run);
+    ask (row === void) banish;
+    else {
+      all.push(evoke Sortable { keys: keysOf(s.keys, row, run), row, at: 0 });
+      // with a LIMIT, the worst ones can go now and then
+      ask (enough >= 0 && all.length >= enough) all = sortBy(all, s.keys, 0).slice(0, s.most);
+    }
+  }
+  all = sortBy(all, s.keys, 0);
+  s.rows = all.map(x => x.row);
+}
+
+// ---- Windows ----
+
+ritual sameKeys(a: Sortable, b: Sortable, from, to): thuth {
+  chant (mortal i = from; i < to; i++) ask (compare(a.keys[i], b.keys[i]) !== 0) give no;
+  give yes;
+}
+
+ritual window(w: Windowed, run: Run) falters Fault {
+  immortal rows: Value[][] = [];
+  chant {
+    immortal row = next(w.of_, run);
+    ask (row === void) banish;
+    else rows.push(row);
+  }
+  immortal results: Value[][] = [];
+  chant (immortal x of w.calls) results.push(windowCall(x, rows, run));
+  w.rows = [];
+  chant (immortal i, row of rows) {
+    immortal out = row.slice(0, row.length);
+    chant (immortal r of results) out.push(r[i]);
+    w.rows.push(out);
+  }
+}
+
+// The value of one window function for each row.
+ritual windowCall(wc: WindowCall, rows: Value[][], run: Run): Value[] falters Fault {
+  immortal parts = wc.partition.length;
+  immortal keys = wc.partition.map(x => evoke Key { x, down: no, nullsFirst: yes });
+  chant (immortal k of wc.keys) keys.push(k);
+  mortal all: Sortable[] = [];
+  chant (immortal i, row of rows) all.push(evoke Sortable { keys: keysOf(keys, row, run), row, at: i });
+  ask (keys.length > 0) all = sortBy(all, keys, 0);
+  immortal out = rows.map(_ => nothing);
+  mortal start = 0;
+  chant (start < all.length) {
+    mortal end = start + 1;
+    chant (end < all.length && sameKeys(all[start], all[end], 0, parts)) end++;
+    onePartition(wc, all, start, end, parts, keys.length, out, run);
+    start = end;
+  }
+  give out;
+}
+
+ritual onePartition(wc: WindowCall, all: Sortable[], start, end, from, to, out: Value[], run: Run) falters Fault {
+  immortal n = end - start;
+  // where the rows with the same place in the order begin and end
+  mortal peers = start;
+  mortal peersEnd = start;
+  mortal dense = 0;
+  immortal agg = wc.agg;
+  // without a frame that moves its start, one state is enough for all rows
+  immortal running = agg !== void && wc.from.edge === Edge.Start ? newState() : void;
+  mortal fed = start;
+  chant (mortal i = start; i < end; i++) {
+    immortal row = all[i].row;
+    ask (i >= peersEnd) {
+      peers = i;
+      peersEnd = i + 1;
+      chant (peersEnd < end && sameKeys(all[i], all[peersEnd], from, to)) peersEnd++;
+      dense++;
+    }
+    mortal v = nothing;
+    immortal low = edgeOf(wc.from, wc.rows, i, start, end, peers, peersEnd, yes);
+    immortal high = edgeOf(wc.to, wc.rows, i, start, end, peers, peersEnd, no);
+    ask (agg !== void) {
+      ask (running !== void) {
+        chant (fed < high) feed(agg, running, all[fed++].row, run);
+        v = finish(agg, running);
+      } else {
+        immortal own = newState();
+        chant (mortal j = low; j < high; j++) feed(agg, own, all[j].row, run);
+        v = finish(agg, own);
+      }
+    } else divine (wc.fn) {
+      "row_number" => v = whole(i - start + 1);
+      "rank" => v = whole(peers - start + 1);
+      "dense_rank" => v = whole(dense);
+      "percent_rank" => v = real(n === 1 ? 0 : (peers - start) / (n - 1));
+      "cume_dist" => v = real((peersEnd - start) / n);
+      "ntile" => {
+        immortal by = valueOf(wc.args[0], row, run);
+        ask (isNothing(by) || by.num < 1) fail(Trouble.Range, "ntile needs a number from 1 on");
+        immortal size = Math.floor(n / by.num);
+        immortal more = n % by.num; // so many parts have one more
+        immortal at = i - start;
+        v = whole(at < more * (size + 1) ? Math.floor(at / (size + 1)) + 1 : more + Math.floor((at - more * (size + 1)) / size) + 1);
+      }
+      "lag", "lead" => {
+        immortal by = wc.args.length > 1 ? valueOf(wc.args[1], row, run) : whole(1);
+        immortal at = i + (wc.fn === "lag" ? -by.num : by.num);
+        ask (!isNothing(by)) {
+          ask (at >= start && at < end) v = valueOf(wc.args[0], all[at].row, run);
+          else ask (wc.args.length > 2) v = valueOf(wc.args[2], row, run);
+        }
+      }
+      "first_value" => { ask (low < high) v = valueOf(wc.args[0], all[low].row, run); }
+      "last_value" => { ask (low < high) v = valueOf(wc.args[0], all[high - 1].row, run); }
+      "nth_value" => {
+        immortal by = valueOf(wc.args[1], row, run);
+        ask (!isNothing(by) && by.num >= 1 && low + by.num - 1 < high) v = valueOf(wc.args[0], all[low + by.num - 1].row, run);
+      }
+      else => fail(Trouble.Unknown, `there is no window function "${wc.fn}"`);
+    }
+    out[all[i].at] = v;
+  }
+}
+
+// The first row of a frame, or the one after its last.
+ritual edgeOf(b: Bound, rows: thuth, i, start, end, peers, peersEnd, low: thuth): number {
+  divine (b.edge) {
+    Edge.Start => give start;
+    Edge.End => give end;
+    Edge.Current => give rows ? (low ? i : i + 1) : low ? peers : peersEnd;
+    Edge.Before => give low ? Math.max(start, i - b.by) : Math.max(start, i - b.by + 1);
+    Edge.After => give low ? Math.min(end, i + b.by) : Math.min(end, i + b.by + 1);
+  }
+}
+
+// ---- WITH ----
+
+immortal ENOUGH = 5000000;
+
+ritual keepNew(s: Shared, found: Value[][]) falters Fault {
+  s.before = [];
+  chant (immortal row of found) {
+    ask (!s.all && s.step !== void) {
+      immortal k = keyOfRow(row);
+      ask (s.seen.has(k)) continue;
+      s.seen[k] = yes;
+    }
+    s.before.push(row);
+    s.rows.push(row);
+  }
+  ask (s.rows.length > ENOUGH) fail(Trouble.Range, `"${s.name}" has more than ${ENOUGH} rows; does the recursion ever end?`);
+}
+
+// Works out what comes next. A recursive one goes round by round, so a LIMIT can stop it.
+ritual grow(s: Shared, run: Run) falters Fault {
+  immortal n = s.started ? s.step : s.node;
+  ask (n === void) {
+    s.ready = yes;
+    give;
+  }
+  s.started = yes;
+  // whoever reads it may be deeper inside of other queries than the WITH itself
+  immortal deeper: Value[][] = [];
+  chant (run.outers.length > s.depth) deeper.push(run.outers.pop());
+  open(n, run, none);
+  immortal found = collect(n, run);
+  chant (deeper.length > 0) run.outers.push(deeper.pop());
+  keepNew(s, found);
+  ask (s.step === void || s.before.length === 0) s.ready = yes;
+}
+
+ritual nextOfShared(f: FromShared, run: Run): Value[]? falters Fault {
+  immortal s = f.shared;
+  ask (f.newest) give f.at < s.before.length ? s.before[f.at++] : void;
+  chant (f.at >= s.rows.length) {
+    ask (s.ready) give void;
+    grow(s, run);
+  }
+  give s.rows[f.at++];
+}
+
+ritual forget(s: Shared) {
+  s.rows = [];
+  s.before = [];
+  s.seen = {};
+  s.started = no;
+  s.ready = no;
+}
+
+// ---- UNION and others ----
+
+ritual nextOfCombined(c: Combined, run: Run): Value[]? falters Fault {
+  ask (!c.ready) {
+    c.ready = yes;
+    // for INTERSECT and EXCEPT, the right one has to be known first
+    ask (c.kind !== Set_.Union && c.kind !== Set_.UnionAll) {
+      open(c.r, run, none);
+      chant (immortal row of collect(c.r, run)) {
+        immortal k = keyOfRow(row);
+        c.seen[k] = c.seen.get(k, 0) + 1;
+      }
+    }
+  }
+  chant {
+    immortal row = next(c.onRight ? c.r : c.l, run);
+    ask (row === void) {
+      ask (c.onRight || c.kind !== Set_.Union && c.kind !== Set_.UnionAll) give void;
+      c.onRight = yes;
+      open(c.r, run, none);
+      continue;
+    } else {
+      ask (c.kind === Set_.UnionAll) give row;
+      immortal k = keyOfRow(row);
+      immortal n = c.seen.get(k, 0);
+      divine (c.kind) {
+        Set_.Union => {
+          ask (n > 0) continue;
+          c.seen[k] = 1;
+        }
+        Set_.Intersect => {
+          ask (n <= 0) continue;
+          c.seen[k] = 0;
+        }
+        Set_.IntersectAll => {
+          ask (n <= 0) continue;
+          c.seen[k] = n - 1;
+        }
+        Set_.Except => {
+          ask (n > 0) continue;
+          c.seen[k] = 1;
+        }
+        Set_.ExceptAll => {
+          ask (n > 0) {
+            c.seen[k] = n - 1;
+            continue;
+          }
+        }
+        else => { }
+      }
+      give row;
+    }
+  }
+}
+
+// ---- All steps ----
+
+// Gets a step ready to give its rows, from the first one on. The row is that of a join around it.
+reveal ritual open(n: Node, run: Run, given: Value[]) falters Fault {
+  divine (n) {
+    Single x => x.done = no;
+    Listed x => x.at = 0;
+    Series x => {
+      immortal v = valuesOf(x.args, given, run);
+      x.now = v[0].num;
+      x.end = v[1].num;
+      x.step = v.length > 2 ? v[2].num : 1;
+      ask (v.some(y => isNothing(y))) { x.now = 1; x.end = 0; x.step = 1; }
+      ask (x.step === 0) fail(Trouble.Range, "a series cannot go on by 0");
+    }
+    Scan x => openScan(x, run, given);
+    Derived x => open(x.of_, run, given);
+    Filter x => open(x.of_, run, given);
+    Project x => open(x.of_, run, given);
+    Nested x => {
+      x.active = no;
+      open(x.l, run, given);
+    }
+    Hashed x => {
+      x.entry = void;
+      x.restAt = -1;
+      build(x, run, given);
+      open(x.l, run, given);
+    }
+    Grouped x => {
+      x.ready = no;
+      x.at = 0;
+      open(x.of_, run, given);
+    }
+    Sorted x => {
+      x.ready = no;
+      x.at = 0;
+      open(x.of_, run, given);
+    }
+    Limited x => {
+      x.ready = no;
+      open(x.of_, run, given);
+    }
+    Distinct x => {
+      x.seen = {};
+      open(x.of_, run, given);
+    }
+    Combined x => {
+      x.ready = no;
+      x.onRight = no;
+      x.seen = {};
+      open(x.l, run, given);
+    }
+    Windowed x => {
+      x.ready = no;
+      x.at = 0;
+      open(x.of_, run, given);
+    }
+    FromShared x => x.at = 0;
+    Fresh x => {
+      chant (immortal s of x.shared) {
+        forget(s);
+        s.depth = run.outers.length;
+      }
+      open(x.of_, run, given);
+    }
+  }
+}
+
+ritual startLimit(l: Limited, run: Run) falters Fault {
+  mortal skip = 0;
+  l.left = Infinity;
+  ask (immortal x := l.offset) {
+    immortal v = valueOf(x, none, run);
+    ask (v.num < 0) fail(Trouble.Range, "OFFSET cannot be negative");
+    skip = v.num;
+  }
+  ask (immortal x := l.limit) {
+    immortal v = valueOf(x, none, run);
+    ask (v.num < 0) fail(Trouble.Range, "LIMIT cannot be negative");
+    ask (!isNothing(v)) l.left = v.num;
+  }
+  chant (skip > 0 && next(l.of_, run) !== void) skip--;
+  l.ready = yes;
+}
+
+ritual step(n: Node, run: Run): Value[]? falters Fault {
+  divine (n) {
+    Scan x => give nextOfScan(x, run);
+    Filter x => chant {
+      immortal row = next(x.of_, run);
+      ask (row === void) give void;
+      else ask (test(x.cond, row, run)) give row;
+    }
+    Project x => {
+      immortal row = next(x.of_, run);
+      ask (row === void) give void;
+      give valuesOf(x.items, row, run);
+    }
+    Hashed x => give nextOfHashed(x, run);
+    Nested x => give nextOfNested(x, run);
+    Derived x => {
+      immortal row = next(x.of_, run);
+      ask (row === void) give void;
+      give x.plain ? row : widen(row, x.offset, x.width);
+    }
+    Grouped x => {
+      ask (!x.ready) {
+        group(x, run);
+        x.ready = yes;
+      }
+      give x.at < x.groups.length ? x.groups[x.at++] : void;
+    }
+    Sorted x => {
+      ask (!x.ready) {
+        sortAll(x, run);
+        x.ready = yes;
+      }
+      give x.at < x.rows.length ? x.rows[x.at++] : void;
+    }
+    Limited x => {
+      ask (!x.ready) startLimit(x, run);
+      ask (x.left <= 0) give void;
+      x.left--;
+      give next(x.of_, run);
+    }
+    Distinct x => chant {
+      immortal row = next(x.of_, run);
+      ask (row === void) give void;
+      else {
+        immortal k = keyOfRow(row);
+        ask (x.seen.has(k)) continue;
+        x.seen[k] = yes;
+        give row;
+      }
+    }
+    Combined x => give nextOfCombined(x, run);
+    Windowed x => {
+      ask (!x.ready) {
+        window(x, run);
+        x.ready = yes;
+      }
+      give x.at < x.rows.length ? x.rows[x.at++] : void;
+    }
+    FromShared x => give nextOfShared(x, run);
+    Fresh x => give next(x.of_, run);
+    Series x => give nextOfSeries(x);
+    Listed x => give x.at < x.rows.length ? valuesOf(x.rows[x.at++], none, run) : void;
+    Single x => {
+      ask (x.done) give void;
+      x.done = yes;
+      give none;
+    }
+  }
+}
+
+// The next row, or nothing if there are no more.
+reveal ritual next(n: Node, run: Run): Value[]? falters Fault {
+  immortal row = step(n, run);
+  ask (row !== void) n.count++;
+  give row;
+}
+
+reveal ritual collect(n: Node, run: Run): Value[][] falters Fault {
+  immortal out: Value[][] = [];
+  chant {
+    immortal row = next(n, run);
+    ask (row === void) give out;
+    else out.push(row);
+  }
+}

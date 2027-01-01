@@ -1,0 +1,28 @@
+// Runs the statements of a file on a database in the same folder, and shows what comes out:
+//
+//   ritual run examples/grimoire/run.rit -files examples/grimoire/data
+//
+// The folder has script.sql, and the database goes into its folder "db".
+
+summon { Fault, explain } from "./base/fault.rit";
+summon { parse } from "./sql/parser.rit";
+summon { Session, connect, disconnect, executeOne, inTransaction, openDatabase } from "./engine.rit";
+summon { toGrid } from "./io/transfer.rit";
+summon { loadDisk, readText, saveDisk } from "./server/folder.rit";
+
+ritual all(s: Session, sql: words) falters Fault {
+  chant (immortal p of parse(sql)) tell(toGrid(executeOne(s, p, []), 50));
+}
+
+ritual main() {
+  immortal sql = readText("script.sql") salvage (why) { doom `there has to be a script.sql: ${why}`; };
+  immortal disk = loadDisk("db/") salvage (why) { doom why; };
+  immortal s = connect(openDatabase(disk) salvage (f) { doom f.text; });
+  mortal wrong = "";
+  all(s, sql) salvage (f) { wrong = explain(f, sql); };
+  ask (inTransaction(s)) tell("the transaction was never committed, so it is rolled back");
+  disconnect(s);
+  saveDisk(disk, "db/") salvage (why) { doom why; };
+  ask (wrong !== "") doom wrong; // what came before it is done
+}
+main();

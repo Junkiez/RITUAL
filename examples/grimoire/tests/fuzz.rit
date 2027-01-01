@@ -1,0 +1,192 @@
+// Random queries against two databases with the same rows. One has many indexes and knows how the
+// values are spread. The other one gets every condition as (…) IS TRUE, which means the same, but
+// hides from the planner what it is about. So it has to do everything the simple way.
+
+summon { replaceAll } from "../base/text.rit";
+summon { Session } from "../engine.rit";
+summon { answer, fresh, run } from "./ask.rit";
+summon { finish, same } from "./check.rit";
+summon { Dice, chance, newDice, pick, roll } from "./random.rit";
+
+// ---- Data ----
+
+ritual someValue(d: Dice, kind: words): words {
+  ask (chance(d, 12)) give "NULL";
+  divine (kind) {
+    "i" => give `${roll(d, 12) - 2}`;
+    "r" => give `${roll(d, 20) / 4}`;
+    "t" => give pick(d, ["'a'", "'ab'", "'abc'", "'b'", "'ba'", "'c'", "''", "'B'"]);
+    else => give pick(d, ["TRUE", "FALSE"]);
+  }
+}
+
+ritual fill(d: Dice, all: Session[]) {
+  chant (immortal t of ["p", "q", "r"]) {
+    immortal rows: words[] = [];
+    chant (immortal i := range(12 + roll(d, 25))) rows.push(`(${i + 1}, ${someValue(d, "i")}, ${someValue(d, "i")}, ${someValue(d, "r")}, ${someValue(d, "t")}, ${someValue(d, "b")})`);
+    chant (immortal s of all) {
+      run(s, `CREATE TABLE ${t} (id INTEGER PRIMARY KEY, i INTEGER, j INTEGER, r REAL, t TEXT, b BOOLEAN)`);
+      run(s, `INSERT INTO ${t} VALUES ${rows.join(", ")}`);
+    }
+  }
+}
+
+// ---- Queries ----
+
+ritual column(d: Dice, tables: words[], kind: words): words {
+  immortal name = kind === "i" ? pick(d, ["i", "j", "id", "i", "j"]) : kind;
+  give `${pick(d, tables)}.${name}`;
+}
+
+ritual value(d: Dice, tables: words[], kind: words, depth): words {
+  ask (depth <= 0 || chance(d, 45)) give chance(d, 75) ? column(d, tables, kind) : someValue(d, kind);
+  ask (kind === "i") divine (roll(d, 7)) {
+    0 => give `(${value(d, tables, "i", depth - 1)} + ${value(d, tables, "i", depth - 1)})`;
+    1 => give `(${value(d, tables, "i", depth - 1)} - ${value(d, tables, "i", depth - 1)})`;
+    2 => give `abs(${value(d, tables, "i", depth - 1)})`;
+    3 => give `coalesce(${value(d, tables, "i", depth - 1)}, ${value(d, tables, "i", depth - 1)})`;
+    4 => give `CASE WHEN ${cond(d, tables, depth - 1)} THEN ${value(d, tables, "i", depth - 1)} ELSE ${value(d, tables, "i", depth - 1)} END`;
+    5 => give `length(${value(d, tables, "t", depth - 1)})`;
+    else => give `(${value(d, tables, "i", depth - 1)} * 2)`;
+  }
+  ask (kind === "t") give chance(d, 50) ? `(${value(d, tables, "t", depth - 1)} || ${value(d, tables, "t", depth - 1)})` : `upper(${value(d, tables, "t", depth - 1)})`;
+  ask (kind === "r") give `(${value(d, tables, "r", depth - 1)} + ${value(d, tables, "i", depth - 1)})`;
+  give `(${cond(d, tables, depth - 1)})`;
+}
+
+ritual inner(d: Dice, tables: words[], depth): words {
+  immortal t = pick(d, ["p", "q", "r"]);
+  immortal alias = `s${tables.length}${roll(d, 1000)}`;
+  immortal own = [alias];
+  immortal both = tables.slice(0, tables.length);
+  both.push(alias);
+  // sometimes it depends on the row outside
+  immortal where = cond(d, chance(d, 60) ? both : own, depth);
+  give `FROM ${t} AS ${alias} WHERE «${where}»`;
+}
+
+ritual cond(d: Dice, tables: words[], depth): words {
+  ask (depth > 0 && chance(d, 40)) divine (roll(d, 4)) {
+    0 => give `(${cond(d, tables, depth - 1)} OR ${cond(d, tables, depth - 1)})`;
+    1 => give `(NOT ${cond(d, tables, depth - 1)})`;
+    else => give `(${cond(d, tables, depth - 1)} AND ${cond(d, tables, depth - 1)})`;
+  }
+  immortal kind = pick(d, ["i", "i", "i", "t", "r"]);
+  divine (roll(d, depth > 0 ? 12 : 8)) {
+    0, 1, 2 => give `${column(d, tables, kind)} ${pick(d, ["=", "=", "<", "<=", ">", ">=", "<>"])} ${value(d, tables, kind, depth - 1)}`;
+    3 => give `${column(d, tables, "i")} = ${column(d, tables, "i")}`;
+    4 => give `${column(d, tables, pick(d, ["i", "t", "r", "b"]))} IS ${chance(d, 50) ? "NOT " : ""}NULL`;
+    5 => give `${column(d, tables, "i")} ${chance(d, 30) ? "NOT " : ""}IN (${range(1 + roll(d, 4)).map(_ => someValue(d, "i")).join(", ")})`;
+    6 => give `${column(d, tables, "t")} ${chance(d, 20) ? "NOT " : ""}LIKE ${pick(d, ["'a%'", "'%b'", "'ab%'", "'_'", "'a_%'", "'abc'"])}`;
+    7 => give `${column(d, tables, kind)} BETWEEN ${someValue(d, kind)} AND ${someValue(d, kind)}`;
+    8, 9 => give `${chance(d, 40) ? "NOT " : ""}EXISTS (SELECT 1 ${inner(d, tables, depth - 1)})`;
+    10 => {
+      immortal q = inner(d, tables, depth - 1);
+      give `${column(d, tables, "i")} ${chance(d, 40) ? "NOT " : ""}IN (SELECT ${q.split(" ")[3]}.i ${q})`;
+    }
+    else => give `${column(d, tables, "i")} ${pick(d, ["<", ">", "="])} (SELECT ${pick(d, ["max(1)", "count(*)", "min(2)"])} ${inner(d, tables, depth - 1)})`;
+  }
+}
+
+ritual source(d: Dice, tables: words[], n): words {
+  immortal t = pick(d, ["p", "q", "r"]);
+  immortal alias = `t${n}`;
+  immortal shape = roll(d, 10);
+  tables.push(alias);
+  ask (shape === 0) give `(SELECT * FROM ${t} WHERE «${cond(d, [t], 1)}») AS ${alias}`;
+  ask (shape === 1) give `(SELECT DISTINCT i AS id, i, j, r, t, b FROM ${t}) AS ${alias}`;
+  ask (shape === 2) give `(SELECT x.id, x.i, y.j, x.r, y.t, x.b FROM ${t} x JOIN q y ON «x.i = y.id») AS ${alias}`;
+  give `${t} AS ${alias}`;
+}
+
+archetype Query { from: words, tables: words[] }
+
+ritual from(d: Dice): Query {
+  immortal tables: words[] = [];
+  mortal out = source(d, tables, 0);
+  chant (immortal n := range(roll(d, 4))) {
+    immortal next = source(d, tables, n + 1);
+    immortal kind = pick(d, ["JOIN", "JOIN", "LEFT JOIN", "LEFT JOIN", "RIGHT JOIN", "FULL JOIN"]);
+    mortal on = cond(d, tables, 1);
+    // most joins have something in common, or there would be too many rows
+    ask (chance(d, 85)) on = `t${n + 1}.${pick(d, ["id", "i", "j"])} = ${column(d, tables.slice(0, tables.length - 1), "i")}` + (chance(d, 40) ? ` AND ${on}` : "");
+    out += ` ${kind} ${next} ON «${on}»`;
+  }
+  give evoke Query { from: out, tables };
+}
+
+ritual sorted(s: words): words { give s.includes(":") ? s : s.split("|").sort().join("|"); }
+
+ritual shown(sql: words): words { give replaceAll(replaceAll(sql, "«", "("), "»", ")"); }
+ritual hidden(sql: words): words { give replaceAll(replaceAll(sql, "«", "(("), "»", ") IS TRUE)"); }
+
+// Whether the test is worth anything: most queries should give rows, in two different ways.
+archetype Counts { all, faults, empty, other }
+immortal counts = evoke Counts { all: 0, faults: 0, empty: 0, other: 0 };
+
+// A plan without its numbers.
+ritual shape(plan: words): words { give plan.split("|").map(l => l.split("  (about")[0]).join("|"); }
+
+ritual one(d: Dice, plain: Session, fast: Session): thuth {
+  immortal q = from(d);
+  immortal where = cond(d, q.tables, roll(d, 3));
+  immortal columns = q.tables.map(t => `${t}.id, ${t}.${pick(d, ["i", "t", "r"])}`).join(", ");
+  mortal sql = `SELECT ${columns} FROM ${q.from} WHERE «${where}»`;
+  mortal ordered = no;
+  divine (roll(d, 6)) {
+    0 => sql = `SELECT count(*), sum(${column(d, q.tables, "i")}), max(${column(d, q.tables, "i")}), min(${column(d, q.tables, "t")}) FROM ${q.from} WHERE «${where}»`;
+    1 => {
+      immortal key = column(d, q.tables, pick(d, ["i", "t"]));
+      sql = `SELECT ${key}, count(*), sum(${column(d, q.tables, "i")}) FROM ${q.from} WHERE «${where}» GROUP BY ${key} HAVING count(*) > ${roll(d, 3)}`;
+    }
+    2 => {
+      immortal a = column(d, q.tables, pick(d, ["i", "t", "r"]));
+      sql = `SELECT ${columns} FROM ${q.from} WHERE «${where}» ORDER BY ${a}${chance(d, 50) ? " DESC" : ""}, ${columns} LIMIT ${1 + roll(d, 8)}`;
+      ordered = yes;
+    }
+    3 => sql = `SELECT DISTINCT ${column(d, q.tables, "i")}, ${column(d, q.tables, "t")} FROM ${q.from} WHERE «${where}»`;
+    else => { }
+  }
+  immortal simple = hidden(sql);
+  sql = shown(sql);
+  immortal a = answer(plain, simple);
+  immortal b = answer(fast, sql);
+  counts.all++;
+  ask (a.includes(": ")) counts.faults++;
+  else ask (a === "" || a === "0 NULL NULL NULL") counts.empty++;
+  ask (shape(answer(plain, "EXPLAIN " + simple)) !== shape(answer(fast, "EXPLAIN " + sql))) counts.other++;
+  immortal equal = ordered ? a === b : sorted(a) === sorted(b);
+  same(sql, equal ? "same" : `${a}\n  and  ${b}`, "same");
+  ask (!equal) give no;
+  // for each row, a condition is true, false or unknown, and never two of them
+  ask (chance(d, 40)) {
+    immortal p = cond(d, q.tables, 2);
+    immortal count = `SELECT count(*) FROM ${q.from}`;
+    immortal parts = `SELECT (${count} WHERE «${p}») + (${count} WHERE «NOT (${p})») + (${count} WHERE «(${p}) IS NULL»)`;
+    same(shown(parts), answer(fast, shown(parts)), answer(plain, hidden(count)));
+  }
+  give yes;
+}
+
+// As many rounds as there are parts, so that they can run side by side: ritual run tests/fuzz1.rit …
+reveal ritual fuzz(seed) {
+  chant (immortal round := range(2)) {
+    slumber(0); // memory can be freed while nothing runs
+    immortal d = newDice(seed * 100 + round);
+    immortal plain = fresh();
+    immortal fast = fresh();
+    fill(d, [plain, fast]);
+    chant (immortal t of ["p", "q", "r"]) {
+      run(fast, `CREATE INDEX ${t}1 ON ${t} (i); CREATE INDEX ${t}2 ON ${t} (j, t); CREATE INDEX ${t}3 ON ${t} (t); CREATE INDEX ${t}4 ON ${t} (r, i)`);
+    }
+    run(fast, "ANALYZE");
+    mortal wrong = 0;
+    chant (immortal n := range(100)) {
+      ask (n % 20 === 0) slumber(0);
+      ask (!one(d, plain, fast)) wrong++;
+    }
+    ask (wrong > 3) banish;
+  }
+  tell(`${counts.all} queries: ${counts.faults} faults, ${counts.empty} without rows, ${counts.other} with different plans`);
+  finish("fuzz");
+}

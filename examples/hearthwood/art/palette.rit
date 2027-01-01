@@ -1,0 +1,69 @@
+// The colors of all pictures. A sprite is drawn with letters, and each letter is one of them.
+
+reveal ritual rgb(hex: int): float4 {
+  give float4((hex >> 16 & 255) / 255, (hex >> 8 & 255) / 255, (hex & 255) / 255, 1);
+}
+
+reveal immortal NONE = float4(0);
+reveal immortal WHITE = float4(1);
+reveal immortal INK = rgb(0x1b1622);
+
+reveal immortal palette: tome<words, float4> = {
+  ".": float4(0),
+  "x": rgb(0x1b1622), // outlines
+  "w": rgb(0xf4efe2), // white
+  "l": rgb(0xb9b5bd), // light gray
+  "g": rgb(0x807a8a), // gray
+  "d": rgb(0x4b4556), // dark gray
+  "r": rgb(0xc8413b), // red
+  "R": rgb(0x7e2535), // dark red
+  "o": rgb(0xe0803a), // orange
+  "y": rgb(0xf2c94e), // yellow
+  "Y": rgb(0xb07a2a), // gold
+  "n": rgb(0x8a5a3a), // brown
+  "N": rgb(0x553526), // dark brown
+  "t": rgb(0xc99a66), // tan
+  "s": rgb(0xeab88a), // skin
+  "S": rgb(0xb97b58), // skin in the shade
+  "e": rgb(0x5f9a43), // green
+  "E": rgb(0x33613a), // dark green
+  "h": rgb(0xa3cf5c), // light green
+  "b": rgb(0x4a7fc4), // blue
+  "B": rgb(0x2c4475), // dark blue
+  "c": rgb(0x7fd0d8), // cyan
+  "p": rgb(0x8a55b0), // purple
+  "P": rgb(0x4a2c69), // dark purple
+  "m": rgb(0xe58aa8), // pink
+  "a": rgb(0xd9cfae), // bone
+  "A": rgb(0x9c8f73), // bone in the shade
+  // people wear other colors than these: hair, shirt, trousers, boots
+  "q": rgb(0x6b3f2a), "Q": rgb(0x432619), "u": rgb(0x4a7fc4), "U": rgb(0x2c4475), "v": rgb(0x6b5a4a), "V": rgb(0x4a3c32), "z": rgb(0x3a2a24),
+  "i": rgb(0x1b1622), // eyes
+};
+
+// The metals: light, main and shade. In a sprite they are 3, 1 and 2.
+reveal immortal metals: tome<words, int[]> = {
+  "wood": [0xb98555, 0x8a5a3a, 0x553526],
+  "stone": [0xa6a1ad, 0x807a8a, 0x4b4556],
+  "copper": [0xf0a56a, 0xc56d3c, 0x7d3d2a],
+  "iron": [0xe4e2e8, 0xb3b0bd, 0x6c6879],
+  "silver": [0xd9f4ff, 0x8fc3e0, 0x4a6f9c],
+  "ember": [0xffe08a, 0xf08a3a, 0xa63a2a],
+  "gold": [0xffe98a, 0xe8b93e, 0x9c6a22],
+  "bone": [0xf4efe2, 0xd9cfae, 0x9c8f73],
+  "leather": [0xb98555, 0x8a5a3a, 0x553526],
+  "cloth": [0xf4efe2, 0xc9bfae, 0x8b8074],
+  "red": [0xf08a7a, 0xc8413b, 0x7e2535],
+  "green": [0xa3cf5c, 0x5f9a43, 0x33613a],
+  "blue": [0x8fbdf0, 0x4a7fc4, 0x2c4475],
+  "purple": [0xc39be0, 0x8a55b0, 0x4a2c69],
+  "yellow": [0xfff0a0, 0xf2c94e, 0xb07a2a],
+  "orange": [0xffc080, 0xe0803a, 0x9a4a26],
+  "pink": [0xffc4d4, 0xe58aa8, 0xa04a70],
+  "white": [0xffffff, 0xdcd8e0, 0x9a96a6],
+  "black": [0x5a5468, 0x363042, 0x1f1a2a],
+  "brown": [0xb98555, 0x8a5a3a, 0x553526],
+  "ice": [0xf0ffff, 0xa8e0ee, 0x5a9ac0],
+  "sand": [0xf0dca0, 0xd8b86e, 0x9c7a44],
+  "ash": [0xa89cb0, 0x6c6078, 0x3c3448],
+};

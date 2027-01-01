@@ -1,0 +1,160 @@
+// EXPLAIN: a plan in words. The step that runs first is the innermost one.
+
+summon { times } from "../base/text.rit";
+summon { Kind, Node, Scan, Set_, partsOf, showAgg, showBx, showKeys } from "./plan.rit";
+summon { Bx, Sub } from "./plan.rit";
+
+archetype Lines { out: words[], counts: thuth }
+
+ritual about(n): words { give n >= 100 ? `${Math.floor(n + 0.5)}` : `${Math.floor(n * 10 + 0.5) / 10}`; }
+
+ritual line(l: Lines, depth, n: Node, what: words) {
+  immortal rows = l.counts ? `, really ${n.count}` : "";
+  l.out.push(`${times("  ", depth)}${what}  (about ${about(n.est)} rows${rows}, cost ${about(n.cost)})`);
+}
+ritual more(l: Lines, depth, s: words) { l.out.push(`${times("  ", depth + 1)}  ${s}`); }
+
+ritual list(xs: Bx[]): words { give xs.map(x => showBx(x)).join(", "); }
+
+ritual scan(s: Scan): words {
+  immortal index = s.index;
+  immortal name = s.alias === s.table.name ? s.alias : `${s.table.name} AS ${s.alias}`;
+  immortal bounded = s.same.length > 0 || s.low !== void || s.high !== void;
+  ask (index === void) give `${bounded ? "Find by row number in" : "Read"} ${name}${s.down ? ", backwards" : ""}`;
+  give `${bounded ? "Find" : "Read"} ${name} with ${s.covers ? "only " : ""}the index ${index.name}${s.down ? ", backwards" : ""}`;
+}
+
+ritual bounds(l: Lines, depth, s: Scan) {
+  immortal index = s.index;
+  immortal names = index === void ? [s.table.rowid < 0 ? "row number" : s.table.columns[s.table.rowid].name] : index.columns.map(c => s.table.columns[c].name);
+  immortal out: words[] = [];
+  chant (immortal i, x of s.same) out.push(`${names[i]} = ${showBx(x)}`);
+  immortal at = names[Math.min(s.same.length, names.length - 1)];
+  ask (immortal x := s.low) out.push(`${at} ${s.lowOpen ? ">" : ">="} ${showBx(x)}`);
+  ask (immortal x := s.high) out.push(`${at} ${s.highOpen ? "<" : "<="} ${showBx(x)}`);
+  ask (out.length > 0) more(l, depth, `where ${out.join(" and ")}`);
+  ask (immortal f := s.filter) {
+    more(l, depth, `keep ${showBx(f)}`);
+    subs(l, depth, f);
+  }
+}
+
+// Queries inside of values.
+ritual subs(l: Lines, depth, b: Bx) {
+  divine (b) {
+    SubQuery x => sub(l, depth, x.sub);
+    SubExists x => sub(l, depth, x.sub);
+    SubAmong x => sub(l, depth, x.sub);
+    else => { }
+  }
+  chant (immortal p of partsOf(b)) subs(l, depth, p);
+}
+ritual sub(l: Lines, depth, s: Sub) {
+  more(l, depth, s.outside ? "subquery, for each row:" : "subquery, once:");
+  walk(l, depth + 3, s.node);
+}
+
+ritual joinName(k: Kind, how: words): words {
+  divine (k) {
+    Kind.Inner => give how;
+    Kind.Left => give `${how}, keep all on the left`;
+    Kind.Semi => give `${how}, only whether there is one`;
+    Kind.Anti => give `${how}, only whether there is none`;
+  }
+}
+
+ritual walk(l: Lines, depth, n: Node) {
+  divine (n) {
+    Single => line(l, depth, n, "One row");
+    Listed x => line(l, depth, n, `Values (${x.rows.length} rows)`);
+    Series x => line(l, depth, n, `Series ${list(x.args)}`);
+    Scan x => {
+      line(l, depth, n, scan(x));
+      bounds(l, depth, x);
+    }
+    Derived x => {
+      line(l, depth, n, x.alias === "" ? "Query" : `Query ${x.alias}`);
+      walk(l, depth + 1, x.of_);
+    }
+    Filter x => {
+      line(l, depth, n, "Keep");
+      more(l, depth, `where ${showBx(x.cond)}`);
+      subs(l, depth, x.cond);
+      walk(l, depth + 1, x.of_);
+    }
+    Project x => {
+      line(l, depth, n, `Work out ${list(x.items)}`);
+      chant (immortal i of x.items) subs(l, depth, i);
+      walk(l, depth + 1, x.of_);
+    }
+    Nested x => {
+      line(l, depth, n, joinName(x.kind, "Join, for each row on the left"));
+      ask (immortal on := x.on) more(l, depth, `on ${showBx(on)}`);
+      walk(l, depth + 1, x.l);
+      walk(l, depth + 1, x.r);
+    }
+    Hashed x => {
+      line(l, depth, n, joinName(x.kind, "Join by hash") + (x.full ? " and on the right" : ""));
+      ask (x.lKeys.length > 0) more(l, depth, `on ${x.lKeys.map((k, i) => `${showBx(k)} = ${showBx(x.rKeys[i])}`).join(" and ")}`);
+      ask (immortal on := x.on) more(l, depth, `and ${showBx(on)}`);
+      walk(l, depth + 1, x.l);
+      walk(l, depth + 1, x.r);
+    }
+    Grouped x => {
+      line(l, depth, n, x.keys.length === 0 ? "Put all together" : `Group by ${list(x.keys)}`);
+      ask (x.aggs.length > 0) more(l, depth, `work out ${x.aggs.map(a => showAgg(a)).join(", ")}`);
+      walk(l, depth + 1, x.of_);
+    }
+    Sorted x => {
+      line(l, depth, n, `Sort by ${showKeys(x.keys)}${x.most < 0 ? "" : `, the first ${x.most}`}`);
+      walk(l, depth + 1, x.of_);
+    }
+    Limited x => {
+      immortal limit = x.limit;
+      immortal offset = x.offset;
+      line(l, depth, n, `Stop after ${limit === void ? "all" : showBx(limit)}${offset === void ? "" : `, without the first ${showBx(offset)}`}`);
+      walk(l, depth + 1, x.of_);
+    }
+    Distinct x => {
+      line(l, depth, n, "Only different ones");
+      walk(l, depth + 1, x.of_);
+    }
+    Combined x => {
+      line(l, depth, n, setName(x.kind));
+      walk(l, depth + 1, x.l);
+      walk(l, depth + 1, x.r);
+    }
+    Windowed x => {
+      line(l, depth, n, `Windows ${x.calls.map(c => c.fn).join(", ")}`);
+      walk(l, depth + 1, x.of_);
+    }
+    FromShared x => line(l, depth, n, `Read ${x.shared.name}${x.newest ? ", what the last round has found" : ""}`);
+    Fresh x => {
+      line(l, depth, n, `With ${x.shared.map(s => s.name).join(", ")}`);
+      chant (immortal s of x.shared) {
+        more(l, depth, `${s.name}:`);
+        ask (immortal y := s.node) walk(l, depth + 3, y);
+        ask (immortal y := s.step) {
+          more(l, depth, "again and again:");
+          walk(l, depth + 3, y);
+        }
+      }
+      walk(l, depth + 1, x.of_);
+    }
+  }
+}
+
+ritual setName(k: Set_): words {
+  divine (k) {
+    Set_.UnionAll => give "Both";
+    Set_.Union => give "Both, only different ones";
+    Set_.Intersect, Set_.IntersectAll => give "Only what is on both sides";
+    Set_.Except, Set_.ExceptAll => give "Only what is not on the right";
+  }
+}
+
+reveal ritual explainPlan(n: Node, counts: thuth): words[] {
+  immortal l = evoke Lines { out: [], counts };
+  walk(l, 0, n);
+  give l.out;
+}

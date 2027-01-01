@@ -135,6 +135,11 @@ func (p *parser) revealCall() bool {
 	return next.kind == tPunct && next.text == "("
 }
 
+// elseArm reports whether "else =>" comes next: that belongs to the divine around an ask, not to the ask.
+func (p *parser) elseArm() bool {
+	return p.at("else") && p.toks[p.i+1].kind == tPunct && p.toks[p.i+1].text == "=>"
+}
+
 func (p *parser) accept(text string) bool {
 	if p.at(text) {
 		p.i++

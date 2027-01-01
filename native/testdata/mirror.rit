@@ -1,0 +1,68 @@
+// Copies with mirror: nothing in one may change with the original, and what was the same
+// before has to be the same in the copy.
+
+archetype Circle { r: number, name: words }
+archetype Box { w: number, inside: Shape?, parts: Shape[] }
+spirit Shape { Circle, Box }
+archetype Node {
+  name: words, next: Node?, all: Node[], at: float3, m: float[,], mm: float4x4, hs: half[], rows: number[][], ats: float3[], shape: Shape,
+  sizes: tome<words, number>, by: tome<words, Node>, maybe: words?
+}
+
+ritual node(name: words): Node {
+  immortal b = evoke Box { w: 1, inside: void, parts: [] };
+  b.inside = b;
+  b.parts.push(evoke Circle { r: 2, name: "in" });
+  b.parts.push(b);
+  immortal square: float[,] = float[4, 4];
+  immortal n = evoke Node {
+    name: name, next: void, all: [], at: float3(1, 2, 3), m: float[2, 3], mm: float4x4(square), hs: [0.5, 1], rows: [[1, 2], []], ats: [float3(1, 1, 1)],
+    shape: b, sizes: {}, by: {}, maybe: void
+  };
+  n.next = n;
+  n.all.push(n);
+  n.sizes["a"] = 1;
+  n.by["self"] = n;
+  give n;
+}
+
+immortal a = node("first");
+immortal b = node("second");
+a.all.push(b);
+b.next = a;
+immortal c = mirror(a);
+tell(a == c, c.next == c, c.all[0] == c, c.all[1] == b, c.by["self"] == c);
+immortal d = c.all[1];
+tell(d.next == c, d.name);
+immortal before = `${a}`;
+tell(before == `${c}`);
+
+c.name = "changed";
+c.at = float3(9, 9, 9);
+c.m[1, 2] = 7;
+c.hs[0] = 3;
+c.hs.push(4);
+c.rows[0][1] = 5;
+c.rows[1].push(6);
+c.rows.push([8]);
+c.ats[0] = float3(0, 0, 0);
+c.sizes["b"] = 2;
+c.sizes["a"] = 3;
+c.maybe = "here";
+d.name = "changed too";
+ritual shrink(s: Shape) { ask (s is Box) { s.w = 50; s.parts.pop(); } }
+shrink(c.shape);
+tell(before == `${a}`, a.sizes.length, b.name);
+tell(c);
+
+immortal rows = [[1, 2], [3]];
+immortal twice = [rows[0], rows[0]];
+immortal copied = mirror(twice);
+copied[0].push(9);
+tell(copied, twice, mirror(rows), mirror(["a", "b"]), mirror(5), mirror("x"), mirror([float3(1, 2, 3)]));
+
+// Many, so that the memory has to grow while they are made.
+mortal list: Node[] = [];
+chant (immortal i := range(300)) { immortal n = node("n" + i); ask (i > 0) n.next = list[i - 1]; list.push(n); }
+chant (immortal i := range(20)) { list = mirror(list); slumber(0); }
+tell(list.length, list[299].next == list[298], list[7].name, list[7].all[0] == list[7]);

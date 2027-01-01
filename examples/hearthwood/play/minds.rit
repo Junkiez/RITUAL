@@ -1,0 +1,247 @@
+// What creatures want, and how they go about it.
+
+summon { around, chanceOf, happens, roll } from "../base/random.rit";
+summon { Beast, beasts } from "../data/beasts.rit";
+summon { DOWN, LEFT, RIGHT, UP } from "../art/people.rit";
+summon { Game, Mob, burst, distance, isNight, soundAt } from "./state.rit";
+summon { hurtPlayer, middleOf, shoot } from "./fight.rit";
+summon { Step, Trail, downhill, fits, sees, trailTo, walk } from "./moves.rit";
+summon { groundAt, isWet } from "../world/world.rit";
+summon { grounds } from "../data/grounds.rit";
+
+reveal ritual face(m: Mob, dx: number, dy: number) {
+  ask (Math.abs(dx) > Math.abs(dy) * 0.8) m.way = dx > 0 ? RIGHT : LEFT;
+  else ask (dy !== 0) m.way = dy > 0 ? DOWN : UP;
+}
+
+// One step in that direction. Gives back whether it got anywhere.
+reveal ritual go(g: Game, m: Mob, b: Beast, dx: number, dy: number, pace: number, dt: number): thuth {
+  immortal far = Math.sqrt(dx * dx + dy * dy);
+  ask (far < 0.01) give no;
+  mortal fast = pace * (m.slow > 0 ? 0.45 : 1);
+  ask (b.moves !== "fly" && b.moves !== "ghost" && isWet(g.world, m.level, Math.floor(m.x / 16), Math.floor((m.y - 2) / 16))) fast *= 0.55;
+  // those that hop stand still between two hops
+  ask (b.moves === "hop") fast *= m.walked % 26 < 18 ? 1.45 : 0.12;
+  immortal sx = dx / far * fast * dt;
+  immortal sy = dy / far * fast * dt;
+  face(m, dx, dy);
+  m.walked += b.moves === "hop" ? pace * dt : fast * dt;
+  ask (b.moves === "ghost") {
+    m.x += sx;
+    m.y += sy;
+    give yes;
+  }
+  immortal s = walk(g.world, m.level, m.x, m.y, sx, sy, Math.min(6, b.thick));
+  // nobody on foot walks into water on their own
+  ask (!m.angry && b.moves !== "fly" && isWet(g.world, m.level, Math.floor(s.x / 16), Math.floor((s.y - 2) / 16)) && !isWet(g.world, m.level, Math.floor(m.x / 16), Math.floor((m.y - 2) / 16))) give no;
+  m.x = s.x;
+  m.y = s.y;
+  give !(s.hitX && (s.hitY || Math.abs(sy) < 0.05) || s.hitY && Math.abs(sx) < 0.05);
+}
+
+// Towards the player: straight on if nothing is in between, and around it otherwise.
+ritual hunt(g: Game, m: Mob, b: Beast, trail: Trail, pace: number, dt: number) {
+  immortal p = g.player;
+  immortal dx = p.x - m.x;
+  immortal dy = p.y - m.y;
+  ask (b.moves === "ghost" || b.moves === "fly" || sees(g.world, m.level, m.x, m.y - 3, p.x, p.y - 3)) {
+    ask (go(g, m, b, dx, dy, pace, dt)) give;
+  }
+  immortal tx: int = Math.floor(m.x / 16);
+  immortal ty: int = Math.floor((m.y - 3) / 16);
+  immortal way = downhill(trail, tx, ty);
+  ask (way < 0) {
+    ask (!go(g, m, b, dx, dy, pace, dt)) go(g, m, b, dy, -dx, pace, dt);
+    give;
+  }
+  // to the middle of the next tile
+  immortal gx = (tx + (way === 0 ? 1 : way === 1 ? -1 : 0)) * 16 + 8;
+  immortal gy = (ty + (way === 2 ? 1 : way === 3 ? -1 : 0)) * 16 + 11;
+  go(g, m, b, gx - m.x, gy - m.y, pace, dt);
+}
+
+ritual reachOf(b: Beast): number { give b.fights === "slam" ? 26 : b.fights === "leap" ? 46 : b.fights === "shoot" || b.fights === "spit" ? 110 : b.thick + 13; }
+
+reveal ritual think(g: Game, m: Mob, trail: Trail, dt: number) {
+  immortal b = beasts[m.kind];
+  immortal p = g.player;
+  m.time -= dt;
+  m.hurt = Math.max(0, m.hurt - dt);
+  m.slow = Math.max(0, m.slow - dt);
+  // pushed by a hit
+  ask (Math.abs(m.pushX) + Math.abs(m.pushY) > 4) {
+    immortal s = walk(g.world, m.level, m.x, m.y, m.pushX * dt, m.pushY * dt, Math.min(6, b.thick));
+    m.x = s.x;
+    m.y = s.y;
+    immortal rest = Math.max(0, 1 - dt * 9);
+    m.pushX *= rest;
+    m.pushY *= rest;
+  }
+  immortal far = distance(m.x, m.y, p.x, p.y);
+  immortal there = p.level === m.level && p.health > 0 && g.fade <= 0;
+  immortal notices = there && far < b.sees * 16 * (p.moving ? 1 : 0.75) && (b.moves === "ghost" || far < 40 || sees(g.world, m.level, m.x, m.y - 6, p.x, p.y - 6));
+
+  divine (m.mood) {
+    "idle" => {
+      ask (alerted(m, b, notices)) give;
+      ask (m.time <= 0) {
+        m.mood = "walk";
+        m.time = 1 + chanceOf(g.dice) * 2.5;
+        m.goalX = m.x + around(g.dice, 60);
+        m.goalY = m.y + around(g.dice, 50);
+      }
+    }
+    "walk" => {
+      ask (alerted(m, b, notices)) give;
+      immortal went = go(g, m, b, m.goalX - m.x, m.goalY - m.y, b.pace * 0.5, dt);
+      ask (!went || m.time <= 0 || distance(m.x, m.y, m.goalX, m.goalY) < 4) {
+        m.mood = "idle";
+        m.time = 1 + chanceOf(g.dice) * 4;
+      }
+    }
+    "sleep" => ask (there && far < 44) {
+      m.mood = "chase";
+      m.time = 0.6;
+      soundAt(g, "wake", m.x, m.y);
+    }
+    "flee" => {
+      immortal went = go(g, m, b, m.x - p.x + around(g.dice, 20), m.y - p.y + around(g.dice, 20), b.pace * 1.25, dt);
+      ask (!went) go(g, m, b, m.y - p.y, p.x - m.x, b.pace, dt);
+      ask (m.time <= 0) {
+        m.mood = far < b.sees * 14 && b.mood === "shy" ? "flee" : "idle";
+        m.time = 1.5;
+        m.angry = no;
+      }
+    }
+    "chase" => {
+      ask (!there || far > 20 * 16) {
+        m.mood = "idle";
+        m.angry = no;
+        m.time = 1;
+        give;
+      }
+      m.angry = yes;
+      immortal shoots = b.fights === "shoot" || b.fights === "spit";
+      immortal clear = b.moves === "ghost" || sees(g.world, m.level, m.x, m.y - 6, p.x, p.y - 6);
+      ask (far < reachOf(b) && m.time <= 0 && clear) {
+        m.mood = "ready";
+        m.time = b.fights === "slam" ? 0.6 : b.fights === "leap" ? 0.38 : 0.32;
+        face(m, p.x - m.x, p.y - m.y);
+        m.goalX = p.x;
+        m.goalY = p.y;
+        ask (b.fights === "slam" || b.fights === "leap") soundAt(g, "ready", m.x, m.y);
+      }
+      else ask (shoots && clear && far < 58) go(g, m, b, m.x - p.x, m.y - p.y, b.pace, dt); // keeps away
+      else ask (shoots && clear && far < 90) go(g, m, b, p.y - m.y, m.x - p.x, b.pace * 0.6 * (m.id % 2 === 0 ? 1 : -1), dt);
+      else ask (far > b.thick + 7) hunt(g, m, b, trail, b.pace, dt);
+    }
+    "ready" => ask (m.time <= 0) act(g, m, b, far);
+    "hit" => {
+      // in the air
+      immortal s = walk(g.world, m.level, m.x, m.y, m.goalX * dt, m.goalY * dt, Math.min(6, b.thick));
+      m.x = s.x;
+      m.y = s.y;
+      ask (far < b.thick + 9 && there) {
+        hurtPlayer(g, b.hurts, m.x, m.y, 130, b.name);
+        m.time = Math.min(m.time, 0.05);
+      }
+      ask (m.time <= 0) rest(m, 0.7);
+    }
+    "rest" => ask (m.time <= 0) {
+      m.mood = "chase";
+      m.time = 0.25;
+    }
+    else => { }
+  }
+}
+
+ritual rest(m: Mob, time: number) {
+  m.mood = "rest";
+  m.time = time;
+}
+
+ritual alerted(m: Mob, b: Beast, notices: thuth): thuth {
+  ask (!notices) give no;
+  ask (b.mood === "shy") {
+    m.mood = "flee";
+    m.time = 2;
+    give yes;
+  }
+  ask (b.mood === "wild" || b.mood === "proud" && m.angry) {
+    m.mood = "chase";
+    m.time = 0.3;
+    give yes;
+  }
+  give no;
+}
+
+ritual act(g: Game, m: Mob, b: Beast, far: number) {
+  immortal p = g.player;
+  divine (b.fights) {
+    "leap" => {
+      immortal long = Math.max(1, distance(m.x, m.y, m.goalX, m.goalY));
+      m.mood = "hit";
+      m.time = 0.34;
+      immortal pace = Math.max(120, long / 0.3);
+      m.goalX = (m.goalX - m.x) / long * pace;
+      m.goalY = (m.goalY - m.y) / long * pace;
+      give;
+    }
+    "shoot" => {
+      shoot(g, "arrow", m.level, m.x, m.y - 9, p.x - m.x, p.y - 8 - (m.y - 9), 170, b.hurts, no);
+      soundAt(g, "bow", m.x, m.y);
+      rest(m, 1.3);
+    }
+    "spit" => {
+      immortal kind = m.kind === "imp" ? "fire" : m.kind === "wisp" ? "wisp" : "slime";
+      shoot(g, kind, m.level, m.x, m.y - 8, p.x - m.x, p.y - m.y, 115, b.hurts, no);
+      soundAt(g, "spit", m.x, m.y);
+      rest(m, 1.4);
+    }
+    "slam" => {
+      slam(g, m, b.hurts, 32, b.name);
+      rest(m, 1.1);
+    }
+    else => {
+      ask (far < b.thick + 18) hurtPlayer(g, b.hurts, m.x, m.y, 110, b.name);
+      soundAt(g, "bite_", m.x, m.y);
+      rest(m, 0.6);
+    }
+  }
+}
+
+// Hits everything around it.
+reveal ritual slam(g: Game, m: Mob, hurts: number, wide: number, name: words) {
+  immortal p = g.player;
+  ask (p.level === m.level && distance(m.x, m.y, p.x, p.y) < wide) hurtPlayer(g, hurts, m.x, m.y, 190, name);
+  chant (immortal i of range(14)) {
+    immortal a = i / 14 * Math.PI * 2;
+    burst(g, m.x + Math.cos(a) * wide * 0.7, m.y + Math.sin(a) * wide * 0.5, 1, 0xb9b5bd, 40);
+  }
+  soundAt(g, "slam", m.x, m.y);
+  g.shake = Math.max(g.shake, 0.3);
+}
+
+// They do not stand inside each other.
+reveal ritual spread(g: Game, near: Mob[]) {
+  chant (mortal i = 0; i < near.length; i++) chant (mortal j = i + 1; j < near.length; j++) {
+    immortal a = near[i];
+    immortal b = near[j];
+    immortal dx = b.x - a.x;
+    immortal dy = b.y - a.y;
+    immortal wide = (beasts[a.kind].thick + beasts[b.kind].thick) * 0.85;
+    immortal far = Math.sqrt(dx * dx + dy * dy);
+    ask (far >= wide || far < 0.01) continue;
+    immortal push = (wide - far) * 0.25;
+    immortal s = walk(g.world, a.level, a.x, a.y, -dx / far * push, -dy / far * push, 4);
+    immortal t = walk(g.world, b.level, b.x, b.y, dx / far * push, dy / far * push, 4);
+    ask (beasts[a.kind].heavy > 0) {
+      a.x = s.x;
+      a.y = s.y;
+    }
+    ask (beasts[b.kind].heavy > 0) {
+      b.x = t.x;
+      b.y = t.y;
+    }
+  }
+}

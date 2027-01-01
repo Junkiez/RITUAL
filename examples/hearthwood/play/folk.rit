@@ -1,0 +1,120 @@
+// The villagers and their day: at work by day, on the square in the evening, at home at night.
+
+summon { around, chanceOf, roll } from "../base/random.rit";
+summon { DOWN, LEFT, RIGHT, UP } from "../art/people.rit";
+summon { Place, isSolid, middleX, middleY, placeOf } from "../world/world.rit";
+summon { DOOR, DOOR_OPEN, thingCode, things } from "../data/things.rit";
+summon { wayTo } from "../base/ways.rit";
+summon { SIZE, thingAt } from "../world/world.rit";
+summon { Game, Person, distance, hourOf } from "./state.rit";
+
+reveal archetype Route { tiles: int[] }
+immortal routes: tome<words, Route> = {}; // where everybody is going
+
+reveal ritual gather(g: Game) {
+  chant (immortal s of g.world.spots) ask (s.who.startsWith("villager:")) {
+    immortal x = s.x * 16 + 8;
+    immortal y = s.y * 16 + 12;
+    g.folk.push(evoke Person { id: s.who.substring(9, 99), x, y, way: DOWN, walked: 0, homeX: x, homeY: y, goalX: x, goalY: y, wait: 0, talks: no, seen: no });
+  }
+}
+reveal ritual forgetRoutes() { chant (immortal id of routes.keys()) routes.drop(id); }
+
+ritual villageOf(g: Game, f: Person): Place? {
+  chant (immortal p of g.world.places) ask (p.kind === "village" && f.homeX / 16 >= p.x && f.homeX / 16 < p.x + p.wide && f.homeY / 16 >= p.y && f.homeY / 16 < p.y + p.high) give p;
+  give void;
+}
+
+// Which tiles people may take: doors open for them.
+ritual route(g: Game, f: Person, tx: int, ty: int, v: Place): Route {
+  immortal size: int = 52;
+  immortal x0: int = v.x - 3;
+  immortal y0: int = v.y - 3;
+  immortal costs = float[size * size];
+  chant (mortal y: int = 0; y < size; y++) chant (mortal x: int = 0; x < size; x++) {
+    immortal t = things[thingAt(g.world, 0, x0 + x, y0 + y)];
+    costs[y * size + x] = t.use === "door" ? 2 : isSolid(g.world, 0, x0 + x, y0 + y) ? -1 : t.code > 0 ? 2 : 1;
+  }
+  immortal from: int = (Math.floor((f.y - 3) / 16) - y0) * size + Math.floor(f.x / 16) - x0;
+  immortal to: int = (ty - y0) * size + tx - x0;
+  ask (from < 0 || to < 0 || from >= size * size || to >= size * size) give evoke Route { tiles: [] };
+  give evoke Route { tiles: wayTo(costs, size, from, to, 2500).map(i => (y0 + Math.floor(i / size)) * SIZE + x0 + i % size) };
+}
+
+reveal ritual live(g: Game, f: Person, dt: number) {
+  immortal p = g.player;
+  immortal near = p.level === 0 && distance(f.x, f.y, p.x, p.y) < 420;
+  ask (!near) {
+    // nobody looks: they are where they belong
+    immortal h = hourOf(g);
+    ask (h > 20.5 || h < 6.5) {
+      f.x = f.homeX;
+      f.y = f.homeY;
+      ask (routes.has(f.id)) routes.drop(f.id);
+    }
+    give;
+  }
+  ask (f.talks) {
+    look(f, p.x - f.x, p.y - f.y);
+    give;
+  }
+  f.wait -= dt;
+  ask (routes.has(f.id) && routes[f.id].tiles.length > 0) {
+    follow(g, f, dt);
+    give;
+  }
+  ask (distance(f.x, f.y, p.x, p.y) < 40) look(f, p.x - f.x, p.y - f.y);
+  ask (f.wait > 0) give;
+  f.wait = 4 + chanceOf(g.dice) * 9;
+  immortal v = villageOf(g, f);
+  ask (v === void) give;
+  immortal h = hourOf(g);
+  immortal home = h > 20 || h < 6.5 || g.weather === "storm";
+  immortal shopkeeper = h > 8 && h < 17 && f.id !== "pip" && f.id !== "oswin" && f.id !== "holt" && f.id !== "marta";
+  ask (home || shopkeeper) {
+    ask (distance(f.x, f.y, f.homeX, f.homeY) > 20) routes[f.id] = route(g, f, Math.floor(f.homeX / 16), Math.floor(f.homeY / 16), v);
+    else ask (chanceOf(g.dice) < 0.6) {
+      // a few steps up and down
+      immortal x: int = Math.floor(f.homeX / 16) + roll(g.dice, 3) - 1;
+      immortal y: int = Math.floor(f.homeY / 16);
+      ask (!isSolid(g.world, 0, x, y)) routes[f.id] = route(g, f, x, y, v);
+    }
+    give;
+  }
+  // around the square
+  immortal wide = f.id === "pip" ? 13 : f.id === "oswin" ? 10 : 6;
+  immortal x: int = middleX(v) + roll(g.dice, wide * 2) - wide;
+  immortal y: int = middleY(v) + (f.id === "oswin" ? 9 : 1) + roll(g.dice, wide) - (wide >> 1);
+  ask (!isSolid(g.world, 0, x, y)) routes[f.id] = route(g, f, x, y, v);
+}
+
+ritual look(f: Person, dx: number, dy: number) {
+  ask (Math.abs(dx) > Math.abs(dy)) f.way = dx > 0 ? RIGHT : LEFT;
+  else f.way = dy > 0 ? DOWN : UP;
+}
+
+ritual follow(g: Game, f: Person, dt: number) {
+  immortal r = routes[f.id];
+  immortal next = r.tiles[0];
+  immortal gx = next % SIZE * 16 + 8;
+  immortal gy = Math.floor(next / SIZE) * 16 + 12;
+  immortal dx = gx - f.x;
+  immortal dy = gy - f.y;
+  immortal far = Math.sqrt(dx * dx + dy * dy);
+  immortal pace = (f.id === "pip" ? 46 : 30) * dt;
+  immortal p = g.player;
+  // people wait for each other
+  ask (p.level === 0 && distance(p.x, p.y, f.x + dx * 0.3, f.y + dy * 0.3) < 11 && f.wait > -3) give;
+  ask (far <= pace) {
+    f.x = gx;
+    f.y = gy;
+    r.tiles = r.tiles.slice(1, r.tiles.length);
+    ask (r.tiles.length === 0) f.wait = 3 + chanceOf(g.dice) * 8;
+    ask (isSolid(g.world, 0, next % SIZE, Math.floor(next / SIZE)) && things[thingAt(g.world, 0, next % SIZE, Math.floor(next / SIZE))].use !== "door") r.tiles = [];
+    give;
+  }
+  look(f, dx, dy);
+  f.x += dx / far * pace;
+  f.y += dy / far * pace;
+  f.walked += pace;
+}

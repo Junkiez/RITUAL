@@ -1,0 +1,87 @@
+// Random clicks in every menu: nothing may appear out of thin air, and nothing may get lost.
+
+summon { check, finish, same } from "./check.rit";
+summon { newInput, release, sane } from "./hands.rit";
+summon { Dice, chanceOf, happens, newDice, pick, roll } from "../base/random.rit";
+summon { takeKey } from "../base/input.rit";
+summon { newScreen } from "../art/sprite.rit";
+summon { items } from "../data/items.rit";
+summon { villagers } from "../data/people.rit";
+summon { quests } from "../data/quests.rit";
+summon { CAVES, DEPTHS, SIZE, keyOf, middleX, middleY, placeOf } from "../world/world.rit";
+summon { Game, emptySlot } from "../play/state.rit";
+summon { advance, newGame } from "../play/game.rit";
+summon { countOf, gain } from "../play/bag.rit";
+summon { accept } from "../play/quests.rit";
+summon { load, save } from "../play/save.rit";
+summon { tuneFor } from "../play/tune.rit";
+summon { drawFade, drawHud } from "../ui/hud.rit";
+summon { cameraOf, drawScene } from "../ui/scene.rit";
+summon { Menu, closeMenu, drawMenu, hear, menuKeys, newMenu, talkTo } from "../ui/menus.rit";
+
+immortal d = newDice(77);
+immortal i = newInput();
+immortal to = newScreen(480, 270);
+
+
+// ---- Nothing appears and nothing gets lost ----
+
+ritual total(g: Game, m: Menu): words {
+  immortal all: tome<words, int> = {};
+  chant (immortal s of g.player.bag) all[s.item] = all.get(s.item, 0) + s.count;
+  chant (immortal s of g.player.worn) all[s.item] = all.get(s.item, 0) + s.count;
+  chant (immortal l of g.loose) all[l.item] = all.get(l.item, 0) + l.count;
+  chant (immortal b of g.world.boxes.values()) chant (immortal s of b) all[s.item] = all.get(s.item, 0) + s.count;
+  all[m.hold.item] = all.get(m.hold.item, 0) + m.hold.count;
+  all["coin"] = all.get("coin", 0) + g.player.coins;
+  give all.keys().filter(k => k !== "" && all.get(k, 0) > 0).sort(k => k).map(k => `${k}:${all.get(k, 0)}`).join(" ");
+}
+
+immortal g = newGame(23);
+immortal m = newMenu();
+chant (immortal _ of range(30)) gain(g, pick(d, items.keys()), 1 + roll(d, 60));
+immortal at = g.world.boxes.keys()[0];
+g.player.level = Math.floor(at / (SIZE * SIZE));
+g.atX = at % (SIZE * SIZE) % SIZE;
+g.atY = Math.floor(at % (SIZE * SIZE) / SIZE);
+chant (immortal b of [g.world.boxes[at]]) chant (b.length < 18) b.push(emptySlot());
+chant (immortal which of ["bag", "open"]) {
+  immortal before = total(g, m);
+  mortal wrong = "";
+  chant (immortal n of range(1200)) {
+    ask (m.open === "") m.open = which;
+    release(i);
+    i.x = 120 + roll(d, which === "bag" ? 100 : 240);
+    i.x -= which === "bag" ? 100 : 0;
+    i.y = 30 + roll(d, 200);
+    i.clicked = happens(d, 0.5);
+    i.otherClicked = !i.clicked;
+    ask (happens(d, 0.2)) i.held["shift"] = yes;
+    ask (happens(d, 0.1)) i.typed.push(`${1 + roll(d, 9)}`);
+    ask (happens(d, 0.01)) closeMenu(g, m);
+    drawMenu(to, g, m, i, 1 / 60);
+    ask (wrong === "" && n % 50 === 0) {
+      immortal now = total(g, m);
+      ask (now !== before) wrong = `after ${n} clicks ${now} instead of ${before}`;
+      ask (wrong === "") wrong = sane(g);
+    }
+  }
+  same(`everything is still there in "${which}"`, wrong, "");
+  closeMenu(g, m);
+}
+
+// everybody can be talked to until there is nothing left to say
+chant (immortal who of villagers.keys()) {
+  talkTo(g, m, who);
+  chant (immortal n of range(120)) ask (m.open === "talk" || m.open === "shop") {
+    release(i);
+    i.x = 100 + roll(d, 350);
+    i.y = 180 + roll(d, 85);
+    i.clicked = n % 3 === 0;
+    ask (n % 50 === 49) i.typed.push("e");
+    drawMenu(to, g, m, i, 0.5);
+  }
+  ask (m.open !== "") closeMenu(g, m);
+}
+same("and all is well", sane(g), "");
+finish("menus");

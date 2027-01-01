@@ -80,6 +80,8 @@ func TestVoid(t *testing.T) {
 
 		{`ritual f(n: words?) { tell(n.length); }`, "this may be void: it is words?; first ask (x !== void)"},
 		{`ritual f(n: words?): words { give n; }`, "this may be void"},
+		// the else of a divine is not the else of an ask in the arm before it
+		{`ritual f(n: number): words { divine (n) { 1 => ask (n > 5) give "a"; 2 => ask (n > 1) { give "b"; } else => give "c"; } give "d"; } tell(f(1), f(2), f(3));`, "d b c"},
 		{`mortal n: words? = "a"; ask (n !== void) tell(n.length);`, "this may be void"},
 		{`ritual f(n: words?) { ask (n !== void) tell(n.length); n = void; }`, "this may be void"},
 		{`ritual f(l: number[], n: words?) { ask (n !== void) tell(l.map(x => (n = void) === void ? 1 : n.length)); }`, "this may be void"},

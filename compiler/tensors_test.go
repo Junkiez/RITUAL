@@ -8,6 +8,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -631,6 +632,17 @@ immortal n = evoke N { a: 3, m: [[[1, 2]], [[3]]], size: 5, name: "x", sub: evok
 		if _, err := Compile(tt.src); err == nil || !strings.Contains(err.Error(), tt.want) {
 			t.Errorf("%s\ngot  %v\nwant %s", tt.src, err, tt.want)
 		}
+	}
+}
+
+// No float has more digits than 32 bits can tell, wherever it is.
+func TestGradientFloats(t *testing.T) {
+	got := run(t, testdata(t, "rounded.rit"), "")
+	if strings.Count(got, "k = ") < 10 || !strings.HasSuffix(got, "\nw = [0.33333334]") {
+		t.Error(got)
+	}
+	if long := regexp.MustCompile(`\d+\.\d{10,}`).FindString(got); long != "" {
+		t.Errorf("%s is no float\n%s", long, got)
 	}
 }
 

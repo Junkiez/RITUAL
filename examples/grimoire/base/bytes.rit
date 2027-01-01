@@ -1,0 +1,156 @@
+// Turns numbers and words into bytes and back.
+
+summon { Trouble, Fault, fail } from "./fault.rit";
+
+reveal archetype Writer { bytes: byte[] }
+
+reveal ritual newWriter(): Writer { give evoke Writer { bytes: [] }; }
+
+// The two halves of the 64 bits of a number.
+runes highBits(x: number): int { local.get x  i64.reinterpret_f64  i64.const 32  i64.shr_u  i32.wrap_i64 }
+runes lowBits(x: number): int { local.get x  i64.reinterpret_f64  i32.wrap_i64 }
+runes fromBits(high: int, low: int): number {
+  local.get high  i64.extend_i32_u  i64.const 32  i64.shl
+  local.get low  i64.extend_i32_u  i64.or  f64.reinterpret_i64
+}
+
+reveal ritual putByte(w: Writer, x) { w.bytes.push(x); }
+
+reveal ritual putInt(w: Writer, x: int) {
+  w.bytes.push(x & 255);
+  w.bytes.push(x >> 8 & 255);
+  w.bytes.push(x >> 16 & 255);
+  w.bytes.push(x >> 24 & 255);
+}
+
+// A whole number from 0 on, with 7 bits in each byte. Small ones are short.
+reveal ritual putCount(w: Writer, x) {
+  mortal left = x;
+  chant (left >= 128) {
+    w.bytes.push(left % 128 + 128);
+    left = Math.floor(left / 128);
+  }
+  w.bytes.push(left);
+}
+
+// Whole numbers of both signs. The first byte has 6 bits and the sign, and all that follow have 7.
+// Doubling the number to make room for the sign would lose a bit of the largest ones.
+reveal ritual putWhole(w: Writer, x) {
+  immortal size = Math.abs(x);
+  immortal first = size % 64 + (x < 0 ? 64 : 0);
+  ask (size < 64) {
+    w.bytes.push(first);
+    give;
+  }
+  w.bytes.push(first + 128);
+  putCount(w, Math.floor(size / 64));
+}
+
+reveal ritual putNumber(w: Writer, x) {
+  putInt(w, lowBits(x));
+  putInt(w, highBits(x));
+}
+
+reveal ritual putBytes(w: Writer, b: byte[]) { chant (immortal x of b) w.bytes.push(x); }
+
+reveal ritual putWords(w: Writer, s: words) {
+  immortal b = toUtf8(s);
+  putCount(w, b.length);
+  putBytes(w, b);
+}
+
+// How many bytes the above take.
+reveal ritual sizeOfCount(x): number {
+  mortal n = 1;
+  mortal left = x;
+  chant (left >= 128) {
+    n++;
+    left = Math.floor(left / 128);
+  }
+  give n;
+}
+reveal ritual sizeOfWhole(x): number { 
+  immortal size = Math.abs(x);
+  give size < 64 ? 1 : 1 + sizeOfCount(Math.floor(size / 64));
+ }
+
+reveal ritual sizeOfWords(s: words): number {
+  mortal n = 0;
+  chant (mortal i: int = 0; i < s.length; i++) {
+    immortal c = s.charCodeAt(i);
+    n += c < 0x80 ? 1 : c < 0x800 ? 2 : c >= 0xD800 && c <= 0xDFFF ? 2 : 3;
+  }
+  give sizeOfCount(n) + n;
+}
+
+reveal archetype Reader { bytes: byte[], at, end }
+
+reveal ritual readerOf(bytes: byte[]): Reader { give evoke Reader { bytes, at: 0, end: bytes.length }; }
+
+ritual need(r: Reader, n) falters Fault {
+  ask (n < 0 || r.at + n > r.end) fail(Trouble.Damaged, `there are ${r.end - r.at} bytes left instead of ${n}`);
+}
+
+reveal ritual getByte(r: Reader): number falters Fault {
+  need(r, 1);
+  give r.bytes[r.at++];
+}
+
+reveal ritual getInt(r: Reader): int falters Fault {
+  need(r, 4);
+  immortal i = r.at;
+  r.at += 4;
+  give r.bytes[i] | r.bytes[i + 1] << 8 | r.bytes[i + 2] << 16 | r.bytes[i + 3] << 24;
+}
+
+reveal ritual getCount(r: Reader): number falters Fault {
+  mortal out = 0;
+  mortal unit = 1;
+  chant {
+    immortal b = getByte(r);
+    out += b % 128 * unit;
+    ask (b < 128) give out;
+    unit *= 128;
+    ask (unit > 2 ** 56) fail(Trouble.Damaged, "a number does not end");
+  }
+}
+
+reveal ritual getWhole(r: Reader): number falters Fault {
+  immortal b = getByte(r);
+  immortal size = b % 64 + (b >= 128 ? getCount(r) * 64 : 0);
+  give b % 128 >= 64 ? -size : size;
+}
+
+reveal ritual getNumber(r: Reader): number falters Fault {
+  immortal low = getInt(r);
+  immortal high = getInt(r);
+  give fromBits(high, low);
+}
+
+reveal ritual getBytes(r: Reader, n): byte[] falters Fault {
+  need(r, n);
+  immortal out = r.bytes.slice(r.at, r.at + n);
+  r.at += n;
+  give out;
+}
+
+reveal ritual getWords(r: Reader): words falters Fault {
+  immortal n = getCount(r);
+  give fromUtf8(getBytes(r, n));
+}
+
+// CRC-32, to notice files that were not written completely.
+immortal table = int[256];
+chant (mortal n: int = 0; n < 256; n++) {
+  mortal c: int = n;
+  chant (mortal k: int = 0; k < 8; k++) c = (c & 1) !== 0 ? 0xEDB88320 ^ c >>> 1 : c >>> 1;
+  table[n] = c;
+}
+
+runes step(c: int, entry: int): int { local.get c  i32.const 8  i32.shr_u  local.get entry  i32.xor }
+
+reveal ritual checksum(bytes: byte[], from, to): int {
+  mortal c: int = -1;
+  chant (mortal i: int = from; i < to; i++) c = step(c, table[(c ^ bytes[i]) & 255]);
+  give c ^ -1;
+}

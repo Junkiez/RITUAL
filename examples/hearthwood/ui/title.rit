@@ -1,0 +1,149 @@
+// The first picture, with the saved games, and the last one.
+
+summon { Input, isHeld, takeKey } from "../base/input.rit";
+summon { Screen, box, put, stampAs } from "../art/sprite.rit";
+summon { INK, rgb } from "../art/palette.rit";
+summon { LINE, textWide, wrap, write, writeLarge, writeMiddle, writeOver, writeRight } from "../art/font.rit";
+summon { at } from "../base/random.rit";
+summon { CREAM, DIM, GOLD, RED, button, headline, over, panel } from "./kit.rit";
+summon { drawHelp, slider, Menu } from "./menus.rit";
+summon { villagers } from "../data/people.rit";
+summon { personArt } from "../art/looks.rit";
+summon { icon } from "../art/icons.rit";
+summon { Game, dayOf, flag } from "../play/state.rit";
+summon { quests } from "../data/quests.rit";
+summon { stateOf } from "../play/quests.rit";
+
+reveal archetype Shelf { there: thuth, text: words } // one of the three saved games
+
+reveal archetype Title { shelves: Shelf[], page: words, slot: int, seed: words, sure: int }
+reveal ritual newTitle(shelves: Shelf[]): Title { give evoke Title { shelves, page: "", slot: 0, seed: "", sure: -1 }; }
+
+ritual flames(to: Screen, x: int, y: int, wide: int, time: number) {
+  chant (immortal i of range(46)) {
+    immortal a = at(i, 1, 3);
+    immortal life = (time * (0.5 + a * 0.5) + at(i, 2, 3)) % 1;
+    immortal px: int = Math.floor(x + a * wide + Math.sin(time * 2 + i) * 4);
+    immortal py: int = Math.floor(y - life * 34);
+    immortal size: int = life < 0.4 ? 2 : 1;
+    box(to, px, py, size, size, rgb(life < 0.25 ? 0xfff0a0 : life < 0.55 ? 0xf2a03e : 0xc8413b));
+  }
+}
+
+reveal ritual drawName(to: Screen, y: int, time: number) {
+  immortal name = "HEARTHWOOD";
+  immortal wide: int = textWide(name) * 5;
+  immortal x: int = to.wide - wide >> 1;
+  flames(to, x, y + 8, wide, time);
+  chant (immortal d of [[-2, 0], [2, 0], [0, -2], [0, 2], [3, 4], [-1, 4]]) writeLarge(to, name, x + d[0], y + d[1], 5, INK);
+  writeLarge(to, name, x, y, 5, rgb(0xd9703a));
+  // lighter above, like something that is lit from below would not be, but it looks better
+  chant (immortal j of range(35)) chant (immortal i of range(wide)) {
+    immortal c = to.picture[y + j, x + i];
+    ask (c.x > 0.84 && c.x < 0.86 && c.y > 0.43 && c.y < 0.45) to.picture[y + j, x + i] = j < 12 ? rgb(0xffe08a) : j < 22 ? rgb(0xf2a84e) : rgb(0xd9703a);
+  }
+}
+
+// Gives back what is to be done: "new:0:123", "load:1", "delete:2" or nothing.
+reveal ritual drawTitle(to: Screen, t: Title, m: Menu, i: Input, time: number): words {
+  box(to, 0, 0, to.wide, to.high, float4(0.1, 0.05, 0.12, 0.35));
+  drawName(to, 34, time);
+  writeMiddle(to, "The fire has gone out. Somebody should do something.", to.wide >> 1, 82, CREAM);
+  writeRight(to, "Written in Ritual", to.wide - 6, to.high - 12, DIM);
+  immortal wide: int = 250;
+  immortal x: int = to.wide - wide >> 1;
+  immortal y: int = 108;
+  ask (t.page === "help") {
+    panel(to, to.wide - 400 >> 1, 20, 400, 236);
+    drawHelp(to, (to.wide - 400 >> 1) + 14, 32);
+    ask (button(to, i, "Back", (to.wide >> 1) + 120, 236, 70, yes) || takeKey(i, "escape")) t.page = "";
+    give "";
+  }
+  ask (t.page === "new") {
+    panel(to, x, y, wide, 92);
+    headline(to, "A new world", x, y, wide);
+    write(to, "Every world has a number. Type one,", x + 16, y + 16, DIM);
+    write(to, "or leave it to chance.", x + 16, y + 26, DIM);
+    chant (immortal k of i.typed) {
+      ask (k === "backspace") t.seed = t.seed.substring(0, Math.max(0, t.seed.length - 1));
+      else ask (k.length === 1 && "0123456789".includes(k) && t.seed.length < 8) t.seed = t.seed + k;
+    }
+    box(to, x + 16, y + 42, wide - 32, 15, INK);
+    write(to, (t.seed === "" ? "any" : t.seed) + (Math.floor(time * 2) % 2 === 0 ? "_" : ""), x + 22, y + 46, t.seed === "" ? DIM : GOLD);
+    ask (button(to, i, "Begin", x + 16, y + 68, 100, yes) || takeKey(i, "enter")) {
+      t.page = "";
+      give `new:${t.slot}:${t.seed}`;
+    }
+    ask (button(to, i, "Back", x + wide - 116, y + 68, 100, yes) || takeKey(i, "escape")) t.page = "";
+    i.typed = [];
+    give "";
+  }
+  panel(to, x, y, wide, 128);
+  chant (immortal n, s of t.shelves) {
+    immortal ry: int = y + 10 + n * 24;
+    box(to, x + 10, ry, wide - 20, 21, rgb(0x1f1928));
+    write(to, s.there ? s.text : "Empty", x + 16, ry + 7, s.there ? CREAM : DIM);
+    ask (t.sure === n) {
+      write(to, "Really?", x + 120, ry + 7, RED);
+      ask (button(to, i, "Yes", x + wide - 88, ry + 4, 34, yes)) {
+        t.sure = -1;
+        give `delete:${n}`;
+      }
+      ask (button(to, i, "No", x + wide - 50, ry + 4, 34, yes)) t.sure = -1;
+      continue;
+    }
+    ask (s.there) {
+      ask (button(to, i, "Go on", x + wide - 78, ry + 4, 44, yes)) give `load:${n}`;
+      ask (button(to, i, "x", x + wide - 30, ry + 4, 14, yes)) t.sure = n;
+    }
+    else ask (button(to, i, "Begin", x + wide - 78, ry + 4, 62, yes)) {
+      t.page = "new";
+      t.slot = n;
+      t.seed = "";
+    }
+  }
+  m.loud = slider(to, i, "Sounds", x + 12, y + 86, m.loud);
+  ask (button(to, i, "Help", x + wide - 78, y + 92, 62, yes)) t.page = "help";
+  m.music = slider(to, i, "Music", x + 12, y + 106, m.music);
+  give "";
+}
+
+// ---- The end ----
+
+immortal words_ = [
+  "The Hollow King sleeps.", "", "In Hearthwood they moved the tables out onto the square,", "and somebody found a lute.", "",
+  "Nobody remembers who began to sing.", "Everybody remembers that nobody wanted to stop.", "", "The nights are still long.", "But they are only nights.", "", "",
+  "~HEARTHWOOD", "", "A game written in Ritual,", "from the first pixel to the last note.", "", "Thank you for carrying the fire.", "", "", "(You can stay as long as you want.)"
+];
+
+// Gives back whether it is over.
+reveal ritual drawEnd(to: Screen, g: Game, i: Input, time: number): thuth {
+  box(to, 0, 0, to.wide, to.high, float4(0.06, 0.03, 0.08, Math.min(0.86, time * 0.5)));
+  flames(to, (to.wide >> 1) - 60, to.high - 14, 120, time);
+  // everybody comes and stands around the fire
+  mortal n = 0;
+  chant (immortal id, v := villagers) {
+    immortal side = n % 2 === 0 ? -1 : 1;
+    immortal goal = (to.wide >> 1) + side * (74 + (n >> 1) * 17);
+    immortal from = side < 0 ? -30 : to.wide + 30;
+    immortal t = Math.min(1, Math.max(0, time * 0.12 - n * 0.03));
+    immortal x: int = Math.round(from + (goal - from) * t);
+    immortal step: int = t < 1 && t > 0 ? [0, 1, 0, 2][Math.floor(time * 7 + n) % 4] : 0;
+    immortal hop: int = t >= 1 && at(n, Math.floor(time * 2), 4) > 0.75 ? 2 : 0;
+    immortal s = personArt(id, v.swaps, v.long, v.inDress, side < 0 ? 2 : 3, step);
+    stampTurned(to, s, x, to.high - 30 - hop, side > 0);
+    n++;
+  }
+  chant (immortal k, l of words_) {
+    immortal y: int = Math.floor(to.high - 60 - time * 13 + k * 13);
+    ask (y < -30 || y > to.high - 60) continue;
+    immortal seen = Math.min(1, Math.min((to.high - 60 - y) / 30, (y + 20) / 40));
+    ask (l.startsWith("~")) writeLarge(to, l.substring(1, 99), (to.wide >> 1) - textWide(l.substring(1, 99)), y, 2, float4(GOLD.xyz, Math.max(0, seen)));
+    else write(to, l, (to.wide >> 1) - (textWide(l) >> 1), y, float4(CREAM.xyz, Math.max(0, seen)));
+  }
+  ask (time > 4 && (takeKey(i, "escape") || takeKey(i, "enter") || takeKey(i, " ")) || time > 40) give yes;
+  give no;
+}
+
+summon { stamp, Sprite } from "../art/sprite.rit";
+ritual stampTurned(to: Screen, s: Sprite, x: int, y: int, flip: thuth) { stamp(to, s, x - 8, y, flip); }

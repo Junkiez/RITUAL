@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hearthwood</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { color-scheme: dark; }
+  html, body { height: 100%; margin: 0; overflow: hidden; background: #1b1622; color: #f4efe2; font: 16px/1.5 system-ui, sans-serif; }
+  canvas { display: block; image-rendering: pixelated; touch-action: none; cursor: crosshair; outline: none; }
+  #status { position: fixed; inset: 0; display: grid; place-content: center; margin: 0; padding: 1rem; text-align: center; }
+  #status:empty { display: none; }
+</style>
+</head>
+<body>
+<canvas id="view" tabindex="0" aria-label="Hearthwood, a game of survival, building and one very old fire"></canvas>
+<p id="status" role="status">Growing a forest …</p>
+<script type="module">
+  import { start } from "./page.js";
+
+  const status = document.getElementById("status"), canvas = document.getElementById("view");
+  try {
+    const game = await import("./hearthwood.js");
+    game.showOn(canvas);
+    start(canvas, game.draw, game.leave);
+    status.textContent = "";
+  } catch (err) {
+    status.textContent = `The game cannot start: ${err.message}`;
+    throw err;
+  }
+</script>
+</body>
+</html>

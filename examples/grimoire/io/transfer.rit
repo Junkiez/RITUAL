@@ -1,0 +1,238 @@
+// Brings tables in and out: CSV, JSON, and a whole database as SQL.
+
+summon { Fault, Trouble, fail } from "../base/fault.rit";
+summon { isDigit, isLetter, lower, times, trim } from "../base/text.rit";
+summon { Type, Value, cast, nothing, readDate, readMoment, show, text, typeName } from "../base/values.rit";
+summon { showLiteral, showName } from "../sql/show.rit";
+summon { Result, Session, execute, inTransaction } from "../engine.rit";
+summon { Field, readCsv, separatorOf, writeCsv } from "./csv.rit";
+summon { Json, List, Object, fieldOf, fromJson, quoteJson, readJson, valueJson } from "./json.rit";
+
+// ---- Out ----
+
+reveal ritual toCsv(r: Result): words { give writeCsv(r.columns.map(c => c.name), r.rows, ","); }
+
+// A list with an object for each row.
+reveal ritual toJsonRows(r: Result): words {
+  ask (r.rows.length === 0) give "[]";
+  immortal names = r.columns.map(c => quoteJson(c.name));
+  immortal rows = r.rows.map(row => "{" + row.map((v, i) => `${names[i]}: ${valueJson(v)}`).join(", ") + "}");
+  give `[\n  ${rows.join(",\n  ")}\n]`;
+}
+
+// Everything as SQL that makes the same database again. Tables come after those they refer to.
+reveal ritual dump(s: Session): words falters Fault {
+  immortal out = ["-- Grimoire", "BEGIN;"];
+  immortal names = execute(s, "SHOW TABLES", [])[0].rows.map(r => r[0].text);
+  immortal made: tome<words, thuth> = {};
+  mortal left = names;
+  chant (left.length > 0) {
+    immortal later: words[] = [];
+    chant (immortal name of left) {
+      immortal sql = execute(s, `SHOW CREATE ${showName(name)}`, [])[0].rows[0][0].text;
+      immortal waits = left.some(other => other !== name && !made.has(other) && sql.includes(`REFERENCES ${showName(other)}`));
+      ask (waits) {
+        later.push(name);
+        continue;
+      }
+      made[name] = yes;
+      out.push(sql + ";");
+      dumpRows(s, name, out);
+    }
+    ask (later.length === left.length) fail(Trouble.Unsupported, `the tables ${later.join(", ")} refer to each other in a circle`);
+    left = later;
+  }
+  chant (immortal row of execute(s, "SHOW INDEXES", [])[0].rows) ask (!(row[0].text.endsWith("_key") || row[0].text.endsWith("_pkey"))) {
+    out.push(`CREATE ${row[3].num !== 0 ? "UNIQUE " : ""}INDEX ${showName(row[0].text)} ON ${showName(row[1].text)} (${row[2].text.split(", ").map(showName).join(", ")});`);
+  }
+  chant (immortal row of execute(s, "SHOW VIEWS", [])[0].rows) out.push(row[1].text + ";");
+  out.push("COMMIT;");
+  give out.join("\n") + "\n";
+}
+
+ritual dumpRows(s: Session, name: words, out: words[]) falters Fault {
+  immortal rows = execute(s, `SELECT * FROM ${showName(name)}`, [])[0].rows;
+  chant (mortal i = 0; i < rows.length; i += 100) {
+    immortal part = rows.slice(i, Math.min(rows.length, i + 100));
+    out.push(`INSERT INTO ${showName(name)} VALUES\n  ${part.map(r => `(${r.map(v => showLiteral(v)).join(", ")})`).join(",\n  ")};`);
+  }
+}
+
+// ---- In ----
+
+// The narrowest type that all of these words have.
+reveal ritual guessType(list: words[]): Type {
+  ask (list.length === 0) give Type.Text;
+  chant (immortal t of [Type.Whole, Type.Real, Type.Truth, Type.Date, Type.Moment]) ask (list.every(s => reads(s, t))) give t;
+  give Type.Text;
+}
+
+ritual reads(s: words, t: Type): thuth {
+  immortal x = trim(s);
+  divine (t) {
+    // 007 is a name rather than a number
+    Type.Whole => ask (x.length > 1 && x.startsWith("0") || x.length > 15 || !x.split("").every((c, i) => isDigit(c.charCodeAt(0)) || i === 0 && c === "-")) give no;
+    Type.Real => ask (x.length > 1 && x.startsWith("0") && !x.startsWith("0.")) give no;
+    Type.Truth => give ["true", "false", "yes", "no"].includes(lower(x));
+    Type.Date => give readDate(x) !== void;
+    Type.Moment => give readMoment(x) !== void;
+    else => { }
+  }
+  immortal v = cast(text(x), t) salvage void;
+  give v !== void;
+}
+
+// A name for a column that needs no quotes: "First Name (new)" becomes first_name_new.
+reveal ritual plainName(s: words, i): words {
+  mortal out = "";
+  immortal small = lower(trim(s));
+  chant (mortal j = 0; j < small.length; j++) {
+    immortal c = small.charCodeAt(j);
+    ask (isLetter(c) || isDigit(c)) out += small.substring(j, j + 1);
+    else ask (out !== "" && !out.endsWith("_")) out += "_";
+  }
+  ask (out.endsWith("_")) out = out.substring(0, out.length - 1);
+  give out === "" ? `column${i + 1}` : isDigit(out.charCodeAt(0)) ? "_" + out : out;
+}
+
+ritual uniqueNames(names: words[]): words[] {
+  immortal out: words[] = [];
+  chant (immortal i, n of names) {
+    immortal name = plainName(n, i);
+    mortal x = name;
+    mortal k = 2;
+    chant (out.includes(x)) x = `${name}_${k++}`;
+    out.push(x);
+  }
+  give out;
+}
+
+ritual has(s: Session, table: words): thuth falters Fault { give execute(s, "SHOW TABLES", [])[0].rows.some(r => r[0].text === table); }
+
+ritual makeTable(s: Session, table: words, names: words[], types: Type[]) falters Fault {
+  execute(s, `CREATE TABLE ${showName(table)} (${names.map((n, i) => `${showName(n)} ${typeName(types[i])}`).join(", ")})`, []);
+}
+
+// Puts rows in as they are, a hundred with each statement. The database looks at their types.
+ritual load(s: Session, table: words, names: words[], rows: Value[][]) falters Fault {
+  immortal into = `INSERT INTO ${showName(table)} (${names.map(showName).join(", ")}) VALUES `;
+  chant (mortal i = 0; i < rows.length; i += 100) {
+    immortal params: Value[] = [];
+    immortal lines: words[] = [];
+    chant (mortal j = i; j < rows.length && j < i + 100; j++) {
+      immortal places: words[] = [];
+      chant (immortal v of rows[j]) {
+        params.push(v);
+        places.push("?");
+      }
+      lines.push(`(${places.join(", ")})`);
+    }
+    execute(s, into + lines.join(", "), params);
+  }
+}
+
+// Either all of it comes in, or nothing.
+ritual together(s: Session, table: words, names: words[], types: Type[], rows: Value[][]): number falters Fault {
+  immortal own = !inTransaction(s);
+  ask (own) execute(s, "BEGIN", []);
+  loadInto(s, table, names, types, rows) salvage (f) {
+    ask (own) execute(s, "ROLLBACK", []);
+    falter f;
+  };
+  ask (own) execute(s, "COMMIT", []);
+  give rows.length;
+}
+ritual loadInto(s: Session, table: words, names: words[], types: Type[], rows: Value[][]) falters Fault {
+  ask (!has(s, table)) makeTable(s, table, names, types);
+  load(s, table, names, rows);
+}
+
+// The first line has the names. A table that does not exist is made, with types that fit.
+reveal ritual importCsv(s: Session, table: words, csv: words): number falters Fault {
+  immortal lines = readCsv(csv, separatorOf(csv));
+  ask (lines.length === 0) fail(Trouble.Syntax, "there is nothing in this CSV");
+  immortal names = uniqueNames(lines[0].map(f => f.text));
+  immortal types: Type[] = [];
+  immortal rows: Value[][] = lines.slice(1, lines.length).map(_ => empty());
+  chant (immortal i, line of lines) ask (line.length !== names.length) {
+    fail(Trouble.Syntax, `row ${i} has ${line.length} fields, and the first one has ${names.length}`);
+  }
+  chant (immortal i, name of names) {
+    immortal column = lines.slice(1, lines.length).map(l => l[i]);
+    immortal type = guessType(column.filter(f => f.text !== "").map(f => f.text));
+    types.push(type);
+    chant (immortal j, f of column) {
+      ask (f.text === "" && !(f.quoted && type === Type.Text)) rows[j].push(nothing);
+      else rows[j].push(cast(text(type === Type.Text ? f.text : trim(f.text)), type));
+    }
+  }
+  give together(s, table, names, types, rows);
+}
+ritual empty(): Value[] { give []; }
+
+// A list of objects. Fields that some of them do not have are NULL there.
+reveal ritual importJson(s: Session, table: words, json: words): number falters Fault {
+  immortal all = readJson(json);
+  immortal keys: words[] = [];
+  immortal objects: Object[] = [];
+  ask (all is List) chant (immortal i, x of all.items) {
+    ask (x is Object) {
+      objects.push(x);
+      chant (immortal f of x.fields) ask (!keys.includes(f.name)) keys.push(f.name);
+    } else fail(Trouble.Mismatch, `item ${i + 1} of the list is no object`);
+  } else fail(Trouble.Mismatch, "only a list of objects can become a table");
+  ask (keys.length === 0) fail(Trouble.Syntax, "there are no fields");
+  immortal rows: Value[][] = objects.map(_ => empty());
+  immortal types: Type[] = [];
+  chant (immortal key of keys) {
+    immortal column: Value[] = [];
+    chant (immortal o of objects) {
+      immortal v = fieldOf(o, key);
+      column.push(v === void ? nothing : fromJson(v));
+    }
+    immortal type = typeOfAll(column.filter(v => v.type !== Type.Nothing));
+    types.push(type);
+    chant (immortal i, v of column) rows[i].push(cast(v, type));
+  }
+  give together(s, table, uniqueNames(keys), types, rows);
+}
+
+ritual typeOfAll(list: Value[]): Type {
+  ask (list.length === 0) give Type.Text;
+  immortal first = list[0].type;
+  ask (first === Type.Text && list.every(v => v.type === Type.Text)) {
+    immortal type = guessType(list.map(v => v.text));
+    give type === Type.Date || type === Type.Moment ? type : Type.Text; // "1" is not 1 in JSON
+  }
+  ask (list.every(v => v.type === first)) give first;
+  give list.every(v => v.type === Type.Whole || v.type === Type.Real) ? Type.Real : Type.Text;
+}
+
+// ---- For people ----
+
+ritual cell(v: Value): words {
+  immortal s = v.type === Type.Nothing ? "NULL" : show(v);
+  immortal line = s.split("\n").join("⏎");
+  give line.length > 60 ? line.substring(0, 59) + "…" : line;
+}
+
+// A table with lines, numbers on the right.
+reveal ritual toGrid(r: Result, most): words {
+  ask (r.columns.length === 0) give `${r.kind}${r.count > 0 ? ` ${r.count}` : ""}`;
+  immortal rows = r.rows.slice(0, Math.min(most, r.rows.length)).map(row => row.map(v => cell(v)));
+  immortal widths = r.columns.map((c, i) => rows.reduce((w, row) => Math.max(w, row[i].length), c.name.length));
+  immortal line = widths.map(w => times("─", w + 2));
+  immortal out = [`┌${line.join("┬")}┐`];
+  out.push(`│${r.columns.map((c, i) => side(c.name, widths[i], c.type)).join("│")}│`);
+  out.push(`├${line.join("┼")}┤`);
+  chant (immortal row of rows) {
+    out.push(`│${row.map((s, i) => side(s, widths[i], r.columns[i].type)).join("│")}│`);
+  }
+  out.push(`└${line.join("┴")}┘`);
+  out.push(r.rows.length > rows.length ? `${r.rows.length} rows, the first ${rows.length} are shown` : r.rows.length === 1 ? "1 row" : `${r.rows.length} rows`);
+  give out.join("\n");
+}
+ritual side(s: words, width, t: Type): words {
+  immortal space = times(" ", width - s.length);
+  give t === Type.Whole || t === Type.Real ? ` ${space}${s} ` : ` ${s}${space} `;
+}

@@ -1,0 +1,21 @@
+// A little help for tests.
+
+mortal passed = 0;
+mortal failed = 0;
+
+reveal ritual same<T>(what: words, got: T, want: T) {
+  ask (`${got}` === `${want}`) {
+    passed++;
+    give;
+  }
+  failed++;
+  tell(`FAILED ${what}\n  got  ${got}\n  want ${want}`);
+}
+
+reveal ritual holds(what: words, b: thuth) { same(what, b, yes); }
+
+// Says how it went. A failure ends the program, so that scripts notice.
+reveal ritual finish(name: words) {
+  tell(`${name}: ${passed} passed, ${failed} failed`);
+  ask (failed > 0) doom `${failed} checks failed`;
+}

@@ -1,0 +1,67 @@
+// Buildings are written as plans, a letter for each tile.
+
+summon { Dice } from "../base/random.rit";
+summon { lootOf } from "../data/loot.rit";
+summon { rollDrops } from "../data/drops.rit";
+summon { groundCode } from "../data/grounds.rit";
+summon { isTree, isWall, thingCode } from "../data/things.rit";
+summon { Slot, Spot, World, inside, keyOf, setGround, setThing } from "./world.rit";
+
+reveal archetype Style {
+  wall: words, floor: words, // a thing and a ground
+  loot: words                // what is in the chests
+}
+
+reveal archetype Mark { letter: words, x: int, y: int }
+
+// A letter means a thing on the floor of the house.
+immortal letters: tome<words, words> = {
+  "W": "glass_wall", "D": "door", "b": "bed", "B": "blue_bed", "t": "table", "c": "chair", "s": "shelf", "h": "furnace", "w": "workbench", "a": "anvil",
+  "k": "cauldron", "l": "loom", "C": "chest", "G": "gold_chest", "r": "old_barrel", "x": "crate", "p": "pot", "i": "lantern", "T": "torch", "n": "banner",
+  "f": "fence", "y": "well", "S": "statue", "A": "altar", "g": "grave", "m": "menhir", "e": "nest", "q": "beehive", "z": "campfire", "o": "old_pot", "u": "scarecrow",
+  "H": "hearth", "Y": "shrine", "d": "stairs_down", "U": "stairs_up"
+};
+
+reveal ritual linesOf(plan: words): words[] { give plan.split("\n").filter(l => l !== ""); }
+reveal ritual wideOf(plan: words): int { give linesOf(plan).reduce((most, l) => Math.max(most, l.length), 0); }
+
+reveal ritual putBox(w: World, level: int, x: int, y: int, loot: words, d: Dice) {
+  w.boxes[keyOf(level, x, y)] = rollDrops(d, lootOf(d, loot)).map(h => evoke Slot { item: h.item, count: h.count });
+}
+
+// Builds it with its upper left corner there. Digits are places for people, and come back as marks.
+//   #  a wall      .  floor      ,  what is there stays, but plants go     space  nothing changes
+//   _  a path      v  a field with something on it      *  a carpet        ~  water
+reveal ritual raise(w: World, level: int, x0: int, y0: int, plan: words, style: Style, d: Dice): Mark[] {
+  immortal marks: Mark[] = [];
+  immortal floor = groundCode(style.floor);
+  chant (immortal j, line of linesOf(plan)) chant (mortal i: int = 0; i < line.length; i++) {
+    immortal x: int = x0 + i;
+    immortal y: int = y0 + j;
+    immortal letter = line[i];
+    ask (letter === " " || !inside(x, y)) continue;
+    divine (letter) {
+      "," => setThing(w, level, x, y, 0, 0);
+      "_" => {
+        setGround(w, level, x, y, groundCode("path"));
+        setThing(w, level, x, y, 0, 0);
+      }
+      "~" => {
+        setGround(w, level, x, y, groundCode("water"));
+        setThing(w, level, x, y, 0, 0);
+      }
+      "v" => {
+        setGround(w, level, x, y, groundCode("farm"));
+        setThing(w, level, x, y, thingCode(j % 2 === 0 ? "wheat_crop" : "cabbage_crop"), 2 + (i + j) % 2);
+      }
+      "f", "q", "u", "y", "z", "g", "m" => setThing(w, level, x, y, thingCode(letters[letter]), 0);
+      else => {
+        setGround(w, level, x, y, letter === "*" ? groundCode("carpet") : floor);
+        setThing(w, level, x, y, letter === "#" ? thingCode(style.wall) : letters.has(letter) ? thingCode(letters[letter]) : 0, 0);
+        ask (letter === "C") putBox(w, level, x, y, style.loot, d);
+        ask (letter >= "0" && letter <= "9") marks.push(evoke Mark { letter, x, y });
+      }
+    }
+  }
+  give marks;
+}

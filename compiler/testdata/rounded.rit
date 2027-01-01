@@ -1,0 +1,32 @@
+// A gradient adds up with 64 bits, but the floats in its fields are floats in the end.
+archetype Leaf { k: float, at: float3, n: number }
+archetype Tree { k: float, leaves: Leaf[], rows: Leaf[][], deep: Deep, w: float[], turn: float4x4, more: Tree[] }
+archetype Deep { name: words, leaf: Leaf }
+archetype Box { side: float }
+spirit Part { Box, Leaf } // so they start with a number that tells what they are
+archetype Plain { at: float3, w: float[] }
+
+ritual leaf(k: float): Leaf { give evoke Leaf { k: k, at: float3(k, 1, 2), n: 2 }; }
+ritual tree(more: Tree[]): Tree {
+  give evoke Tree { k: 0.7, leaves: [leaf(0.1), leaf(0.2)], rows: [[leaf(0.3)], []], deep: evoke Deep { name: "d", leaf: leaf(0.4) }, w: [1, 2], turn: rotation(float3(0, 1, 0), 0.5), more: more };
+}
+ritual sumOf(l: Leaf, by: number): number { give l.k * by / 7 + l.at.x * by / 3 - l.n * 0.3; }
+ritual loss(t: Tree): number {
+  mortal s = 0;
+  chant (immortal i := range(30)) {
+    s += i / 7 * t.k + sumOf(t.leaves[i % 2], i) * sumOf(t.rows[0][0], i) + sumOf(t.deep.leaf, i) + t.w[i % 2] * t.more[0].k * i / 9 + t.more[0].leaves[1].k * t.turn[0, 0];
+  }
+  give s;
+}
+immortal g = gradient(loss(tree([tree([])])));
+tell(g.k, g.leaves[0].k, g.leaves[1].k, g.rows[0][0].k, g.deep.leaf.k, g.more[0].k, g.more[0].leaves[1].k);
+tell(g);
+ritual side(b: Box): number { mortal s = 0; chant (immortal i := range(30)) s += i / 7 * b.side; give s; }
+immortal b = gradient(side(evoke Box { side: 0.1 }));
+immortal p: Part = b;
+tell(b.side, b, p is Box);
+ritual one(x: float): number { mortal s = 0; chant (immortal i := range(30)) s += i / 7 * x; give s; }
+immortal single: float = gradient(one(0.1)); // the gradient of a single float is a number
+tell(single);
+ritual plain(p: Plain): number { give p.at.x / 7 + p.w[0] / 3; }
+tell(gradient(plain(evoke Plain { at: float3(1, 2, 3), w: [1] })));

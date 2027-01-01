@@ -371,6 +371,14 @@ ritual lookInside(out: tome<words, thuth>, l: Lambda) {
   }
 }
 
+// Whether a t has a float in a field, where a number has 64 bits.
+reveal ritual holdsFloat(c: Checker, t: words, seen: tome<words, thuth>): thuth {
+  ask (isArray(t)) give holdsFloat(c, elem(t), seen);
+  ask (seen.has(t)) give no;
+  seen[t] = yes;
+  give c.archetypes.has(t) && c.archetypes[t].fields.some(f => f.t === "float" || holdsFloat(c, f.t, seen));
+}
+
 // Whether a t has floats, which a gradient is about. The others, such as numbers, are settings.
 reveal ritual learns(c: Checker, t: words, seen: tome<words, thuth>): thuth {
   ask (t === packed) give no;

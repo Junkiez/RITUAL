@@ -1,0 +1,60 @@
+// Cuts the power at many moments while SQL runs. After that, the database has to be as it was after
+// one of the commits: the last one that was finished, or the one that was being written.
+
+summon { Session, connect, openDatabase } from "../engine.rit";
+summon { newDisk, replay, takeWrites } from "../store/disk.rit";
+summon { answer, run } from "./ask.rit";
+summon { finish, holds, same } from "./check.rit";
+summon { Dice, chance, newDice, pick, roll } from "./random.rit";
+
+ritual state(s: Session): words {
+  give `${answer(s, "SELECT count(*), sum(n), min(w), max(w) FROM a")} / ${answer(s, "SELECT count(*), sum(x) FROM b")} / ${answer(s, "SHOW INDEXES")}`;
+}
+
+ritual statement(d: Dice): words {
+  divine (roll(d, 8)) {
+    0, 1, 2 => give `INSERT INTO a (n, w) SELECT value, 'w' || value FROM generate_series(${roll(d, 50)}, ${50 + roll(d, 60)})`;
+    3 => give `UPDATE a SET n = n + 1 WHERE id % 7 = ${roll(d, 7)}`;
+    4 => give `DELETE FROM a WHERE id % 5 = ${roll(d, 5)}`;
+    5 => give `INSERT INTO b SELECT id FROM a WHERE id % 11 = ${roll(d, 11)} ON CONFLICT DO NOTHING`;
+    6 => give chance(d, 50) ? "DROP INDEX IF EXISTS extra" : "CREATE INDEX IF NOT EXISTS extra ON a (n, w)";
+    else => give pick(d, ["VACUUM", "ANALYZE", "UPDATE b SET x = x + 1000 WHERE x < 500 AND x NOT IN (SELECT x - 1000 FROM b)"]);
+  }
+}
+
+ritual one(seed) {
+  immortal d = newDice(seed);
+  immortal disk = newDisk();
+  immortal db = openDatabase(disk) salvage (f) { doom f.text; };
+  immortal s = connect(db);
+  run(s, "CREATE TABLE a (id INTEGER PRIMARY KEY, n INTEGER, w TEXT); CREATE TABLE b (x INTEGER PRIMARY KEY, y INTEGER)");
+  immortal states: words[] = [state(s)];
+  immortal ends: number[] = [0]; // how many writes there were after each commit
+  immortal start = newDisk();
+  immortal writes = takeWrites(disk);
+  immortal base = replay(start, writes, writes.length, 0);
+  immortal all = takeWrites(disk);
+  chant (immortal i := range(25)) {
+    ask (chance(d, 30)) run(s, `BEGIN; ${statement(d)}; ${statement(d).startsWith("VAC") ? "SELECT 1" : statement(d)}; COMMIT`);
+    else run(s, statement(d));
+    chant (immortal w of takeWrites(disk)) all.push(w);
+    states.push(state(s));
+    ends.push(all.length);
+  }
+  chant (immortal i := range(40)) {
+    immortal cut = roll(d, all.length + 1);
+    immortal broken = replay(base, all, cut, roll(d, 100) / 100);
+    immortal after = openDatabase(broken) salvage (f) { doom `after ${cut} of ${all.length} writes: ${f.text}`; };
+    immortal t = connect(after);
+    immortal now = state(t);
+    mortal done = 0;
+    chant (done + 1 < ends.length && ends[done + 1] <= cut) done++;
+    holds(`${seed}: after ${cut} of ${all.length} writes, there is commit ${done}`, now === states[done] || done + 1 < states.length && now === states[done + 1]);
+    same(`${seed}: nothing is damaged after ${cut} writes`, answer(t, "CHECK DATABASE"), "");
+    // and it goes on
+    run(t, "INSERT INTO a (n) VALUES (1)");
+  }
+}
+
+chant (immortal seed := range(6)) one(seed + 1);
+finish("crash");

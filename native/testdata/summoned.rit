@@ -1,0 +1,48 @@
+// Rituals that are written in C; see summoned.c.
+
+glyph Color { Red, Green, Blue }
+archetype Pet { name: words, int: int }
+archetype Person { name: words, age: number, color: Color, at: float3, pets: Pet[] }
+
+summon ritual numbers(a: number, b: float, c: half, d: int, e: byte, f: tiny): number;
+summon ritual half(x: int): int;
+summon ritual not(x: thuth): thuth;
+summon ritual next(c: Color): Color;
+summon ritual calls(): int;
+summon ritual join(a: words, b: words): words;
+summon ritual cross(a: float3, b: float3): float3;
+summon ritual middle(all: float2[]): float2;
+summon ritual twice(all: float[]);
+summon ritual squares(n: number): number[];
+summon ritual turned(m: matrix): matrix;
+summon ritual backwards(all: words[]): words[];
+summon ritual older(p: Person, years: number): Person;
+summon ritual risky(x: number): number falters words;
+summon ritual bad();
+summon distant ritual slowly(name: words, which: thuth[]): words falters words;
+summon distant ritual up(by: number): float3;
+summon distant ritual note(what: words);
+
+tell(numbers(1.5, 0.25, 0.5, -7, 200, -3), half(-9), not(yes), not(no));
+tell(next(Color.Red), next(Color.Green), calls(), calls());
+tell(join("é", "😈"), join("", "x"));
+tell(cross(float3(1, 0, 0), float3(0, 1, 0)), middle([float2(1, 2), float2(3, 6)]));
+immortal some: float[] = [1, 2, 3];
+twice(some);
+tell(some, squares(5), squares(0));
+immortal m = float[2, 3];
+m[1, 2] = 5;
+m[0, 1] = 2;
+tell(turned(m), turned(m).shape);
+tell(backwards(["a", "b", "c"]), backwards([]));
+immortal ada = evoke Person { name: "Ada", age: 36, color: Color.Green, at: float3(1, 2, 3), pets: [evoke Pet { name: "Cat", int: 1 }, evoke Pet { name: "", int: 5 }] };
+tell(older(ada, 1.5));
+tell(ada);
+ritual careful(x: number): words { immortal y = risky(x) salvage (why) { give why; }; give "fine " + y; }
+tell(careful(2), careful(-1));
+ritual wait(name: words): words { immortal s = slowly(name, [no, yes]) salvage (why) { give "falters: " + why; }; give s; }
+tell(wait("one"), wait("!two"));
+coven { { tell(up(3)); } { tell(wait("three")); } { note("here"); slumber(1); } }
+chant (immortal i := range(200)) { immortal s = wait("x" + i); ask (i == 199) tell(s); }
+bad();
+tell("never");

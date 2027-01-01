@@ -112,7 +112,7 @@ func (p *parser) askStmt() Stmt {
 		s.Cond = p.parenExpr()
 	}
 	s.Then = p.statement()
-	if p.accept("else") {
+	if !p.elseArm() && p.accept("else") {
 		s.Else = p.statement()
 	}
 	return out

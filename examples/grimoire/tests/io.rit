@@ -1,0 +1,161 @@
+// JSON, CSV, and tables that go out and come back.
+
+summon { newDisk } from "../store/disk.rit";
+summon { Session, connect, execute, openDatabase } from "../engine.rit";
+summon { readCsv, separatorOf, writeField } from "../io/csv.rit";
+summon { atPath, readJson, showJson, withPath } from "../io/json.rit";
+summon { dump, importCsv, importJson, plainName, toCsv, toGrid, toJsonRows } from "../io/transfer.rit";
+summon { answer, fails, fresh, gives, run } from "./ask.rit";
+summon { finish, holds, same } from "./check.rit";
+
+// ---- JSON ----
+
+ritual again(s: words): words { give showJson(readJson(s) salvage (f) { give f.text; }); }
+ritual at(s: words, path: words): words {
+  immortal j = atPath(readJson(s) salvage (f) { give f.text; }, path) salvage (f) { give f.text; };
+  give j === void ? "nothing" : showJson(j);
+}
+ritual with_(s: words, path: words, v: words): words {
+  give showJson(withPath(readJson(s) salvage (f) { give f.text; }, path, readJson(v) salvage (f) { give f.text; }) salvage (f) { give f.text; });
+}
+
+ritual json() {
+  same("json", again(` { "a" : [ 1 , -2.5e2, true,false , null ] , "b" : { } , "c": [] } `), `{"a":[1,-250,true,false,null],"b":{},"c":[]}`);
+  same("escapes", again(`"\\u00e9\\n\\t\\"\\\\\\/"`), `"é\\n\\t\\"\\\\/"`);
+  same("control", again(`"\\u0001"`), `"\\u0001"`);
+  same("twice", again(`{"a":1,"a":2}`), `{"a":2}`);
+  chant (immortal bad of ["", "{", "[1,]", "{\"a\"}", "{\"a\":1,}", "01", "1.", "1e", "-", "\"abc", "\"\\x\"", "\"\\u12g4\"", "tru", "[1 2]", "1 2", "{a:1}", "\"a\nb\""]) {
+    holds(bad, again(bad).startsWith("the JSON is wrong at character"));
+  }
+  same("deep", again(range(150).map(_ => "[").join("") + range(150).map(_ => "]").join("")).length, 300);
+  holds("too deep", again(range(5000).map(_ => "[").join("")).includes("nested too deep"));
+  immortal doc = `{"people":[{"name":"Ada","age":36},{"name":"Bob"}],"odd name":{"x.y":7}}`;
+  same("path", at(doc, "$.people[0].name"), "\"Ada\"");
+  same("path from the end", at(doc, "$.people[-1].name"), "\"Bob\"");
+  same("path in quotes", at(doc, "$[\"odd name\"][\"x.y\"]"), "7");
+  same("path to nowhere", at(doc, "$.people[5].name"), "nothing");
+  same("path through words", at(doc, "$.people[0].name.first"), "nothing");
+  same("all", at("[1]", "$"), "[1]");
+  holds("no $", at(doc, "people").includes("starts with $"));
+  same("set", with_(`{"a":1}`, "$.b.c", "[2]"), `{"a":1,"b":{"c":[2]}}`);
+  same("set item", with_("[1,2,3]", "$[1]", "9"), "[1,9,3]");
+  same("add item", with_("[1]", "$[1]", "2"), "[1,2]");
+  same("no hole", with_("[1]", "$[4]", "2"), "[1]");
+}
+
+ritual jsonInSql() {
+  immortal s = fresh();
+  gives(s, `SELECT json_extract('{"a":[1,{"b":"x"}]}', '$.a[1].b')`, "x");
+  gives(s, `SELECT json_extract('{"a":[1,2]}', '$.a')`, "[1,2]");
+  gives(s, `SELECT json_extract('{"a":null}', '$.a') IS NULL, json_extract('{}', '$.a') IS NULL`, "true true");
+  gives(s, `SELECT json_type('{"a":1.5}', '$.a'), json_type('[]')`, "real array");
+  gives(s, `SELECT json_valid('[1'), json_valid('[1]')`, "false true");
+  gives(s, `SELECT json_length('[1,2,3]'), json_array_length('{"a":[1]}', '$.a')`, "3 1");
+  gives(s, `SELECT json_keys('{"b":1,"a":2}')`, `["b","a"]`);
+  gives(s, "SELECT json_array(1, 'a', NULL, TRUE, 1.5, DATE '2024-02-29')", `[1,"a",null,true,1.5,"2024-02-29"]`);
+  gives(s, "SELECT json_object('id', 1, 'name', 'Ada')", `{"id":1,"name":"Ada"}`);
+  gives(s, `SELECT json_set('{"a":1}', '$.a', 'two'), json_set('{"a":1}', '$.b', NULL)`, `{"a":"two"} {"a":1,"b":null}`);
+  fails(s, "SELECT json_object('a')", "needs a value for every name");
+  fails(s, "SELECT json_extract('{', '$')", "the JSON is wrong");
+  run(s, `CREATE TABLE logs (id INTEGER PRIMARY KEY, body TEXT CHECK (json_valid(body)));
+    INSERT INTO logs VALUES (1, '{"level":"info","ms":12}'), (2, '{"level":"error","ms":340}'), (3, '{"level":"info","ms":8}')`);
+  gives(s, "SELECT json_extract(body, '$.level') AS l, sum(CAST(json_extract(body, '$.ms') AS INTEGER)) FROM logs GROUP BY l ORDER BY l", "error 340|info 20");
+  fails(s, "INSERT INTO logs VALUES (4, 'no json')", "logs_body_check");
+}
+
+// ---- CSV ----
+
+ritual fields(s: words): words {
+  give readCsv(s, separatorOf(s)).map(r => r.map(f => f.quoted ? `<${f.text}>` : f.text).join("|")).join("/") salvage (f) { give f.text; };
+}
+
+ritual csv() {
+  same("csv", fields("a,b\n1,2\n"), "a|b/1|2");
+  same("csv without an end", fields("a,b\r\n1,2"), "a|b/1|2");
+  same("quotes", fields("a,b\n\"x, y\",\"say \"\"hi\"\"\"\n"), "a|b/<x, y>|<say \"hi\">");
+  same("lines", fields("a\n\"1\n2\"\n3"), "a/<1\n2>/3");
+  same("empty fields", fields("a,b,c\n,,\n1,,"), "a|b|c/||/1||");
+  same("empty lines", fields("a\n\n1\n\n"), "a/1");
+  same("semicolons", fields("a;b\n1,5;2"), "a|b/1,5|2");
+  same("tabs", fields("a\tb\n1\t2"), "a|b/1|2");
+  holds("open quote", fields("a\n\"x").includes("line 2 never ends"));
+  holds("behind a quote", fields("a\n\"x\"y").includes("behind a closing quote"));
+  same("write", [writeField("a", ","), writeField("a,b", ","), writeField("", ","), writeField("a\"b", ","), writeField(" a", ",")].join("/"), "a/\"a,b\"/\"\"/\"a\"\"b\"/\" a\"");
+  same("names", ["First Name (new)", "  id ", "2nd", "%", "Ünï"].map((n, i) => plainName(n, i)).join(" ").startsWith("first_name_new id _2nd column4"), yes);
+}
+
+ritual comesIn(s: Session, table: words, csv: words): words {
+  give `${importCsv(s, table, csv)}` salvage (f) { give f.text; };
+}
+ritual jsonIn(s: Session, table: words, j: words): words {
+  give `${importJson(s, table, j)}` salvage (f) { give f.text; };
+}
+
+ritual imports() {
+  immortal s = fresh();
+  same("import", comesIn(s, "people", "Name,Age,Height,Born,Member,Zip\nAda,36,1.7,1815-12-10,yes,01234\nBob,,1.82,1990-01-01,no,99999\n\"\",5,2,2000-02-29,true,00001\n"), "3");
+  gives(s, "SELECT * FROM people ORDER BY age", "Bob NULL 1.82 1990-01-01 false 99999| 5 2.0 2000-02-29 true 00001|Ada 36 1.7 1815-12-10 true 01234");
+  gives(s, "SELECT typeof(age), typeof(height), typeof(born), typeof(member), typeof(zip) FROM people LIMIT 1", "INTEGER REAL DATE BOOLEAN TEXT");
+  same("more of them", comesIn(s, "people", "age,name\n70,Cy\n"), "1");
+  gives(s, "SELECT count(*), max(age) FROM people", "4 70");
+  holds("no such column", comesIn(s, "people", "nope\n1\n").includes("nope"));
+  holds("a row too short", comesIn(s, "people", "name,age\nx\n").includes("row 1 has 1 fields"));
+  gives(s, "SELECT count(*) FROM people", "4");
+
+  // Either all rows or none, also if the table is new.
+  run(s, "CREATE TABLE ids (id INTEGER PRIMARY KEY)");
+  holds("twice the same", comesIn(s, "ids", "id\n" + range(150).map(i => `${i}`).join("\n") + "\n7\n").includes("ids"));
+  gives(s, "SELECT count(*) FROM ids", "0");
+  same("in a transaction", answer(s, "BEGIN"), "BEGIN 0");
+  same("in a transaction", comesIn(s, "ids", "id\n1\n2\n"), "2");
+  run(s, "ROLLBACK");
+  gives(s, "SELECT count(*) FROM ids", "0");
+
+  same("json", jsonIn(s, "things", `[{"id":1,"tags":["a"],"at":"2024-01-01"},{"id":2.5,"more":"1"}]`), "2");
+  gives(s, "SELECT * FROM things ORDER BY id", "1.0 [\"a\"] 2024-01-01 NULL|2.5 NULL NULL 1");
+  gives(s, "SELECT typeof(at), typeof(more) FROM things LIMIT 1 OFFSET 0", "DATE NULL");
+  holds("no list", jsonIn(s, "things", "{}").includes("only a list"));
+  holds("no object", jsonIn(s, "things", "[1]").includes("item 1"));
+}
+
+// ---- A database as SQL ----
+
+ritual dumps() {
+  immortal s = fresh();
+  run(s, `CREATE TABLE b (id INTEGER PRIMARY KEY, name TEXT NOT NULL DEFAULT 'it''s', at TIMESTAMP);
+    CREATE TABLE a (x INTEGER REFERENCES b (id) ON DELETE CASCADE, y REAL, "odd name" BOOLEAN, UNIQUE (x, y), CHECK (y > 0));
+    CREATE INDEX a_y ON a (y, x);
+    CREATE VIEW v AS SELECT b.name, sum(a.y) AS total FROM a JOIN b ON a.x = b.id GROUP BY b.name;
+    INSERT INTO b VALUES (1, 'one', TIMESTAMP '2024-01-02 03:04:05'), (2, 'two
+lines', NULL), (3, 'ünï', NULL);
+    INSERT INTO a SELECT 1 + i % 3, i * 0.1, i % 2 = 0 FROM generate_series(1, 250) AS g(i)`);
+  immortal first = dump(s) salvage (f) { doom f.text; };
+  immortal other = connect(openDatabase(newDisk()) salvage (f) { doom f.text; });
+  run(other, first);
+  immortal second = dump(other) salvage (f) { doom f.text; };
+  same("dump of a dump", second, first);
+  chant (immortal q of ["SELECT * FROM a ORDER BY x, y", "SELECT * FROM b ORDER BY id", "SELECT name, round(total, 6) FROM v ORDER BY name", "SHOW INDEXES"]) gives(other, q, answer(s, q));
+  fails(other, "INSERT INTO a VALUES (9, 1, TRUE)", "b");
+  fails(other, "INSERT INTO a VALUES (1, -1, TRUE)", "breaks the rule");
+}
+
+ritual shows() {
+  immortal s = fresh();
+  immortal r = (execute(s, "SELECT 1 AS id, 'a,b' AS name, NULL AS x, 2.0 AS y UNION ALL SELECT 20, '', 'q', 0.5", []) salvage (f) { doom f.text; })[0];
+  same("as csv", toCsv(r), "id,name,x,y\r\n1,\"a,b\",,2.0\r\n20,\"\",q,0.5\r\n");
+  same("as json", toJsonRows(r), `[\n  {"id": 1, "name": "a,b", "x": null, "y": 2.0},\n  {"id": 20, "name": "", "x": "q", "y": 0.5}\n]`);
+  same("as a grid", toGrid(r, 1), `┌────┬──────┬──────┬─────┐
+│ id │ name │ x    │   y │
+├────┼──────┼──────┼─────┤
+│  1 │ a,b  │ NULL │ 2.0 │
+└────┴──────┴──────┴─────┘
+2 rows, the first 1 are shown`);
+}
+
+json();
+jsonInSql();
+csv();
+imports();
+dumps();
+shows();
+finish("import and export");

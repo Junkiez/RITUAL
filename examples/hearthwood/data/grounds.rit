@@ -1,0 +1,49 @@
+// What one walks on. The number of a ground is its place in this list.
+
+reveal archetype Ground {
+  id: words,
+  name: words,
+  high: int,       // at its border, the higher one lies over the lower one
+  pace: number,    // how quickly one walks there
+  wet: thuth,      // one swims, and nothing can stand there
+  light: int, main: int, dark: int, // colors
+  grain: words,    // how it is painted
+  digs: words      // what one gets with a hoe, or ""
+}
+
+reveal immortal grounds: Ground[] = [];
+
+ritual ground(id: words, name: words, high: int, pace, light: int, main: int, dark: int, grain: words, digs: words): int {
+  immortal wet = grain === "water";
+  grounds.push(evoke Ground { id, name, high, pace, wet, light, main, dark, grain, digs });
+  give grounds.length - 1;
+}
+
+reveal immortal DEEP: int = ground("deep", "deep water", 0, 0.35, 0x3d6c9e, 0x2f5788, 0x274a78, "water", "");
+reveal immortal WATER: int = ground("water", "water", 1, 0.55, 0x6aa6c8, 0x4a86b4, 0x3d74a4, "water", "");
+reveal immortal SAND: int = ground("sand", "sand", 4, 0.9, 0xecd9a0, 0xdcc384, 0xc6a96c, "specks", "sand");
+reveal immortal GRASS: int = ground("grass", "grass", 9, 1, 0x86b555, 0x6f9f4a, 0x5b8a42, "blades", "");
+reveal immortal MOSS: int = ground("moss", "forest floor", 10, 1, 0x648a4a, 0x4f7641, 0x3f6239, "blades", "");
+reveal immortal DARK_MOSS: int = ground("dark_moss", "dark moss", 11, 0.95, 0x476454, 0x385147, 0x2b403d, "blades", "");
+reveal immortal DIRT: int = ground("dirt", "earth", 6, 1, 0xa07a54, 0x8a6645, 0x705038, "specks", "");
+reveal immortal PATH: int = ground("path", "a path", 7, 1.2, 0xbfa278, 0xa98b64, 0x8c7050, "pebbles", "");
+reveal immortal SNOW: int = ground("snow", "snow", 12, 0.85, 0xf6f8ff, 0xe4e9f6, 0xc8d2e8, "soft", "");
+reveal immortal ICE: int = ground("ice", "ice", 3, 1.1, 0xdaf2fa, 0xb6dcec, 0x92c0da, "cracks", "ice");
+reveal immortal GRAVEL: int = ground("gravel", "rocky ground", 8, 0.95, 0xa39caa, 0x8b8494, 0x6e6778, "pebbles", "");
+reveal immortal MUD: int = ground("mud", "mud", 5, 0.7, 0x6c6a4a, 0x57563f, 0x434634, "soft", "clay");
+reveal immortal DRY: int = ground("dry", "dry grass", 9, 1, 0xd2b765, 0xb99d52, 0x9c8044, "blades", "");
+reveal immortal CAVE: int = ground("cave", "cave floor", 6, 1, 0x5c5566, 0x4b4556, 0x3b3646, "specks", "");
+reveal immortal DEPTH: int = ground("depth", "black stone", 6, 1, 0x443c4e, 0x352f40, 0x282333, "cracks", "");
+reveal immortal BRICK: int = ground("brick", "old tiles", 13, 1.05, 0x75707e, 0x615b6c, 0x474252, "tiles", "");
+reveal immortal WOOD: int = ground("wood_floor", "wooden floor", 14, 1.1, 0xb98a5a, 0xa07447, 0x7c5636, "boards", "");
+reveal immortal STONE: int = ground("stone_floor", "stone floor", 14, 1.1, 0xa7a1ae, 0x918a99, 0x706979, "tiles", "");
+reveal immortal CARPET: int = ground("carpet", "a carpet", 15, 1.1, 0xc75a50, 0xa8403f, 0x7e2d35, "weave", "");
+reveal immortal FARM: int = ground("farm", "a field", 7, 0.9, 0x8a6240, 0x74502f, 0x583a24, "rows", "");
+reveal immortal WET_FARM: int = ground("wet_farm", "a watered field", 7, 0.9, 0x5e4230, 0x4a3324, 0x37251b, "rows", "");
+reveal immortal LAVA: int = ground("lava", "lava", 2, 0.4, 0xffc04a, 0xe8662a, 0xb83a22, "lava", "");
+reveal immortal ASH: int = ground("ash", "ashes", 8, 0.95, 0x6e6470, 0x584f5c, 0x433b48, "soft", "");
+
+reveal ritual groundCode(id: words): int { give grounds.findIndex(g => g.id === id); }
+
+// Whether plants grow there by themselves.
+reveal ritual isEarth(g: int): thuth { give g === GRASS || g === MOSS || g === DARK_MOSS || g === DIRT || g === DRY; }

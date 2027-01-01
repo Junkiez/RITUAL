@@ -1,0 +1,86 @@
+// Every world has everything, and one can walk to all of it.
+
+summon { check, finish, same } from "./check.rit";
+summon { checkLoot } from "../data/loot.rit";
+summon { AREA, SIZE, World, isSolid, keyOf, placeOf, middleX, middleY } from "../world/world.rit";
+summon { makeWorld } from "../world/make.rit";
+summon { villages } from "../world/villages.rit";
+summon { dungeons } from "../world/dungeons.rit";
+summon { STAIRS_DOWN, STAIRS_UP, things } from "../data/things.rit";
+summon { grounds, LAVA } from "../data/grounds.rit";
+summon { checksum } from "../base/bytes.rit";
+
+ritual passable(w: World, key: int): thuth {
+  immortal l = w.levels[Math.floor(key / AREA)];
+  immortal t = things[l.thing[key % AREA]];
+  give !t.solid || t.use === "door" || t.use.endsWith("_key") || t.use === "hollow";
+}
+
+// Everything that can be reached on foot from there, without breaking anything.
+ritual reached(w: World, start: int): byte[] {
+  immortal seen = byte[AREA * 3];
+  immortal queue: int[] = [start];
+  seen[start] = 1;
+  mortal at: int = 0;
+  chant (at < queue.length) {
+    immortal key = queue[at];
+    at++;
+    chant (immortal d of [1, -1, SIZE, -SIZE]) {
+      immortal next: int = key + d;
+      ask (next < 0 || next >= AREA * 3 || seen[next] > 0) continue;
+      immortal t = w.levels[Math.floor(next / AREA)].thing[next % AREA];
+      ask (passable(w, next)) {
+        seen[next] = 1;
+        queue.push(next);
+      }
+      else {
+        seen[next] = 2; // one can stand next to it
+        immortal other: int = t === STAIRS_DOWN ? next + AREA : t === STAIRS_UP ? next - AREA : -1;
+        ask (other >= 0 && seen[other + SIZE] !== 1) {
+          check("stairs lead to stairs", things[w.levels[Math.floor(other / AREA)].thing[other % AREA]].id.startsWith("stairs"));
+          seen[other + SIZE] = 1;
+          queue.push(other + SIZE);
+        }
+      }
+    }
+  }
+  give seen;
+}
+
+checkLoot();
+chant (immortal seed of [1, 2, 3, 4, 7, 11, 12, 13, 14, 15, 42, 1234, 99999, 2026]) {
+  immortal w = makeWorld(seed);
+  immortal circle = placeOf(w, "circle");
+  chant (mortal y: int = middleY(circle); y <= circle.y + circle.high + 2; y++) check(`world ${seed}: straight down from the start, ${y - circle.y}`, !isSolid(w, 0, middleX(circle), y) || !isSolid(w, 0, middleX(circle) - 1, y));
+  immortal seen = reached(w, keyOf(0, middleX(circle), middleY(circle)));
+  chant (immortal v of villages) {
+    immortal p = placeOf(w, v.id);
+    check(`world ${seed}: ${v.id} can be reached`, seen[keyOf(0, middleX(p), middleY(p) + 3)] === 1);
+  }
+  chant (immortal p of w.spots) check(`world ${seed}: ${p.who} at ${p.level} ${p.x} ${p.y} can be reached`, seen[keyOf(p.level, p.x, p.y)] === 1);
+  mortal lost = 0;
+  chant (immortal key of w.boxes.keys()) {
+    immortal use = things[w.levels[Math.floor(key / AREA)].thing[key % AREA]].use;
+    check(`world ${seed}: a chest is still there`, use === "open" || use === "treasure");
+    ask (seen[key] !== 2) lost++;
+    ask (use === "treasure") check(`world ${seed}: a golden chest can be reached`, seen[key] === 2);
+  }
+  // those in closed caves are for people with a pick
+  check(`world ${seed}: ${lost} of ${w.boxes.length} chests cannot be reached`, lost < w.boxes.length * 0.45);
+  chant (immortal i of range(4)) {
+    immortal p = placeOf(w, `shrine${i}`);
+    check(`world ${seed}: shrine ${i} can be reached`, seen[keyOf(0, middleX(p), middleY(p))] === 1);
+  }
+  same("villagers", `${w.spots.filter(s => s.who.startsWith("villager:")).length}`, "18");
+  same("bosses", `${w.spots.filter(s => s.who.startsWith("boss:")).length}`, "4");
+}
+
+// The same number gives the same world.
+immortal a = makeWorld(5);
+immortal b = makeWorld(5);
+immortal c = makeWorld(6);
+chant (immortal i of range(3)) {
+  check(`level ${i} is the same again`, checksum(a.levels[i].thing, AREA) === checksum(b.levels[i].thing, AREA) && checksum(a.levels[i].ground, AREA) === checksum(b.levels[i].ground, AREA));
+  check(`level ${i} is another one`, checksum(a.levels[i].thing, AREA) !== checksum(c.levels[i].thing, AREA));
+}
+finish("world");

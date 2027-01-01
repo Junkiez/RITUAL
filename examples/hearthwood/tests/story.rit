@@ -1,0 +1,220 @@
+// Whether everything can be had, whether the story can be finished, and whether saving keeps all of it.
+
+summon { check, finish, same } from "./check.rit";
+summon { items, itemOf } from "../data/items.rit";
+summon { recipes } from "../data/recipes.rit";
+summon { quests } from "../data/quests.rit";
+summon { beasts } from "../data/beasts.rit";
+summon { villagers } from "../data/people.rit";
+summon { things } from "../data/things.rit";
+summon { grounds } from "../data/grounds.rit";
+summon { allLoot } from "../data/loot.rit";
+summon { dropsOf } from "../data/drops.rit";
+summon { isThing, thingArt } from "../art/things.rit";
+summon { beastArt } from "../art/looks.rit";
+summon { itemArt } from "../ui/kit.rit";
+summon { newInput } from "./hands.rit";
+summon { Slot, keyOf, middleX, middleY, placeOf } from "../world/world.rit";
+summon { Game, Player, emptySlot, flag, setFlag, skill, learn } from "../play/state.rit";
+summon { newGame, advance, sleepUntilMorning } from "../play/game.rit";
+summon { accept, allReached, complete, count, finished, offers, stateOf } from "../play/quests.rit";
+summon { countOf, gain, missing, roomFor, stow, take } from "../play/bag.rit";
+summon { use } from "../play/hero.rit";
+summon { hurtMob } from "../play/fight.rit";
+summon { newMob } from "../play/state.rit";
+summon { load, save, summaryOf } from "../play/save.rit";
+summon { costs, craft, worth } from "../ui/menus.rit";
+
+// ---- Where every item comes from ----
+
+immortal one = newGame(3);
+
+immortal have: tome<words, thuth> = {};
+chant (immortal b of beasts.values()) chant (immortal d of b.drops) have[d.item] = yes;
+chant (immortal t of things) {
+  chant (immortal d of t.drops) have[d.item] = yes;
+  ask (t.takes !== "") have[t.takes] = have.has(t.takes);
+  ask (t.use === "harvest") have[t.id.split("_")[0]] = yes;
+}
+chant (immortal x of grounds) ask (x.digs !== "") have[x.digs] = yes;
+chant (immortal x of allLoot()) have[x] = yes;
+chant (immortal v of villagers.values()) chant (immortal x of v.sells) have[x] = yes;
+chant (immortal q of quests) chant (immortal d of dropsOf(q.gives)) have[d.item] = yes;
+chant (immortal x of ["fish", "trout", "ice_fish", "moon_fish", "berries", "honey", "egg", "milk", "old_book", "lute", "lost_ring", "coin"]) have[x] = yes;
+mortal more = yes;
+chant (more) {
+  more = no;
+  chant (immortal r of recipes) ask (!have.get(r.gives, no) && r.needs.every(n => have.get(n.item, no))) {
+    have[r.gives] = yes;
+    more = yes;
+  }
+}
+chant (immortal id of items.keys()) check(`${id} cannot be had anywhere`, have.get(id, no));
+chant (immortal r of recipes) check(`${r.gives} can only be made at ${r.at}, which nobody can build`, r.at === "" || have.get(r.at, no));
+
+// nobody gets rich by buying and selling, or by buying, crafting and selling
+chant (immortal i of items.values()) ask (i.price > 0) check(`${i.id} sells for more than it costs`, worth(i.id) < costs(one, i.id) || i.price === 1);
+chant (immortal r of recipes) {
+  immortal sold = r.needs.every(n => villagers.values().some(v => v.sells.includes(n.item)));
+  immortal paid = r.needs.reduce((all, n) => all + n.count * costs(one, n.item), 0);
+  ask (sold) check(`${r.gives}: bought for ${paid}, sold for ${worth(r.gives) * r.count}`, worth(r.gives) * r.count <= paid);
+}
+
+// everything has a picture
+chant (immortal id of items.keys()) check(`${id} has a picture`, itemArt(id).pixels.length > 0);
+chant (immortal id of beasts.keys()) chant (immortal way of range(4)) check(`${id} has a picture`, beastArt(id, way, 1).pixels.length > 0);
+
+// ---- The whole story ----
+
+// Plays every quest to its end, in the order in which people offer them.
+ritual story(g: Game) {
+  mortal round = 0;
+  chant (round < 40 && quests.some(q => stateOf(g, q.id) !== "done")) {
+    round++;
+    chant (immortal who of villagers.keys()) chant (immortal q of offers(g, who)) {
+      accept(g, q);
+      check(`${q.id} is not over at once`, !allReached(g, q) || q.goals.every(o => o.kind === "make" || o.kind === "have" || o.kind === "bring" || o.kind === "do"));
+      chant (immortal goal of q.goals) {
+        divine (goal.kind) {
+          "bring", "have" => {
+            immortal lacks: int = goal.count - countOf(g.player.bag, goal.what);
+            ask (lacks > 0 && !goal.what.startsWith("ember_")) gain(g, goal.what, lacks);
+            // the Embers come from those who guard them
+            ask (goal.what.startsWith("ember_")) fell(g, goal.what === "ember_barrow" ? "barrow_king" : goal.what === "ember_frost" ? "frost_warden" : "sand_worm", goal.what);
+          }
+          "kill" => chant (immortal _ of range(goal.count)) fell(g, goal.what, "");
+          "make" => {
+            immortal r = recipes[recipes.findIndex(x => x.gives === goal.what)];
+            chant (immortal n of r.needs) gain(g, n.item, n.count);
+            check(`${goal.what} can be made`, craft(g, r, [r.at]));
+          }
+          "reach" => count(g, "reach", goal.what, 1);
+          "talk" => count(g, "talk", goal.what, 1);
+          else => {
+            immortal p = placeOf(g.world, "hearthwood");
+            // somebody walks up to the Hearth
+            chant (mortal y: int = p.y; y < p.y + p.high; y++) chant (mortal x: int = p.x; x < p.x + p.wide; x++) {
+              ask (things[g.world.levels[0].thing[y * 384 + x]].use === "hearth" && flag(g, "hearth") === 0) use(g, x, y);
+            }
+          }
+        }
+      }
+      check(`${q.id} can be done`, allReached(g, q));
+      check(`${q.taker} hears of ${q.id}`, finished(g, q.taker).some(o => o.id === q.id));
+      immortal coins = g.player.coins;
+      complete(g, q);
+      check(`${q.id} is done, and paid for`, stateOf(g, q.id) === "done" && g.player.coins >= coins);
+      // nobody can carry everything
+      chant (immortal s of g.player.bag) ask (itemOf(s.item).kind !== "key") {
+        s.item = "";
+        s.count = 0;
+      }
+    }
+  }
+}
+
+ritual fell(g: Game, kind: words, leaves: words) {
+  immortal m = newMob(g, kind, g.player.level, g.player.x + 10, g.player.y, -1);
+  g.mobs = [m];
+  chant (m.health > 0) hurtMob(g, m, 50, g.player.x, g.player.y, 0, "iron_sword");
+  g.mobs = [];
+  ask (leaves !== "") {
+    immortal at = g.loose.findIndex(l => l.item === leaves);
+    check(`${kind} leaves ${leaves}`, at >= 0);
+    ask (at >= 0) gain(g, leaves, 1);
+  }
+  g.loose = [];
+}
+
+story(one);
+chant (immortal q of quests) same(q.id, stateOf(one, q.id), "done");
+check("the Hearth burns", flag(one, "hearth") === 1);
+check("and the Hollow King has fallen", flag(one, "won_hollow_king") === 1);
+
+// ---- The bag ----
+
+immortal g = newGame(4);
+immortal bag = g.player.bag;
+same("nothing is left over", `${stow(bag, "log", 250)}`, "0");
+same("three slots", `${bag.filter(s => s.item === "log").length}`, "3");
+same("250 logs", `${countOf(bag, "log")}`, "250");
+check("take 120", take(bag, "log", 120));
+check("not 200 more", !take(bag, "log", 200));
+same("130 logs", `${countOf(bag, "log")}`, "130");
+immortal room = roomFor(bag, "stone");
+same("as many as fit", `${stow(bag, "stone", room + 7)}`, "7");
+same("and none more", `${roomFor(bag, "stone")}`, "0");
+gain(g, "iron_sword", 1);
+check("what does not fit lies on the ground", g.loose.some(l => l.item === "iron_sword"));
+
+// ---- Skills ----
+
+learn(g, "Mining", 19);
+same("not yet", `${skill(g.player, "Mining")}`, "0");
+learn(g, "Mining", 1);
+same("the first level", `${skill(g.player, "Mining")}`, "1");
+
+// ---- Saving ----
+
+ritual short(n: number): number { give Math.round(n * 100) / 100; }
+ritual slots(list: Slot[]): words { give list.map(s => `${s.item}*${s.count}`).join(" "); }
+ritual numbers(t: tome<words, number>): words { give t.keys().map(k => `${k}=${short(t.get(k, -1))}`).join(" "); }
+ritual texts(t: tome<words, words>): words { give t.keys().map(k => `${k}=${t.get(k, "")}`).join(" "); }
+ritual about(p: Player): words {
+  give `${short(p.x)} ${short(p.y)} ${p.level} ${short(p.health)} ${p.most} ${short(p.food)} ${p.coins} ${p.hand} ${p.bedX} ${p.bedY} ${p.bedLevel} ${numbers(p.skills)} ${numbers(p.effects)} ${slots(p.bag)} ${slots(p.worn)}`;
+}
+ritual boxes(g: Game): words { give g.world.boxes.keys().filter(k => g.world.changed.has(k)).map(k => `${k}: ${slots(g.world.boxes[k])}`).join("; "); }
+ritual signs(g: Game): words { give g.world.signs.keys().map(k => `${k}=${g.world.signs.get(k, "")}`).join(" "); }
+
+ritual alike(name: words, a: Game, b: Game) {
+  same(`${name}: the player`, about(b.player), about(a.player));
+  same(`${name}: quests`, texts(b.quests) + numbers(b.progress) + numbers(b.made), texts(a.quests) + numbers(a.progress) + numbers(a.made));
+  same(`${name}: kills`, numbers(b.kills), numbers(a.kills));
+  same(`${name}: flags`, numbers(b.flags), numbers(a.flags));
+  same(`${name}: chests`, boxes(b), boxes(a));
+  same(`${name}: signs`, signs(b), signs(a));
+  same(`${name}: clock`, `${short(b.clock)}`, `${short(a.clock)}`);
+  mortal other = 0;
+  chant (immortal l of range(3)) {
+    immortal x = a.world.levels[l];
+    immortal y = b.world.levels[l];
+    chant (immortal i of range(x.thing.length)) ask (x.thing[i] !== y.thing[i] || x.state[i] !== y.state[i] || x.ground[i] !== y.ground[i] || x.seen[i] !== y.seen[i]) other++;
+  }
+  same(`${name}: different tiles`, `${other}`, "0");
+}
+
+ritual again(name: words, a: Game) {
+  immortal bytes = save(a);
+  immortal b = load(bytes) salvage (why) {
+    check(`${name}: ${why}`, no);
+    give;
+  };
+  alike(name, a, b);
+  // and once more, it is byte by byte the same
+  immortal second = save(b);
+  check(`${name}: saved again it is the same`, second.length === bytes.length && range(bytes.length).every(i => second[i] === bytes[i]));
+  immortal s = summaryOf(bytes) salvage (why) { check(why, no); give; };
+  check(`${name}: the summary knows the day`, s.day >= 1);
+}
+
+one.world.signs[4711] = "My house, ünd nöt yours";
+again("a full story", one);
+immortal i = newInput();
+chant (immortal _ of range(600)) advance(g, i, 0, 0, 1 / 60);
+again("after ten seconds", g);
+sleepUntilMorning(g);
+again("the next morning", g);
+
+// A file that something happened to is noticed, and never read halfway.
+immortal good = save(g);
+chant (immortal at of [0, 3, 40, good.length / 2 | 0, good.length - 1]) {
+  immortal bad = good.slice(0, good.length);
+  bad[at] = (bad[at] + 1) % 256;
+  check(`a wrong byte at ${at} of ${good.length} is noticed`, whyNot(bad) !== "");
+}
+ritual whyNot(b: byte[]): words {
+  immortal g = load(b) salvage (why) { give why; };
+  give g.time < 0 ? "?" : "";
+}
+
+finish("story");

@@ -1,0 +1,19 @@
+// The little that the tests share.
+
+archetype Count { good: int, bad: int }
+immortal count = evoke Count { good: 0, bad: 0 };
+
+reveal ritual check(what: words, right: thuth) {
+  ask (right) count.good++;
+  else {
+    count.bad++;
+    tell("WRONG:", what);
+  }
+}
+reveal ritual same(what: words, is: words, wanted: words) { check(`${what}: ${is} instead of ${wanted}`, is === wanted); }
+
+// The last thing a suite does.
+reveal ritual finish(name: words) {
+  ask (count.bad > 0) doom `${name}: ${count.bad} of ${count.good + count.bad} checks failed`;
+  tell(`${name}: ${count.good} checks passed`);
+}

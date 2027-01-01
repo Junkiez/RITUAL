@@ -1,0 +1,28 @@
+// Files that are there, and everything that can go wrong with them. native_test.go prepares
+// the folder, and compares what a native program does in it with what the host does.
+
+summon ritual read(path: words): words falters words;
+summon ritual write(path: words, data: words) falters words;
+summon ritual erase(path: words) falters words;
+summon ritual list(path: words): words[] falters words;
+
+ritual show(path: words): words { give (read(path) salvage (why) { give "! " + why; }).split("\n").join("|"); }
+ritual put(path: words, data: words): words { write(path, data) salvage (why) { give "! " + why; }; give "wrote " + path; }
+ritual gone(path: words): words { erase(path) salvage (why) { give "! " + why; }; give "erased " + path; }
+ritual names(path: words): words { give (list(path) salvage (why) { give "! " + why; }).join(" "); }
+
+immortal paths = [
+  "a.txt", "/a.txt", "./a.txt", "sub/../a.txt", "../../a.txt", "sub//b.txt", "sub/b.txt/", "sub", "", ".", "..", "/", "none", "none/x", "a.txt/x", "sub/b.txt/x/y",
+  "a\\b", "C:/x", "a:b", "what?", "\u0001", "\u0000", "a\u0000b", "dot.", "space ", "sub./b.txt", "...", "NUL", "nul.txt", "sub/COM1", "com1.txt", "COM", "CONIN$", "Привіт ☕.txt",
+  "\ud83d", "empty.txt", "latin.txt", "large.bin", "half.txt", "link/secret.txt", "link", "bom.txt"
+];
+chant (immortal p := paths) tell("read " + p + ": " + show(p));
+chant (immortal p := paths) tell("list " + p + ": " + names(p));
+chant (immortal p := paths) { ask (p != "large.bin") { tell("erase? " + p + ": " + (p.includes("txt") || p.includes("bin") ? "-" : gone(p))); } }
+
+tell(put("new.txt", "one\ntwo ☕🔥"), show("new.txt"));
+tell(put("new.txt", ""), show("new.txt"), names("."));
+tell(put("deep/er/and/deeper.txt", "x"), show("deep/er/and/deeper.txt"), names("deep"), names("deep/er"));
+chant (immortal p := ["sub", ".", "a.txt/x", "new.txt/x/y", "link/x.txt", "NUL", "a?b", "x/", "x/y"]) tell(put(p, "x"));
+tell(put("🔥.txt", "\ud83d"), show("🔥.txt"), names("/"));
+tell(gone("new.txt"), gone("new.txt"), gone("deep"), gone("deep/er/and/deeper.txt"), names("deep/er/and"), names("."));

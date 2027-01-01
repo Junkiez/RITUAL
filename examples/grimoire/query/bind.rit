@@ -1,0 +1,1330 @@
+// Turns SQL into a plan: finds out what every name means, checks all types, and lets joins.rit
+// decide how to get at the rows.
+
+summon { Fault, Trouble, fail, failAt } from "../base/fault.rit";
+summon { hint } from "../base/text.rit";
+summon { Type, Value, cast, holds, isNothing, isNumeric, nothing, text, truth, typeName, whole } from "../base/values.rit";
+summon {
+  Apply, Body, Bound, Case, Column, Cte, Edge, Exists, Expr, InList, InQuery, Item, JoinKind, JoinRef, Literal, Match, Order, Query, Rows, Select, SeriesRef, SetKind, SetOp,
+  Source, TableRef, Window
+} from "../sql/tree.rit";
+summon { showExpr } from "../sql/show.rit";
+summon { aggregates, exprsIn, hasAggregate, hasQuery, hasWindow, splitExpr } from "../sql/walk.rit";
+summon { treeOf } from "../store/btree.rit";
+summon { Table } from "./catalog.rit";
+summon { isSteady } from "./functions.rit";
+summon { Cond, Planned, Planner, Rel, access, attach, differentIn, filtered, joinAll, joinRels, maskOf, ordered, slotsIn, split } from "./joins.rit";
+summon {
+  Agg, Aggregation, Among, Apart, Both, Bx, Calc, Call, Choice, Coalesce, Combined, Compare, Convert, Days, Derived, Distinct, Either, Filter, Fits, Fresh, FromShared, Grouped,
+  Join_, Key, Kind, Known, Limited, Listed, Math_, Missing, Named, Negate, Node, Not, Outer, Part_, Pattern, Project, Series, Set_, Shared, Single, Slot, Sorted, Sub, SubAmong,
+  SubExists, SubQuery, Test, Truly, Unlike, WindowCall, Windowed, partsOf, signature
+} from "./plan.rit";
+summon { newRun, valueOf } from "./run.rit";
+summon { Binder, Col, Env, Grouping, Level, Scope, Windows, addAggregate, afterGroups, lookUp, newLevel, newScope, slot } from "./scope.rit";
+summon { Fn, allNames, signatureOf, typeFor } from "./signatures.rit";
+
+immortal nowhere: Value[] = [];
+immortal noValues: Bx[] = [];
+immortal noConds: Cond[] = [];
+
+// ---- Types ----
+
+// Works out what does not depend on any row.
+ritual fold(b: Binder, x: Bx): Bx {
+  immortal parts = partsOf(x);
+  ask (parts.length === 0 || x is SubAmong || !parts.every(p => p is Known)) give x;
+  ask (x is Call) ask (!isSteady(x.fn)) give x;
+  // what goes wrong now would only go wrong for rows that may not exist
+  immortal value = valueOf(x, nowhere, newRun(b.txn)) salvage void;
+  ask (value === void) give x;
+  give evoke Known { type: x.type, value };
+}
+
+ritual constant(value: Value): Bx { give evoke Known { type: value.type, value }; }
+
+// Words in SQL stand for a date or a number if that is needed.
+ritual coerce(x: Bx, to: Type, place): Bx falters Fault {
+  ask (x is Known && to !== Type.Nothing && x.type === Type.Text && to !== Type.Text) {
+    immortal value = cast(x.value, to) salvage (f) {
+      failAt(f.kind, f.text, place);
+      doom "never";
+    };
+    give constant(value);
+  }
+  give x;
+}
+
+ritual isTime(t: Type): thuth { give t === Type.Date || t === Type.Moment; }
+
+// The type that both can have, or a fault.
+ritual common(a: Type, b: Type, place): Type falters Fault {
+  ask (a === b || b === Type.Nothing) give a;
+  ask (a === Type.Nothing) give b;
+  ask (isNumeric(a) && isNumeric(b)) give Type.Real;
+  ask (isTime(a) && isTime(b)) give Type.Moment;
+  failAt(Trouble.Mismatch, `${typeName(a)} and ${typeName(b)} do not go together; CAST can change one of them`, place);
+  give a;
+}
+
+ritual converted(b: Binder, x: Bx, to: Type, place): Bx falters Fault {
+  immortal y = coerce(x, to, place);
+  give y.type === to || y.type === Type.Nothing || to === Type.Nothing ? y : fold(b, evoke Convert { type: to, x: y });
+}
+
+// Brings all to one type, which is that of the first one afterwards.
+ritual together(b: Binder, xs: Bx[], places: number[]): Type falters Fault {
+  mortal type = Type.Nothing;
+  // words may still become something else, so they come last
+  chant (immortal i, x of xs) ask (!(x is Known && x.type === Type.Text)) type = common(type, x.type, places[i]);
+  ask (type === Type.Nothing) chant (immortal x of xs) ask (x.type === Type.Text) type = Type.Text;
+  chant (immortal i := range(xs.length)) xs[i] = converted(b, xs[i], type, places[i]);
+  give type;
+}
+
+ritual test(b: Binder, op: Compare, l: Bx, r: Bx, place): Bx falters Fault {
+  immortal x = coerce(l, r.type, place);
+  immortal y = coerce(r, l.type, place);
+  common(x.type, y.type, place);
+  give fold(b, evoke Test { type: Type.Truth, op, l: x, r: y });
+}
+
+ritual needTruth(x: Bx, what: words, place) falters Fault {
+  ask (x.type !== Type.Truth && x.type !== Type.Nothing) failAt(Trouble.Mismatch, `${what} needs TRUE or FALSE, and not a ${typeName(x.type)}`, place);
+}
+
+reveal ritual bindCond(b: Binder, s: Scope, e: Expr, env: Env?, what: words): Bx falters Fault {
+  immortal x = bindExpr(b, s, e, env);
+  needTruth(x, what, e.place);
+  give x;
+}
+
+// A value for a column of a table.
+reveal ritual bindInto(b: Binder, s: Scope, e: Expr, to: Type, env: Env?, column: words): Bx falters Fault {
+  give into(b, bindExpr(b, s, e, env), to, e.place, column);
+}
+reveal ritual into(b: Binder, x: Bx, to: Type, place, column: words): Bx falters Fault {
+  immortal y = coerce(x, to, place);
+  immortal from = y.type;
+  ask (from === to || from === Type.Nothing) give y;
+  ask (!(isNumeric(from) && isNumeric(to)) && !(from === Type.Date && to === Type.Moment) && from !== Type.Text) {
+    failAt(Trouble.Mismatch, `"${column}" is ${typeName(to)}, and this is ${typeName(from)}`, place);
+  }
+  give fold(b, evoke Fits { type: to, x: y });
+}
+
+// ---- Values ----
+
+ritual binary(b: Binder, op: words, l: Bx, r: Bx, place): Bx falters Fault {
+  divine (op) {
+    "AND", "OR" => {
+      needTruth(l, op, place);
+      needTruth(r, op, place);
+      ask (op === "OR") give fold(b, evoke Either { type: Type.Truth, l, r });
+      ask (l is Known) ask (holds(l.value)) give r;
+      ask (r is Known) ask (holds(r.value)) give l;
+      give fold(b, evoke Both { type: Type.Truth, l, r });
+    }
+    "||" => give fold(b, evoke Join_ { type: Type.Text, l, r });
+    "=" => give test(b, Compare.Same, l, r, place);
+    "<>" => give test(b, Compare.Other, l, r, place);
+    "<" => give test(b, Compare.Less, l, r, place);
+    "<=" => give test(b, Compare.LessSame, l, r, place);
+    ">" => give test(b, Compare.More, l, r, place);
+    ">=" => give test(b, Compare.MoreSame, l, r, place);
+    else => { }
+  }
+  immortal minus = op === "-";
+  ask (isTime(l.type) && (minus || op === "+")) {
+    immortal y = minus ? coerce(r, l.type, place) : r;
+    ask (minus && isTime(y.type)) {
+      immortal days = l.type === Type.Date && y.type === Type.Date;
+      give fold(b, evoke Apart { type: days ? Type.Whole : Type.Real, l, r: y });
+    }
+    ask (isNumeric(y.type) || y.type === Type.Nothing) give fold(b, evoke Days { type: l.type, l, r: y, minus });
+  }
+  ask (op === "+" && isTime(r.type) && isNumeric(l.type)) give fold(b, evoke Days { type: r.type, l: r, r: l, minus: no });
+  immortal x = isNumeric(r.type) ? coerce(l, r.type, place) : l;
+  immortal y = isNumeric(l.type) ? coerce(r, l.type, place) : r;
+  chant (immortal one of [x, y]) ask (!isNumeric(one.type) && one.type !== Type.Nothing) {
+    failAt(Trouble.Mismatch, `${op} needs numbers, and not a ${typeName(one.type)}${one.type === Type.Text ? "; || puts words together" : ""}`, place);
+  }
+  immortal type = x.type === Type.Real || y.type === Type.Real ? Type.Real : x.type === Type.Nothing ? y.type : x.type;
+  immortal math = op === "+" ? Math_.Add : minus ? Math_.Subtract : op === "*" ? Math_.Multiply : op === "/" ? Math_.Divide : Math_.Rest;
+  give fold(b, evoke Calc { type, op: math, l: x, r: y });
+}
+
+ritual negated(b: Binder, x: Bx, not: thuth): Bx { give not ? fold(b, evoke Not { type: Type.Truth, x }) : x; }
+
+// If GROUP BY has a value like this one, it is that key.
+ritual asKey(b: Binder, s: Scope, g: Grouping, e: Expr, env: Env?): Bx? {
+  ask (e is Literal || e is Column || e is Param || g.keys.every(k => k is Slot)) give void;
+  ask (hasQuery(e) || hasAggregate(e) || hasWindow(e)) give void;
+  s.grouping = void;
+  immortal x = bindExpr(b, s, e, env) salvage void;
+  s.grouping = g;
+  ask (x === void) give void;
+  else {
+    immortal i = g.signs.indexOf(signature(x));
+    ask (i < 0) give void;
+    give slot(x.type, i, showExpr(e));
+  }
+}
+summon { Param } from "../sql/tree.rit";
+
+reveal ritual bindExpr(b: Binder, s: Scope, e: Expr, env: Env?): Bx falters Fault {
+  ask (immortal g := s.grouping) ask (immortal k := asKey(b, s, g, e, env)) give k;
+  immortal place = e.place;
+  divine (e) {
+    Literal x => give constant(x.value);
+    Column x => give lookUp(s, x);
+    Param x => {
+      ask (x.index < 1 || x.index > b.params.length) failAt(Trouble.State, `there is no value for the parameter ${x.name === "" ? `${x.index}` : x.name}`, place);
+      give constant(b.params[x.index - 1]);
+    }
+    Unary x => {
+      immortal y = bindExpr(b, s, x.x, env);
+      ask (x.op === "NOT") {
+        needTruth(y, "NOT", place);
+        give negated(b, y, yes);
+      }
+      ask (!isNumeric(y.type) && y.type !== Type.Nothing) failAt(Trouble.Mismatch, `- needs a number, and not a ${typeName(y.type)}`, place);
+      give fold(b, evoke Negate { type: y.type, x: y });
+    }
+    Binary x => give binary(b, x.op, bindExpr(b, s, x.l, env), bindExpr(b, s, x.r, env), place);
+    IsNull x => give fold(b, evoke Missing { type: Type.Truth, x: bindExpr(b, s, x.x, env), not: x.not });
+    IsTruth x => give fold(b, evoke Truly { type: Type.Truth, x: bindCond(b, s, x.x, env, "IS TRUE"), wanted: x.wanted, not: x.not });
+    Differs x => {
+      immortal l = bindExpr(b, s, x.l, env);
+      immortal r = bindExpr(b, s, x.r, env);
+      immortal l2 = coerce(l, r.type, place);
+      immortal r2 = coerce(r, l.type, place);
+      common(l2.type, r2.type, place);
+      give fold(b, evoke Unlike { type: Type.Truth, l: l2, r: r2, not: x.not });
+    }
+    Between x => {
+      immortal y = bindExpr(b, s, x.x, env);
+      immortal low = test(b, Compare.MoreSame, y, bindExpr(b, s, x.low, env), place);
+      immortal high = test(b, Compare.LessSame, y, bindExpr(b, s, x.high, env), place);
+      give negated(b, binary(b, "AND", low, high, place), x.not);
+    }
+    InList x => give inList(b, s, x, env);
+    InQuery x => {
+      immortal sub = bindSub(b, s, x.query, env);
+      immortal y = coerce(bindExpr(b, s, x.x, env), oneColumn(sub, place), place);
+      common(y.type, oneColumn(sub, place), place);
+      give evoke SubAmong { type: Type.Truth, x: y, sub: sub.sub, not: x.not };
+    }
+    Match x => give matching(b, s, x, env);
+    Exists x => give evoke SubExists { type: Type.Truth, sub: bindSub(b, s, x.query, env).sub };
+    Scalar x => {
+      immortal sub = bindSub(b, s, x.query, env);
+      give evoke SubQuery { type: oneColumn(sub, place), sub: sub.sub };
+    }
+    Case x => give choice(b, s, x, env);
+    Cast x => give converted(b, bindExpr(b, s, x.x, env), x.to, place);
+    Apply x => give apply(b, s, x, env);
+  }
+}
+
+ritual inList(b: Binder, s: Scope, e: InList, env: Env?): Bx falters Fault {
+  immortal x = bindExpr(b, s, e.x, env);
+  immortal list: Bx[] = [];
+  chant (immortal one of e.list) {
+    immortal y = coerce(bindExpr(b, s, one, env), x.type, one.place);
+    common(x.type, y.type, one.place);
+    list.push(y);
+  }
+  immortal known = list.every(y => y is Known);
+  give fold(b, evoke Among { type: Type.Truth, x, list, not: e.not, set: {}, ready: no, constant: known, hole: no });
+}
+
+ritual matching(b: Binder, s: Scope, e: Match, env: Env?): Bx falters Fault {
+  immortal x = bindExpr(b, s, e.x, env);
+  immortal pattern = bindExpr(b, s, e.pattern, env);
+  chant (immortal one of [x, pattern]) ask (one.type !== Type.Text && one.type !== Type.Nothing) {
+    failAt(Trouble.Mismatch, `${e.how} needs TEXT, and not a ${typeName(one.type)}`, e.place);
+  }
+  mortal escape = "";
+  ask (immortal y := e.escape) {
+    immortal z = bindExpr(b, s, y, env);
+    ask (z is Known && z.type === Type.Text) escape = z.value.text;
+    ask (escape.length !== 1) failAt(Trouble.Syntax, "behind ESCAPE there has to be one character", e.place);
+  }
+  give fold(b, evoke Pattern { type: Type.Truth, how: e.how, x, pattern, escape, not: e.not, known: "", pieces: [], regex: void });
+}
+
+ritual choice(b: Binder, s: Scope, e: Case, env: Env?): Bx falters Fault {
+  immortal conds: Bx[] = [];
+  immortal thens: Bx[] = [];
+  immortal places: number[] = [];
+  immortal of_ = e.of_;
+  immortal x = of_ === void ? constant(nothing) : bindExpr(b, s, of_, env);
+  chant (immortal w of e.whens) {
+    ask (of_ === void) conds.push(bindCond(b, s, w.cond, env, "WHEN"));
+    else conds.push(test(b, Compare.Same, x, bindExpr(b, s, w.cond, env), w.cond.place));
+    thens.push(bindExpr(b, s, w.then, env));
+    places.push(w.then.place);
+  }
+  immortal other = e.other;
+  thens.push(other === void ? constant(nothing) : bindExpr(b, s, other, env));
+  places.push(other === void ? e.place : other.place);
+  immortal type = together(b, thens, places);
+  immortal last = thens.pop();
+  give fold(b, evoke Choice { type, conds, thens, other: last });
+}
+
+// ---- Functions ----
+
+ritual apply(b: Binder, s: Scope, e: Apply, env: Env?): Bx falters Fault {
+  immortal isAggregate = aggregates.includes(e.name);
+  ask (immortal w := e.over) give window(b, s, e, w, env);
+  ask (isAggregate) {
+    immortal g = s.grouping;
+    ask (g === void) failAt(Trouble.Syntax, `the aggregate ${e.name} cannot stand here`, e.place);
+    else {
+      // inside of it, there are the rows as they were before
+      s.grouping = void;
+      immortal windows = s.windows;
+      s.windows = void;
+      immortal a = aggregate(b, s, e, env);
+      s.grouping = g;
+      s.windows = windows;
+      give addAggregate(g, a);
+    }
+  }
+  ask (windowNames.includes(e.name)) failAt(Trouble.Syntax, `${e.name} needs OVER (…)`, e.place);
+  ask (e.star || e.distinct || e.filter !== void) failAt(Trouble.Syntax, `*, DISTINCT and FILTER only work with aggregates, and "${e.name}" is none`, e.place);
+  immortal args: Bx[] = [];
+  chant (immortal a of e.args) args.push(bindExpr(b, s, a, env));
+  give apply2(b, e, args);
+}
+
+ritual apply2(b: Binder, e: Apply, args: Bx[]): Bx falters Fault {
+  immortal places = e.args.map(a => a.place);
+  immortal n = args.length;
+  divine (e.name) {
+    "coalesce", "ifnull" => {
+      ask (n === 0) failAt(Trouble.Syntax, "coalesce needs at least one value", e.place);
+      give fold(b, evoke Coalesce { type: together(b, args, places), list: args });
+    }
+    "nullif" => {
+      ask (n !== 2) failAt(Trouble.Syntax, "nullif takes two values", e.place);
+      give fold(b, evoke Choice { type: args[0].type, conds: [test(b, Compare.Same, args[0], args[1], e.place)], thens: [constant(nothing)], other: args[0] });
+    }
+    "iif", "if" => {
+      ask (n !== 3) failAt(Trouble.Syntax, "iif takes a condition and two values", e.place);
+      needTruth(args[0], "iif", places[0]);
+      immortal both = [args[1], args[2]];
+      immortal type = together(b, both, [places[1], places[2]]);
+      give fold(b, evoke Choice { type, conds: [args[0]], thens: [both[0]], other: both[1] });
+    }
+    else => { }
+  }
+  immortal known = signatureOf(e.name);
+  ask (known === void) {
+    immortal names = allNames();
+    chant (immortal a of aggregates) names.push(a);
+    failAt(Trouble.Unknown, `there is no function "${e.name}"${hint(e.name, names)}`, e.place);
+    give args[0];
+  } else {
+    ask (n < known.least || n > known.most) {
+      immortal many = known.least === known.most ? `${known.least}` : known.most === 100 ? `at least ${known.least}` : `${known.least} to ${known.most}`;
+      failAt(Trouble.Syntax, `${e.name} takes ${many} values, and here are ${n}`, e.place);
+    }
+    chant (immortal i := range(n)) {
+      immortal at = Math.min(i, known.takes.length - 1);
+      args[i] = argument(args[i], known.takes.substring(at, at + 1), e.name, places[i]);
+    }
+    mortal type = typeFor(known.gives);
+    ask (known.gives === "1") type = args[0].type;
+    ask (known.gives === "2") type = args[1].type;
+    ask (known.fn === Fn.Greatest || known.fn === Fn.Least) type = together(b, args, places);
+    ask (known.fn === Fn.Mod && args[1].type === Type.Real) type = Type.Real;
+    give fold(b, evoke Call { type, fn: known.fn, args, name: e.name });
+  }
+}
+
+ritual argument(x: Bx, letter: words, name: words, place): Bx falters Fault {
+  ask (letter === "a") give x;
+  mortal y = x;
+  ask (x is Known && x.type === Type.Text && letter !== "t") y = coerce(x, letter === "d" ? (x.value.text.length <= 10 ? Type.Date : Type.Moment) : typeFor(letter), place);
+  immortal t = y.type;
+  ask (t === Type.Nothing) give y;
+  immortal fits = letter === "t" ? t === Type.Text : letter === "i" ? t === Type.Whole : letter === "n" ? isNumeric(t) : isTime(t);
+  immortal wanted = letter === "n" ? "a number" : letter === "d" ? "a DATE or TIMESTAMP" : typeName(typeFor(letter));
+  ask (!fits) failAt(Trouble.Mismatch, `${name} needs ${wanted} here, and not a ${typeName(t)}`, place);
+  give y;
+}
+
+ritual aggregate(b: Binder, s: Scope, e: Apply, env: Env?): Aggregation falters Fault {
+  immortal args: Bx[] = [];
+  chant (immortal a of e.args) args.push(bindExpr(b, s, a, env));
+  mortal filter: Bx? = void;
+  ask (immortal f := e.filter) filter = bindCond(b, s, f, env, "FILTER");
+  immortal out = evoke Aggregation { fn: Agg.Count, type: Type.Whole, args, distinct: e.distinct, filter, name: e.name };
+  ask (e.name === "count" && (e.star || args.length === 0)) {
+    ask (e.distinct) failAt(Trouble.Syntax, "count(DISTINCT …) needs a value", e.place);
+    out.fn = Agg.CountAll;
+    give out;
+  }
+  immortal joins = e.name === "string_agg" || e.name === "group_concat";
+  ask (e.star || args.length < 1 || args.length > (joins ? 2 : 1)) failAt(Trouble.Syntax, `${e.name} takes one value${joins ? " and what comes between" : ""}`, e.place);
+  immortal t = args[0].type;
+  immortal isNumber = isNumeric(t) || t === Type.Nothing;
+  divine (e.name) {
+    "count" => { }
+    "sum" => { out.fn = Agg.Sum; out.type = t === Type.Whole ? t : Type.Real; }
+    "avg" => { out.fn = Agg.Average; out.type = Type.Real; }
+    "min" => { out.fn = Agg.Least; out.type = t; }
+    "max" => { out.fn = Agg.Most; out.type = t; }
+    "variance", "var_samp" => { out.fn = Agg.Variance; out.type = Type.Real; }
+    "stddev", "stddev_samp" => { out.fn = Agg.Deviation; out.type = Type.Real; }
+    "every", "bool_and", "bool_or" => {
+      needTruth(args[0], e.name, e.place);
+      out.fn = e.name === "bool_or" ? Agg.Any : Agg.Every;
+      out.type = Type.Truth;
+    }
+    else => {
+      out.fn = Agg.Joined;
+      out.type = Type.Text;
+      ask (args.length === 1) args.push(constant(text(",")));
+    }
+  }
+  immortal numeric = ["sum", "avg", "variance", "var_samp", "stddev", "stddev_samp"].includes(e.name);
+  ask (numeric && !isNumber) failAt(Trouble.Mismatch, `${e.name} needs numbers, and not a ${typeName(t)}`, e.place);
+  give out;
+}
+
+immortal windowNames = ["row_number", "rank", "dense_rank", "percent_rank", "cume_dist", "ntile", "lag", "lead", "first_value", "last_value", "nth_value"];
+
+ritual window(b: Binder, s: Scope, e: Apply, w: Window, env: Env?): Bx falters Fault {
+  immortal windows = s.windows;
+  ask (windows === void) failAt(Trouble.Syntax, "window functions can only be behind SELECT and ORDER BY", e.place);
+  else {
+    s.windows = void; // none inside of another
+    immortal partition: Bx[] = [];
+    chant (immortal p of w.partition) partition.push(bindExpr(b, s, p, env));
+    immortal keys: Key[] = [];
+    chant (immortal o of w.order) keys.push(evoke Key { x: bindExpr(b, s, o.x, env), down: o.down, nullsFirst: o.nullsFirst });
+    immortal out = evoke WindowCall {
+      fn: e.name, type: Type.Whole, args: [], agg: void, partition, keys, rows: no, from: evoke Bound { edge: Edge.Start, by: 0 },
+      to: evoke Bound { edge: keys.length === 0 ? Edge.End : Edge.Current, by: 0 }
+    };
+    ask (immortal f := w.frame) {
+      out.rows = f.rows;
+      out.from = f.from;
+      out.to = f.to;
+    }
+    ask (aggregates.includes(e.name)) {
+      immortal a = aggregate(b, s, e, env);
+      out.agg = a;
+      out.type = a.type;
+    } else {
+      ask (!windowNames.includes(e.name)) failAt(Trouble.Unknown, `there is no window function "${e.name}"${hint(e.name, windowNames)}`, e.place);
+      ask (e.star || e.distinct || e.filter !== void) failAt(Trouble.Syntax, `*, DISTINCT and FILTER only work with aggregates, and "${e.name}" is none`, e.place);
+      chant (immortal a of e.args) out.args.push(bindExpr(b, s, a, env));
+      windowType(b, out, e);
+    }
+    s.windows = windows;
+    immortal place = slot(out.type, windows.calls.length, `${e.name}(…) OVER (…)`);
+    windows.calls.push(out);
+    windows.slots.push(place);
+    give place;
+  }
+  doom "never";
+}
+
+ritual windowType(b: Binder, w: WindowCall, e: Apply) falters Fault {
+  immortal n = w.args.length;
+  mortal least = 0;
+  mortal most = 0;
+  divine (e.name) {
+    "percent_rank", "cume_dist" => w.type = Type.Real;
+    "ntile" => { least = 1; most = 1; }
+    "lag", "lead" => { least = 1; most = 3; }
+    "first_value", "last_value" => { least = 1; most = 1; }
+    "nth_value" => { least = 2; most = 2; }
+    else => { }
+  }
+  ask (n < least || n > most) failAt(Trouble.Syntax, `${e.name} takes ${least === most ? `${least}` : `${least} to ${most}`} values, and here are ${n}`, e.place);
+  immortal counts = e.name === "ntile" ? 0 : 1;
+  ask (n > counts) w.args[counts] = argument(w.args[counts], "i", e.name, e.args[counts].place);
+  ask (n > 0 && e.name !== "ntile") w.type = w.args[0].type;
+  ask (n > 2) {
+    immortal both = [w.args[0], w.args[2]];
+    w.type = together(b, both, [e.args[0].place, e.args[2].place]);
+    w.args[0] = both[0];
+    w.args[2] = both[1];
+  }
+}
+
+// ---- Queries inside of values ----
+
+archetype BoundSub { sub: Sub, columns: Named[] }
+
+ritual bindSub(b: Binder, s: Scope, q: Query, env: Env?): BoundSub falters Fault {
+  immortal level = newLevel(s);
+  immortal inner = bindQuery(b, q, level, env);
+  immortal sub = evoke Sub { node: inner.node, outside: level.outside, done: no, value: nothing, found: no, set: {}, hole: no, uses: level.uses };
+  give evoke BoundSub { sub, columns: inner.columns };
+}
+
+ritual oneColumn(s: BoundSub, place): Type falters Fault {
+  ask (s.columns.length !== 1) failAt(Trouble.Syntax, `this query has to give one column, and not ${s.columns.length}`, place);
+  give s.columns[0].type;
+}
+
+// ---- FROM ----
+
+// Whatever has a part of the row: a table, a query, or generate_series.
+archetype Leaf { alias: words, offset, size, table: Table?, node: Node?, series: Bx[], est }
+
+archetype AtLeaf { at }
+archetype Inner { items: Tree[], conds: Bx[] }
+archetype Outer_ { full: thuth, l: Tree, r: Tree, conds: Bx[] }
+spirit Tree { AtLeaf, Inner, Outer_ }
+
+// Rows for which there is one, or none, in another table: EXISTS and NOT EXISTS.
+archetype Semi_ { leaf, conds: Bx[], kind: Kind }
+
+archetype From { leaves: Leaf[], width, semis: Semi_[] }
+archetype Piece_ { tree: Tree, cols: Col[] }
+
+immortal MOST = 30; // of tables in one query
+
+ritual addLeaf(f: From, l: Leaf, place): number falters Fault {
+  ask (f.leaves.length >= MOST) failAt(Trouble.Unsupported, `one query can only have ${MOST} tables`, place);
+  l.offset = f.width;
+  f.width += l.size;
+  f.leaves.push(l);
+  give f.leaves.length - 1;
+}
+
+ritual tableLeaf(b: Binder, f: From, t: Table, alias: words, place): Piece_ falters Fault {
+  immortal at = addLeaf(f, evoke Leaf { alias, offset: 0, size: t.size, table: t, node: void, series: [], est: treeOf(b.txn, t.tree).count }, place);
+  immortal offset = f.leaves[at].offset;
+  immortal cols: Col[] = [];
+  chant (immortal i, c of t.columns) cols.push(evoke Col { table: alias, name: c.name, x: slot(c.type, offset + i, `${alias}.${c.name}`), hidden: no, leaf: at });
+  give evoke Piece_ { tree: evoke AtLeaf { at }, cols };
+}
+
+ritual nodeLeaf(f: From, node: Node, columns: Named[], alias: words, place): Piece_ falters Fault {
+  immortal at = addLeaf(f, evoke Leaf { alias, offset: 0, size: columns.length, table: void, node, series: [], est: node.est }, place);
+  immortal offset = f.leaves[at].offset;
+  immortal cols: Col[] = [];
+  chant (immortal i, c of columns) {
+    cols.push(evoke Col { table: alias, name: c.name, x: slot(c.type, offset + i, `${alias}.${c.name}`), hidden: no, leaf: at });
+  }
+  give evoke Piece_ { tree: evoke AtLeaf { at }, cols };
+}
+
+ritual renamed(columns: Named[], names: words[], what: words, place): Named[] falters Fault {
+  ask (names.length === 0) give columns;
+  ask (names.length !== columns.length) failAt(Trouble.Syntax, `${what} has ${columns.length} columns, and here are ${names.length} names`, place);
+  immortal out: Named[] = [];
+  chant (immortal i, c of columns) out.push(evoke Named { name: names[i], type: c.type });
+  give out;
+}
+
+ritual inEnv(env: Env?, name: words): Env? {
+  mortal at = env;
+  chant {
+    immortal here = at;
+    ask (here === void) give void;
+    else {
+      ask (here.name === name) give here;
+      at = here.up;
+    }
+  }
+}
+
+ritual bindSource(b: Binder, f: From, src: Source, level: Level, env: Env?, maybe: thuth): Piece_ falters Fault {
+  divine (src) {
+    TableRef x => {
+      immortal alias = x.alias === "" ? x.name : x.alias;
+      ask (immortal e := inEnv(env, x.name)) {
+        give nodeLeaf(f, evoke FromShared { est: e.est, cost: e.est * 0.5, count: 0, shared: e.shared, at: 0, newest: e.newest }, e.columns, alias, x.place);
+      }
+      ask (b.catalog.tables.has(x.name)) give tableLeaf(b, f, b.catalog.tables[x.name], alias, x.place);
+      ask (b.catalog.views.has(x.name)) {
+        ask (b.views >= 40) failAt(Trouble.Range, `"${x.name}" is a view of itself`, x.place);
+        immortal v = b.catalog.views[x.name].def;
+        b.views++;
+        // a view knows nothing of the query that uses it, and its places are in another text
+        immortal out = bindInner(b, f, v.query, alias, v.columns, newLevel(void), void, maybe, x.place) salvage (fault) {
+          failAt(fault.kind, `${fault.text}, in the view "${x.name}"`, x.place);
+          doom "never";
+        };
+        b.views--;
+        give out;
+      }
+      immortal known = b.catalog.tables.keys();
+      chant (immortal v of b.catalog.views.keys()) known.push(v);
+      failAt(Trouble.Unknown, `there is no table "${x.name}"${hint(x.name, known)}`, x.place);
+      doom "never";
+    }
+    QueryRef x => give bindInner(b, f, x.query, x.alias, x.columns, level, env, maybe, x.place);
+    SeriesRef x => give series(b, f, x, level, env);
+    JoinRef x => give join(b, f, x, level, env, maybe);
+  }
+}
+
+ritual series(b: Binder, f: From, x: SeriesRef, level: Level, env: Env?): Piece_ falters Fault {
+  immortal args: Bx[] = [];
+  immortal s = newScope([], level);
+  chant (immortal a of x.args) args.push(argument(bindExpr(b, s, a, env), "i", "generate_series", a.place));
+  mortal est = 1000;
+  immortal from = args[0];
+  immortal to = args[1];
+  immortal step = args.length > 2 ? args[2] : constant(whole(1));
+  ask (from is Known && to is Known && step is Known) est = step.value.num === 0 ? 1 : Math.max(1, Math.floor((to.value.num - from.value.num) / step.value.num) + 1);
+  immortal at = addLeaf(f, evoke Leaf { alias: x.alias, offset: 0, size: 1, table: void, node: void, series: args, est }, x.place);
+  immortal col = evoke Col { table: x.alias, name: x.column, x: slot(Type.Whole, f.leaves[at].offset, x.column), hidden: no, leaf: at };
+  give evoke Piece_ { tree: evoke AtLeaf { at }, cols: [col] };
+}
+
+ritual tablesOf(cols: Col[]): words[] {
+  immortal out: words[] = [];
+  chant (immortal c of cols) ask (c.table !== "" && !out.includes(c.table)) out.push(c.table);
+  give out;
+}
+
+ritual visible(cols: Col[], name: words, place): Col falters Fault {
+  immortal all = cols.filter(c => !c.hidden && c.name === name);
+  ask (all.length === 0) failAt(Trouble.Unknown, `there is no column "${name}" on both sides${hint(name, cols.map(c => c.name))}`, place);
+  ask (all.length > 1) failAt(Trouble.Syntax, `there is more than one column "${name}" on one side`, place);
+  give all[0];
+}
+
+ritual join(b: Binder, f: From, x: JoinRef, level: Level, env: Env?, maybe: thuth): Piece_ falters Fault {
+  immortal full = x.kind === JoinKind.Full;
+  immortal l = bindSource(b, f, x.l, level, env, maybe || full || x.kind === JoinKind.Right);
+  immortal r = bindSource(b, f, x.r, level, env, maybe || full || x.kind === JoinKind.Left);
+  immortal names = tablesOf(l.cols);
+  chant (immortal t of tablesOf(r.cols)) ask (names.includes(t)) failAt(Trouble.Exists, `"${t}" is there twice; give one of them another name with AS`, x.place);
+  mortal using = x.using;
+  ask (x.natural) using = l.cols.filter(c => !c.hidden && r.cols.some(d => !d.hidden && d.name === c.name)).map(c => c.name);
+  immortal conds: Bx[] = [];
+  immortal cols: Col[] = [];
+  chant (immortal name of using) {
+    immortal a = visible(l.cols, name, x.place);
+    immortal c = visible(r.cols, name, x.place);
+    conds.push(test(b, Compare.Same, a.x, c.x, x.place));
+    mortal both = x.kind === JoinKind.Right ? c.x : a.x;
+    ask (full) both = evoke Coalesce { type: common(a.x.type, c.x.type, x.place), list: [a.x, c.x] };
+    cols.push(evoke Col { table: "", name, x: both, hidden: no, leaf: x.kind === JoinKind.Right ? c.leaf : full ? -1 : a.leaf });
+    a.hidden = yes;
+    c.hidden = yes;
+  }
+  chant (immortal c of l.cols) cols.push(c);
+  chant (immortal c of r.cols) cols.push(c);
+  ask (immortal on := x.on) split(bindCond(b, newScope(cols, level), on, env, "ON"), conds);
+  mortal tree: Tree = evoke Inner { items: [l.tree, r.tree], conds };
+  ask (x.kind === JoinKind.Left || full) tree = evoke Outer_ { full, l: l.tree, r: r.tree, conds };
+  ask (x.kind === JoinKind.Right) tree = evoke Outer_ { full: no, l: r.tree, r: l.tree, conds };
+  give evoke Piece_ { tree, cols };
+}
+
+// Whether a query only picks rows and columns, so that its tables may as well be behind the outer
+// FROM. Then conditions from outside can use indexes.
+ritual isPlain(q: Query): thuth {
+  ask (q.ctes.length > 0 || q.order.length > 0 || q.limit !== void || q.offset !== void) give no;
+  immortal s = q.body;
+  ask (s is Select) {
+    ask (s.distinct || s.group.length > 0 || s.having !== void || s.from === void) give no;
+    give s.items.every(i => isPlainItem(i));
+  }
+  give no;
+}
+ritual isPlainItem(i: Item): thuth {
+  immortal x = i.x;
+  give x === void ? yes : !hasAggregate(x) && !hasWindow(x) && !hasQuery(x);
+}
+
+// A query behind FROM. maybe: there may be no row for it, because it is on the far side of a LEFT JOIN.
+ritual bindInner(b: Binder, f: From, q: Query, alias: words, names: words[], level: Level, env: Env?, maybe: thuth, place): Piece_ falters Fault {
+  ask (isPlain(q) && !maybe && f.leaves.length < 12) {
+    immortal s = q.body;
+    ask (s is Select) ask (immortal from := s.from) {
+      immortal piece = bindSource(b, f, from, level, env, no);
+      immortal scope = newScope(piece.cols, level);
+      immortal tree = evoke Inner { items: [piece.tree], conds: [] };
+      ask (immortal w := s.where) bindWhere(b, f, tree, scope, w, env);
+      immortal wants = expand(b, scope, s.items);
+      ask (names.length > 0 && names.length !== wants.length) failAt(Trouble.Syntax, `${alias} has ${wants.length} columns, and here are ${names.length} names`, place);
+      immortal cols: Col[] = [];
+      chant (immortal i, w of wants) {
+        cols.push(evoke Col { table: alias, name: names.length > 0 ? names[i] : w.name, x: wanted(b, scope, w, env), hidden: no, leaf: -1 });
+      }
+      give evoke Piece_ { tree, cols };
+    }
+  }
+  immortal inner = bindQuery(b, q, level, env);
+  give nodeLeaf(f, inner.node, renamed(inner.columns, names, alias === "" ? "the query" : `"${alias}"`, place), alias, place);
+}
+
+// ---- WHERE ----
+
+ritual bindWhere(b: Binder, f: From, tree: Inner, s: Scope, e: Expr, env: Env?) falters Fault {
+  immortal parts: Expr[] = [];
+  splitExpr(e, parts);
+  chant (immortal part of parts) {
+    ask (part is Exists) ask (semi(b, f, s, part.query, env, Kind.Semi)) continue;
+    ask (part is Unary) {
+      immortal x = part.x;
+      ask (part.op === "NOT" && x is Exists) ask (semi(b, f, s, x.query, env, Kind.Anti)) continue;
+    }
+    ask (part is InQuery) ask (!part.not) {
+      among(b, f, tree, s, part, env);
+      continue;
+    }
+    split(bindCond(b, s, part, env, "WHERE"), tree.conds);
+  }
+}
+summon { Unary } from "../sql/tree.rit";
+
+// EXISTS (SELECT … FROM t WHERE …) is a join that keeps only the left side.
+ritual semi(b: Binder, f: From, s: Scope, q: Query, env: Env?, kind: Kind): thuth falters Fault {
+  immortal body = q.body;
+  ask (!isPlain(q) || f.leaves.length >= 20) give no;
+  ask (body is Select) {
+    immortal from = body.from;
+    ask (from === void) give no;
+    else ask (from is TableRef) {
+      ask (inEnv(env, from.name) !== void || !b.catalog.tables.has(from.name)) give no;
+      immortal piece = tableLeaf(b, f, b.catalog.tables[from.name], from.alias === "" ? from.name : from.alias, from.place);
+      immortal inner = newScope(piece.cols, s.level);
+      inner.inside = s;
+      immortal conds: Bx[] = [];
+      ask (immortal w := body.where) split(bindCond(b, inner, w, env, "WHERE"), conds);
+      f.semis.push(evoke Semi_ { leaf: f.leaves.length - 1, conds, kind });
+      give yes;
+    }
+  }
+  give no;
+}
+
+// x IN (SELECT …) is a join with the different values, unless the query depends on the row.
+ritual among(b: Binder, f: From, tree: Inner, s: Scope, e: InQuery, env: Env?) falters Fault {
+  immortal sub = bindSub(b, s, e.query, env);
+  immortal type = oneColumn(sub, e.place);
+  immortal x = coerce(bindExpr(b, s, e.x, env), type, e.place);
+  common(x.type, type, e.place);
+  ask (sub.sub.outside || f.leaves.length >= 8) {
+    tree.conds.push(evoke SubAmong { type: Type.Truth, x, sub: sub.sub, not: no });
+    give;
+  }
+  immortal inner = sub.sub.node;
+  immortal est = Math.max(1, inner.est * 0.8);
+  immortal node = evoke Distinct { est, cost: inner.cost + inner.est, count: 0, of_: inner, seen: {} };
+  immortal piece = nodeLeaf(f, node, [evoke Named { name: "in", type }], "", e.place);
+  tree.items.push(piece.tree);
+  tree.conds.push(test(b, Compare.Same, x, piece.cols[0].x, e.place));
+}
+
+// ---- Joining it all ----
+
+archetype Joined { p: Planner, conds: Cond[], rest: Bx[], now: Planned }
+
+ritual startOf(f: From, t: Tree): number {
+  divine (t) {
+    AtLeaf x => give f.leaves[x.at].offset;
+    Inner x => give x.items.reduce((m, i) => Math.min(m, startOf(f, i)), Infinity);
+    Outer_ x => give Math.min(startOf(f, x.l), startOf(f, x.r));
+  }
+}
+ritual endOf(f: From, t: Tree): number {
+  divine (t) {
+    AtLeaf x => give f.leaves[x.at].offset + f.leaves[x.at].size;
+    Inner x => give x.items.reduce((m, i) => Math.max(m, endOf(f, i)), 0);
+    Outer_ x => give Math.max(endOf(f, x.l), endOf(f, x.r));
+  }
+}
+
+ritual slotsOf(x: Bx): number[] {
+  immortal out: tome<number, thuth> = {};
+  slotsIn(x, out);
+  give out.keys();
+}
+ritual isAbout(x: Bx, from, to): thuth {
+  immortal slots = slotsOf(x);
+  give slots.length > 0 && slots.every(i => i >= from && i < to);
+}
+
+// Whether a condition cannot hold if everything from here to there is NULL.
+ritual rejects(x: Bx, from, to): thuth {
+  divine (x) {
+    Both y => give rejects(y.l, from, to) || rejects(y.r, from, to);
+    Either y => give rejects(y.l, from, to) && rejects(y.r, from, to);
+    Test y => give isIn(y.l, from, to) || isIn(y.r, from, to);
+    Missing y => give y.not && isIn(y.x, from, to);
+    Among y => give !y.not && isIn(y.x, from, to);
+    Pattern y => give isIn(y.x, from, to);
+    else => give no;
+  }
+}
+ritual isIn(x: Bx, from, to): thuth {
+  ask (x is Slot) give x.index >= from && x.index < to;
+  ask (x is Calc) give isIn(x.l, from, to) || isIn(x.r, from, to);
+  give no;
+}
+
+// All that is joined without LEFT and FULL is one list, whatever the order in the SQL.
+ritual flatten(f: From, t: Tree, items: Tree[], conds: Bx[]) {
+  ask (t is Inner) {
+    chant (immortal c of t.conds) conds.push(c);
+    chant (immortal i of t.items) flatten(f, i, items, conds);
+  } else items.push(t);
+}
+
+ritual leafRel(f: From, at): Rel {
+  immortal l = f.leaves[at];
+  immortal out = evoke Rel { alias: l.alias, table: l.table, offset: l.offset, size: l.size, rows: l.est, ready: void };
+  immortal parts = [evoke Part_ { from: l.offset, to: l.offset + l.size }];
+  ask (immortal n := l.node) {
+    immortal node = evoke Derived { est: n.est, cost: n.cost, count: 0, of_: n, alias: l.alias, offset: l.offset, width: f.width, plain: l.size === f.width };
+    out.ready = evoke Planned { node, mask: 1 << at, parts, est: n.est, cost: n.cost };
+  } else ask (l.table === void) {
+    immortal node = evoke Series { est: l.est, cost: l.est * 0.3, count: 0, args: l.series, offset: l.offset, width: f.width, now: 0, end: 0, step: 1 };
+    out.ready = evoke Planned { node, mask: 1 << at, parts, est: l.est, cost: l.est * 0.3 };
+  }
+  give out;
+}
+
+ritual readyRel(f: From, t: Tree, x: Planned): Rel {
+  immortal from = startOf(f, t);
+  give evoke Rel { alias: "", table: void, offset: from, size: endOf(f, t) - from, rows: x.est, ready: x };
+}
+
+ritual addRel(p: Planner, r: Rel) {
+  immortal bit: int = 1 << p.rels.length;
+  ask (immortal x := r.ready) r.ready = evoke Planned { node: x.node, mask: bit, parts: [evoke Part_ { from: r.offset, to: r.offset + r.size }], est: x.est, cost: x.cost };
+  p.rels.push(r);
+}
+
+ritual relFor(f: From, t: Tree, above: Bx[], used: tome<number, thuth>): Rel falters Fault {
+  ask (t is AtLeaf) give leafRel(f, t.at);
+  give readyRel(f, t, joinInner(f, t, above, used, no).now);
+}
+
+ritual withMask(p: Planner, xs: Bx[]): Cond[] { give xs.map(x => evoke Cond { x, mask: maskOf(p, x) }); }
+
+ritual joinInner(f: From, t: Tree, above: Bx[], used: tome<number, thuth>, top: thuth): Joined falters Fault {
+  mortal items: Tree[] = [];
+  mortal conds = above.slice(0, above.length);
+  flatten(f, t, items, conds);
+  // a LEFT JOIN whose missing rows are thrown away afterwards is an ordinary one
+  mortal again = yes;
+  chant (again) {
+    again = no;
+    immortal next: Tree[] = [];
+    chant (immortal i of items) {
+      ask (i is Outer_) ask (!i.full) {
+        immortal from = startOf(f, i.r);
+        immortal to = endOf(f, i.r);
+        ask (conds.some(c => rejects(c, from, to))) {
+          chant (immortal c of i.conds) conds.push(c);
+          flatten(f, i.l, next, conds);
+          flatten(f, i.r, next, conds);
+          again = yes;
+          continue;
+        }
+      }
+      next.push(i);
+    }
+    items = next;
+  }
+  immortal p = evoke Planner { rels: [], width: f.width, used };
+  chant (immortal i of items) {
+    ask (i is Outer_) {
+      immortal from = startOf(f, i);
+      immortal to = endOf(f, i);
+      immortal inside = conds.filter(c => isAbout(c, from, to));
+      conds = conds.filter(c => !isAbout(c, from, to));
+      addRel(p, readyRel(f, i, joinOuter(f, i, inside, used)));
+    } else ask (i is AtLeaf) addRel(p, leafRel(f, i.at));
+  }
+  mortal masked = withMask(p, conds);
+  immortal n = p.rels.length;
+  mortal now = n === 0 ? nothingYet() : joinRels(p, range(n), masked);
+  mortal rest = masked.filter(c => c.mask === 0).map(c => c.x);
+  ask (top) chant (immortal s of f.semis) {
+    addRel(p, leafRel(f, s.leaf));
+    now = attach(p, s.kind, now, p.rels.length - 1, withMask(p, s.conds), no);
+  }
+  give evoke Joined { p, conds: masked, rest, now: filtered(p, now, rest) };
+}
+
+ritual nothingYet(): Planned { give evoke Planned { node: evoke Single { est: 1, cost: 0, count: 0, done: no }, mask: 0, parts: [], est: 1, cost: 0 }; }
+
+ritual joinOuter(f: From, t: Outer_, above: Bx[], used: tome<number, thuth>): Planned falters Fault {
+  immortal from = startOf(f, t.l);
+  immortal to = endOf(f, t.l);
+  // what is about the left side only can be checked before the join
+  immortal early = t.full ? noValues : above.filter(c => isAbout(c, from, to));
+  immortal late = t.full ? above : above.filter(c => !isAbout(c, from, to));
+  immortal p = evoke Planner { rels: [], width: f.width, used };
+  addRel(p, relFor(f, t.l, early, used));
+  addRel(p, relFor(f, t.r, [], used));
+  immortal l = access(p, 0, t.l is AtLeaf ? withMask(p, early) : noConds, 0);
+  give filtered(p, attach(p, Kind.Left, l, 1, withMask(p, t.conds), t.full), late);
+}
+
+// ---- SELECT ----
+
+// Something behind SELECT. A * has become its columns.
+archetype Want { name: words, x: Expr?, col: Col?, place }
+
+ritual nameFor(x: Expr): words {
+  divine (x) {
+    Column y => give y.name;
+    Apply y => give y.name;
+    Cast y => give nameFor(y.x);
+    else => {
+      immortal s = showExpr(x);
+      give s.length > 40 ? s.substring(0, 39) + "…" : s;
+    }
+  }
+}
+
+reveal ritual expand(b: Binder, s: Scope, items: Item[]): Want[] falters Fault {
+  immortal out: Want[] = [];
+  chant (immortal i of items) {
+    immortal x = i.x;
+    ask (x !== void) {
+      out.push(evoke Want { name: i.name === "" ? nameFor(x) : i.name, x, col: void, place: i.place });
+      continue;
+    }
+    mortal found = no;
+    chant (immortal c of s.cols) ask (i.table === "" ? !c.hidden : c.table === i.table) {
+      out.push(evoke Want { name: c.name, x: void, col: c, place: i.place });
+      found = yes;
+    }
+    ask (!found) failAt(Trouble.Unknown, i.table === "" ? "there is no FROM for the *" : `there is no table "${i.table}" in this query${hint(i.table, tablesOf(s.cols))}`, i.place);
+  }
+  give out;
+}
+
+reveal ritual wanted(b: Binder, s: Scope, w: Want, env: Env?): Bx falters Fault {
+  ask (immortal x := w.x) give bindExpr(b, s, x, env);
+  ask (immortal c := w.col) {
+    immortal g = s.grouping;
+    give g === void ? c.x : afterGroups(g, c.x, c.leaf, w.place);
+  }
+  doom "neither a value nor a column";
+}
+
+// The place in SELECT that ORDER BY or GROUP BY means with a number or a name, or -1.
+ritual meant(e: Expr, wants: Want[], what: words): number falters Fault {
+  ask (e is Literal) ask (e.value.type === Type.Whole) {
+    ask (e.value.num < 1 || e.value.num > wants.length) failAt(Trouble.Range, `there is no column ${e.value.num} for ${what}`, e.place);
+    give e.value.num - 1;
+  }
+  ask (e is Column) ask (e.table === "") give wants.findIndex(w => w.name === e.name);
+  give -1;
+}
+
+reveal archetype BoundQuery { node: Node, columns: Named[] }
+
+ritual sorted(node: Node, keys: Key[], most): Node {
+  give evoke Sorted { est: node.est, cost: node.cost + node.est * (1 + Math.log(node.est + 2) * 0.5), count: 0, of_: node, keys, most, rows: [], at: 0, ready: no };
+}
+
+ritual groupKeys(b: Binder, s: Scope, q: Select, leaves: Leaf[], wants: Want[], env: Env?): Grouping falters Fault {
+  immortal keys: Bx[] = [];
+  chant (immortal e of q.group) {
+    mortal i = meant(e, wants, "GROUP BY");
+    // a column of a table comes before a name from SELECT
+    ask (e is Column) ask (s.cols.some(c => c.name === e.name && !c.hidden)) i = -1;
+    immortal x = i < 0 ? bindExpr(b, s, e, env) : wanted(b, s, wants[i], env);
+    keys.push(x);
+  }
+  immortal complete: number[] = [];
+  immortal signs = keys.map(k => signature(k));
+  chant (immortal i := range(s.cols.reduce((m, c) => Math.max(m, c.leaf), -1) + 1)) {
+    immortal own = s.cols.filter(c => c.leaf === i && c.table !== "");
+    ask (own.length === 0) continue;
+    immortal primary = primaryOf(leaves[i]);
+    ask (primary.length > 0 && primary.every(x => signs.includes(signature(x)))) complete.push(i);
+  }
+  give evoke Grouping { keys, signs, aggs: [], aggSigns: [], complete };
+}
+
+ritual primaryOf(l: Leaf): Bx[] {
+  immortal out: Bx[] = [];
+  ask (immortal t := l.table) chant (immortal i of t.primary) out.push(slot(t.columns[i].type, l.offset + i, t.columns[i].name));
+  give out;
+}
+
+ritual bindSelect(b: Binder, q: Select, order: Order[], most, level: Level, env: Env?): BoundQuery falters Fault {
+  immortal f = evoke From { leaves: [], width: 0, semis: [] };
+  immortal tree = evoke Inner { items: [], conds: [] };
+  mortal cols: Col[] = [];
+  ask (immortal from := q.from) {
+    immortal piece = bindSource(b, f, from, level, env, no);
+    tree.items.push(piece.tree);
+    cols = piece.cols;
+  }
+  immortal s = newScope(cols, level);
+  ask (immortal w := q.where) bindWhere(b, f, tree, s, w, env);
+  immortal wants = expand(b, s, q.items);
+
+  // GROUP BY
+  immortal grouped = q.group.length > 0 || q.having !== void || wants.some(w => usesAggregate(w)) || order.some(o => hasAggregate(o.x));
+  mortal having: Bx? = void;
+  ask (grouped) {
+    s.grouping = groupKeys(b, s, q, f.leaves, wants, env);
+    ask (immortal h := q.having) having = bindCond(b, s, h, env, "HAVING");
+  }
+  immortal g = s.grouping;
+
+  // SELECT and ORDER BY
+  immortal windows = evoke Windows { calls: [], slots: [] };
+  s.windows = windows;
+  immortal items: Bx[] = [];
+  chant (immortal w of wants) items.push(wanted(b, s, w, env));
+  immortal keys: Key[] = [];
+  chant (immortal o of order) {
+    immortal i = meant(o.x, wants, "ORDER BY");
+    keys.push(evoke Key { x: i < 0 ? bindExpr(b, s, o.x, env) : items[i], down: o.down, nullsFirst: o.nullsFirst });
+  }
+  immortal before = g === void ? f.width : g.keys.length + g.aggs.length;
+  chant (immortal i, x of windows.slots) x.index = before + i;
+
+  // which columns are needed at all
+  immortal used: tome<number, thuth> = {};
+  chant (immortal x of tree.conds) slotsIn(x, used);
+  treeSlots(tree, used);
+  chant (immortal x of f.semis) chant (immortal c of x.conds) slotsIn(c, used);
+  ask (g !== void) {
+    chant (immortal x of g.keys) slotsIn(x, used);
+    chant (immortal a of g.aggs) aggSlots(a, used);
+  } else {
+    chant (immortal x of items) slotsIn(x, used);
+    chant (immortal k of keys) slotsIn(k.x, used);
+    chant (immortal w of windows.calls) {
+      chant (immortal x of w.args) slotsIn(x, used);
+      chant (immortal x of w.partition) slotsIn(x, used);
+      chant (immortal k of w.keys) slotsIn(k.x, used);
+      ask (immortal a := w.agg) aggSlots(a, used);
+    }
+  }
+
+  immortal joined = joinInner(f, tree, [], used, yes);
+  mortal node = joined.now.node;
+  mortal inOrder = keys.length === 0;
+  immortal simple = joined.p.rels.length === 1 && joined.rest.length === 0;
+  ask (simple && !inOrder && g === void && windows.calls.length === 0 && !q.distinct) {
+    immortal way = ordered(joined.p, 0, joined.conds, keys, most, joined.now);
+    ask (way !== void) {
+      node = way.node;
+      inOrder = yes;
+    }
+  }
+  ask (g !== void) {
+    ask (simple && g.keys.length === 0 && g.aggs.length === 1) node = firstOnly(joined, g.aggs[0]) ?? node;
+    node = groupedNode(joined.p, g, node);
+    ask (having !== void) node = evoke Filter { est: Math.max(1, node.est * 0.3), cost: node.cost + node.est * 0.2, count: 0, of_: node, cond: having ?? constant(nothing) };
+  }
+  ask (windows.calls.length > 0) {
+    node = evoke Windowed { est: node.est, cost: node.cost + node.est * 3, count: 0, of_: node, calls: windows.calls, width: before, rows: [], at: 0, ready: no };
+  }
+  immortal columns: Named[] = [];
+  chant (immortal i, w of wants) columns.push(evoke Named { name: w.name, type: items[i].type });
+  ask (q.distinct) {
+    node = evoke Distinct { est: Math.max(1, node.est * 0.5), cost: node.cost + node.est * 1.5, count: 0, of_: projected(node, items, -1), seen: {} };
+    immortal signs = items.map(x => signature(x));
+    chant (immortal i, k of keys) {
+      immortal at = signs.indexOf(signature(k.x));
+      ask (at < 0) failAt(Trouble.Syntax, "with DISTINCT, ORDER BY can only use what is behind SELECT", order[i].x.place);
+      k.x = slot(k.x.type, at, wants[at].name);
+    }
+    ask (!inOrder) node = sorted(node, keys, most);
+    give evoke BoundQuery { node, columns };
+  }
+  // a value that is another one each time must not be worked out twice
+  ask (!inOrder && !keys.every(k => steady(k.x))) {
+    immortal signs = items.map(x => signature(x));
+    immortal places = keys.map(k => signs.indexOf(signature(k.x)));
+    ask (places.every(p => p >= 0)) {
+      chant (immortal i, k of keys) k.x = slot(k.x.type, places[i], wants[places[i]].name);
+      give evoke BoundQuery { node: sorted(projected(node, items, -1), keys, most), columns };
+    }
+  }
+  ask (!inOrder) node = sorted(node, keys, most);
+  give evoke BoundQuery { node: projected(node, items, before + windows.calls.length), columns };
+}
+
+ritual usesAggregate(w: Want): thuth {
+  immortal x = w.x;
+  give x === void ? no : hasAggregate(x);
+}
+
+ritual steady(x: Bx): thuth {
+  ask (x is Call) ask (!isSteady(x.fn)) give no;
+  give partsOf(x).every(p => steady(p));
+}
+
+ritual aggSlots(a: Aggregation, used: tome<number, thuth>) {
+  chant (immortal x of a.args) slotsIn(x, used);
+  ask (immortal f := a.filter) slotsIn(f, used);
+}
+
+ritual treeSlots(t: Tree, used: tome<number, thuth>) {
+  divine (t) {
+    AtLeaf => { }
+    Inner x => {
+      chant (immortal c of x.conds) slotsIn(c, used);
+      chant (immortal i of x.items) treeSlots(i, used);
+    }
+    Outer_ x => {
+      chant (immortal c of x.conds) slotsIn(c, used);
+      treeSlots(x.l, used);
+      treeSlots(x.r, used);
+    }
+  }
+}
+
+// Only what is wanted of a row. If that is all of it, there is nothing to do.
+ritual projected(node: Node, items: Bx[], width): Node {
+  mortal same = items.length === width;
+  chant (immortal i, x of items) ask (same) {
+    ask (x is Slot) same = x.index === i;
+    else same = no;
+  }
+  ask (same) give node;
+  give evoke Project { est: node.est, cost: node.cost + node.est * 0.1 * items.length, count: 0, of_: node, items };
+}
+
+ritual groupedNode(p: Planner, g: Grouping, of_: Node): Node {
+  mortal est = 1;
+  chant (immortal k of g.keys) {
+    ask (k is Slot) est *= differentIn(p, k.index);
+    else est *= 20;
+  }
+  ask (g.keys.length > 0) est = Math.max(1, Math.min(est, of_.est));
+  immortal cost = of_.cost + of_.est * (1 + 0.5 * g.aggs.length);
+  give evoke Grouped { est, cost, count: 0, of_, keys: g.keys, aggs: g.aggs, groups: [], at: 0, ready: no };
+}
+
+// min(x) and max(x) are the first and the last one of an index.
+ritual firstOnly(j: Joined, a: Aggregation): Node? {
+  immortal x = a.args.length > 0 ? a.args[0] : constant(nothing);
+  ask (a.fn !== Agg.Least && a.fn !== Agg.Most || a.filter !== void || !(x is Slot)) give void;
+  immortal down = a.fn === Agg.Most;
+  immortal there = evoke Missing { type: Type.Truth, x, not: yes };
+  immortal conds = j.conds.slice(0, j.conds.length);
+  conds.push(evoke Cond { x: there, mask: 1 });
+  immortal way = ordered(j.p, 0, conds, [evoke Key { x, down, nullsFirst: !down }], 1, j.now);
+  ask (way === void) give void;
+  else {
+    ask (way.cost >= j.now.cost) give void;
+    give evoke Limited { est: 1, cost: way.cost, count: 0, of_: way.node, limit: constant(whole(1)), offset: void, left: 0, ready: no };
+  }
+}
+
+// ---- VALUES and UNION ----
+
+ritual bindRows(b: Binder, x: Rows, level: Level, env: Env?): BoundQuery falters Fault {
+  immortal s = newScope([], level);
+  immortal rows: Bx[][] = [];
+  chant (immortal r of x.rows) {
+    immortal row: Bx[] = [];
+    chant (immortal e of r) row.push(bindExpr(b, s, e, env));
+    rows.push(row);
+  }
+  immortal columns: Named[] = [];
+  chant (immortal i := range(rows[0].length)) {
+    immortal column = rows.map(r => r[i]);
+    immortal type = together(b, column, x.rows.map(r => r[i].place));
+    chant (immortal j, r of rows) r[i] = column[j];
+    columns.push(evoke Named { name: `column${i + 1}`, type });
+  }
+  give evoke BoundQuery { node: evoke Listed { est: rows.length, cost: rows.length * 0.2, count: 0, rows, at: 0 }, columns };
+}
+
+ritual typed(q: BoundQuery, types: Type[]): Node {
+  ask (types.every((t, i) => q.columns[i].type === t || q.columns[i].type === Type.Nothing)) give q.node;
+  immortal items: Bx[] = [];
+  chant (immortal i, c of q.columns) {
+    immortal x = slot(c.type, i, c.name);
+    ask (c.type === types[i] || c.type === Type.Nothing) items.push(x);
+    else items.push(evoke Convert { type: types[i], x });
+  }
+  give projected(q.node, items, -1);
+}
+
+ritual sameColumns(l: Named[], r: Named[], place): Type[] falters Fault {
+  ask (l.length !== r.length) failAt(Trouble.Syntax, `one side has ${l.length} columns and the other one ${r.length}`, place);
+  immortal types: Type[] = [];
+  chant (immortal i, c of l) types.push(common(c.type, r[i].type, place));
+  give types;
+}
+
+ritual bindSetOp(b: Binder, x: SetOp, level: Level, env: Env?): BoundQuery falters Fault {
+  immortal l = bindBody(b, x.l, level, env);
+  immortal r = bindBody(b, x.r, level, env);
+  immortal types = sameColumns(l.columns, r.columns, x.place);
+  immortal a = typed(l, types);
+  immortal c = typed(r, types);
+  mortal kind = x.all ? Set_.UnionAll : Set_.Union;
+  ask (x.kind === SetKind.Intersect) kind = x.all ? Set_.IntersectAll : Set_.Intersect;
+  ask (x.kind === SetKind.Except) kind = x.all ? Set_.ExceptAll : Set_.Except;
+  immortal est = x.kind === SetKind.Union ? a.est + c.est : a.est * 0.5;
+  immortal cost = a.cost + c.cost + (kind === Set_.UnionAll ? 0 : a.est + c.est);
+  immortal node = evoke Combined { est, cost, count: 0, kind, l: a, r: c, onRight: no, seen: {}, ready: no };
+  immortal columns: Named[] = [];
+  chant (immortal i, n of l.columns) columns.push(evoke Named { name: n.name, type: types[i] });
+  give evoke BoundQuery { node, columns };
+}
+
+ritual bindBody(b: Binder, x: Body, level: Level, env: Env?): BoundQuery falters Fault {
+  divine (x) {
+    Select y => give bindSelect(b, y, [], -1, level, env);
+    Rows y => give bindRows(b, y, level, env);
+    SetOp y => give bindSetOp(b, y, level, env);
+    Nested y => give bindQuery(b, y.query, level, env);
+  }
+}
+
+// ---- WITH ----
+
+ritual bindCte(b: Binder, c: Cte, recursive: thuth, level: Level, env: Env?): Env falters Fault {
+  immortal shared = evoke Shared { name: c.name, node: void, step: void, all: yes, rows: [], before: [], seen: {}, depth: 0, started: no, ready: no };
+  immortal body = c.query.body;
+  immortal what = `"${c.name}"`;
+  ask (recursive && body is SetOp) ask (body.kind === SetKind.Union && c.query.order.length === 0 && c.query.limit === void && c.query.ctes.length === 0) {
+    immortal start = bindBody(b, body.l, level, env);
+    immortal columns = renamed(start.columns, c.columns, what, c.place);
+    immortal est = Math.max(10, start.node.est * 10);
+    immortal inner = evoke Env { name: c.name, shared, columns, est: Math.max(1, start.node.est), newest: yes, up: env };
+    immortal step = bindBody(b, body.r, level, inner);
+    immortal types = sameColumns(columns, step.columns, c.place);
+    chant (immortal i, t of types) ask (t !== columns[i].type && columns[i].type !== Type.Nothing) {
+      failAt(Trouble.Mismatch, `"${columns[i].name}" is ${typeName(columns[i].type)} at first and ${typeName(t)} later; CAST can change that`, c.place);
+    }
+    shared.node = start.node;
+    shared.step = step.node;
+    shared.all = body.all;
+    give evoke Env { name: c.name, shared, columns: columns.map((n, i) => evoke Named { name: n.name, type: types[i] }), est, newest: no, up: env };
+  }
+  immortal q = bindQuery(b, c.query, level, env);
+  shared.node = q.node;
+  give evoke Env { name: c.name, shared, columns: renamed(q.columns, c.columns, what, c.place), est: q.node.est, newest: no, up: env };
+}
+
+// ---- Whole queries ----
+
+reveal ritual bindQuery(b: Binder, q: Query, level: Level, outer: Env?): BoundQuery falters Fault {
+  mortal env = outer;
+  immortal shared: Shared[] = [];
+  chant (immortal c of q.ctes) {
+    immortal e = bindCte(b, c, q.recursive, level, env);
+    shared.push(e.shared);
+    env = e;
+  }
+  immortal empty = newScope([], level);
+  mortal limit: Bx? = void;
+  mortal offset: Bx? = void;
+  ask (immortal x := q.limit) limit = argument(bindExpr(b, empty, x, env), "i", "LIMIT", x.place);
+  ask (immortal x := q.offset) offset = argument(bindExpr(b, empty, x, env), "i", "OFFSET", x.place);
+  immortal most = mostOf(limit, offset);
+
+  immortal body = q.body;
+  mortal out = body is Select ? bindSelect(b, body, q.order, most, level, env) : bindBody(b, body, level, env);
+  mortal node = out.node;
+  ask (!(body is Select) && q.order.length > 0) {
+    // here, there are only the columns of the result
+    immortal cols: Col[] = [];
+    chant (immortal i, c of out.columns) cols.push(evoke Col { table: "", name: c.name, x: slot(c.type, i, c.name), hidden: no, leaf: -1 });
+    immortal s = newScope(cols, level);
+    immortal keys: Key[] = [];
+    chant (immortal o of q.order) {
+      mortal x = constant(nothing);
+      immortal e = o.x;
+      mortal i = -1;
+      ask (e is Literal) ask (e.value.type === Type.Whole) {
+        i = e.value.num - 1;
+        ask (i < 0 || i >= cols.length) failAt(Trouble.Range, `there is no column ${e.value.num} for ORDER BY`, e.place);
+      }
+      x = i >= 0 ? cols[i].x : bindExpr(b, s, e, env);
+      keys.push(evoke Key { x, down: o.down, nullsFirst: o.nullsFirst });
+    }
+    node = sorted(node, keys, most);
+  }
+  ask (limit !== void || offset !== void) {
+    immortal est = most < 0 ? node.est : Math.min(node.est, most);
+    node = evoke Limited { est, cost: node.cost, count: 0, of_: node, limit, offset, left: 0, ready: no };
+  }
+  ask (shared.length > 0) {
+    node = evoke Fresh { est: node.est, cost: node.cost + shared.reduce((n, s) => n + costOf(s), 0), count: 0, of_: node, shared };
+  }
+  give evoke BoundQuery { node, columns: out.columns };
+}
+
+ritual costOf(s: Shared): number {
+  immortal a = s.node;
+  immortal b = s.step;
+  give (a === void ? 0 : a.cost) + (b === void ? 0 : b.cost * 10);
+}
+
+// How many rows are needed, if that is known, or -1.
+ritual mostOf(limit: Bx?, offset: Bx?): number {
+  ask (limit === void) give -1;
+  mortal out = -1;
+  immortal l = limit;
+  immortal o = offset ?? constant(whole(0));
+  ask (l is Known && o is Known) ask (l.type === Type.Whole && o.type === Type.Whole) out = Math.max(0, l.value.num) + Math.max(0, o.value.num);
+  give out;
+}
+
+// ---- Rows to change ----
+
+// The rows of a table that UPDATE or DELETE is about. They start with those of the table itself.
+reveal archetype Matching { scope: Scope, from: From, tree: Inner, table: Table }
+
+reveal ritual bindMatch(b: Binder, t: Table, alias: words, from: Source?, where: Expr?, place): Matching falters Fault {
+  immortal f = evoke From { leaves: [], width: 0, semis: [] };
+  immortal level = newLevel(void);
+  immortal own = tableLeaf(b, f, t, alias === "" ? t.name : alias, place);
+  immortal tree = evoke Inner { items: [own.tree], conds: [] };
+  immortal cols = own.cols;
+  ask (from !== void) {
+    immortal more = bindSource(b, f, from, level, void, no);
+    ask (tablesOf(more.cols).includes(cols[0].table)) failAt(Trouble.Exists, `"${cols[0].table}" is there twice; give one of them another name with AS`, place);
+    tree.items.push(more.tree);
+    chant (immortal c of more.cols) cols.push(c);
+  }
+  immortal s = newScope(cols, level);
+  ask (where !== void) bindWhere(b, f, tree, s, where, void);
+  give evoke Matching { scope: s, from: f, tree, table: t };
+}
+
+reveal ritual planMatch(m: Matching): Node falters Fault {
+  // whole rows are needed, for those that are written back
+  immortal used: tome<number, thuth> = {};
+  chant (immortal i := range(m.from.width)) used[i] = yes;
+  give joinInner(m.from, m.tree, [], used, yes).now.node;
+}
+
+// The columns of a table on their own, for CHECK, DEFAULT and RETURNING. "excluded" stands for the
+// row that INSERT could not put in.
+reveal ritual tableScope(t: Table, excluded: thuth): Scope {
+  immortal cols: Col[] = [];
+  chant (immortal i, c of t.columns) cols.push(evoke Col { table: t.name, name: c.name, x: slot(c.type, i, c.name), hidden: no, leaf: 0 });
+  ask (excluded) chant (immortal i, c of t.columns) {
+    cols.push(evoke Col { table: "excluded", name: c.name, x: slot(c.type, t.size + i, `excluded.${c.name}`), hidden: yes, leaf: 1 });
+  }
+  give newScope(cols, newLevel(void));
+}
+
+reveal archetype Returning { items: Bx[], columns: Named[] }
+reveal ritual bindReturning(b: Binder, s: Scope, items: Item[]): Returning falters Fault {
+  immortal out = evoke Returning { items: [], columns: [] };
+  chant (immortal w of expand(b, s, items)) {
+    immortal x = wanted(b, s, w, void);
+    out.items.push(x);
+    out.columns.push(evoke Named { name: w.name, type: x.type });
+  }
+  give out;
+}

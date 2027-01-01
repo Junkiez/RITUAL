@@ -1,0 +1,485 @@
+// Pages, snapshots and transactions.
+//
+// A page never changes once it is committed. Whoever wants to change one gets a copy with another
+// number, up to the root of its tree. So a transaction is only a number of a root: readers keep
+// theirs and see what was there when they began, and going back means to take the old root again.
+//
+// On disk there are:
+//   meta.a, meta.b    where everything is; written in turns, so that one of them is always complete
+//   pages/12-340      64 pages each: the group, and the commit after which it was written
+//   log/341           what a later commit has changed
+// Now and then the log goes into the groups, and starts anew.
+
+summon { Fault, Trouble, fail } from "../base/fault.rit";
+summon { padStart } from "../base/text.rit";
+summon {
+  Reader, Writer, checksum, getByte, getCount, getInt, newWriter, putByte, putBytes, putCount, putInt, readerOf, sizeOfCount
+} from "../base/bytes.rit";
+summon { Value, getValue, putValue, sizeOfValue } from "../base/values.rit";
+summon { Disk, dropFile, filesIn, putFile } from "./disk.rit";
+
+// A page of a B-tree. Leaves have a row for each key, the others a page more than keys: all below
+// kids[i] is less than keys[i], and the rest is not.
+reveal archetype Page {
+  id,
+  leaf: thuth,
+  keys: Value[][],
+  rows: Value[][],
+  kids: number[],
+  size,        // in bytes, about
+  epoch        // who may still change it
+}
+
+// Where a tree starts, how many entries it has, and the number for the next row.
+reveal archetype Tree { id, root, count, next, epoch }
+
+archetype Freed { commit, pages: number[] }
+
+reveal archetype Store {
+  disk: Disk,
+  pages: tome<number, Page>,
+  raw: tome<number, Reader>,       // those that nobody has looked at yet
+  groups: tome<number, words>,     // the file of each group
+  stale: tome<number, thuth>,      // groups that have changed since
+  commit,                          // the number of the last one
+  root,                            // of the tree with all trees
+  next,                            // the first page that was never used
+  free: number[],
+  waiting: Freed[],                // free as soon as nobody looks at them anymore
+  open: tome<number, number>,      // for each transaction, the commit that it sees
+  writer,                          // the transaction that may write, or 0
+  epochs,
+  logged,                          // bytes in the log
+  readings                         // pages that were read from the disk
+}
+
+reveal archetype Mark { name: words, trees: Tree[], root, own, freed, epoch }
+
+reveal archetype Txn {
+  store: Store,
+  id,
+  commit,                          // what it sees
+  root,
+  trees: tome<number, Tree>,       // those that it has used
+  own: number[],                   // pages it has made
+  freed: number[],                 // pages it has replaced
+  epoch,
+  marks: Mark[],
+  readOnly: thuth,
+  over: thuth
+}
+
+reveal immortal PAGE = 4096;
+immortal GROUP = 64;
+immortal LOG = 2097152; // after so many bytes, the log goes into the groups
+immortal MAGIC = 0x47524D31;
+
+// ---- Pages as bytes ----
+
+reveal ritual sizeOfRow(row: Value[]): number {
+  mortal n = 1;
+  chant (immortal v of row) n += sizeOfValue(v);
+  give n;
+}
+
+ritual putRow(w: Writer, row: Value[]) {
+  putCount(w, row.length);
+  chant (immortal v of row) putValue(w, v);
+}
+
+ritual getRow(r: Reader): Value[] falters Fault {
+  immortal n = getCount(r);
+  immortal out: Value[] = [];
+  chant (mortal i = 0; i < n; i++) out.push(getValue(r));
+  give out;
+}
+
+ritual putPage(w: Writer, p: Page) {
+  putByte(w, p.leaf ? 1 : 2);
+  putCount(w, p.keys.length);
+  chant (immortal k of p.keys) putRow(w, k);
+  ask (p.leaf) chant (immortal row of p.rows) putRow(w, row);
+  else chant (immortal kid of p.kids) putCount(w, kid);
+}
+
+ritual getPage(r: Reader, id): Page falters Fault {
+  immortal kind = getByte(r);
+  ask (kind !== 1 && kind !== 2) fail(Trouble.Damaged, `page ${id} is neither a leaf nor a branch`);
+  immortal start = r.at;
+  immortal n = getCount(r);
+  immortal p = evoke Page { id, leaf: kind === 1, keys: [], rows: [], kids: [], size: 0, epoch: 0 };
+  chant (mortal i = 0; i < n; i++) p.keys.push(getRow(r));
+  ask (p.leaf) chant (mortal i = 0; i < n; i++) p.rows.push(getRow(r));
+  else chant (mortal i = 0; i <= n; i++) p.kids.push(getCount(r));
+  p.size = r.at - start;
+  give p;
+}
+
+// ---- Looking at pages ----
+
+reveal ritual pageOf(s: Store, id): Page falters Fault {
+  ask (s.pages.has(id)) give s.pages[id];
+  ask (!s.raw.has(id)) fail(Trouble.Damaged, `there is no page ${id}`);
+  immortal r = s.raw[id];
+  immortal p = getPage(evoke Reader { bytes: r.bytes, at: r.at, end: r.end }, id);
+  s.raw.drop(id);
+  s.pages[id] = p;
+  s.readings++;
+  give p;
+}
+
+ritual newId(t: Txn): number {
+  immortal s = t.store;
+  immortal id = s.free.length > 0 ? s.free.pop() : s.next++;
+  forget(s, id); // after a restart, the bytes that it had before may still be there
+  t.own.push(id);
+  give id;
+}
+
+reveal ritual newPage(t: Txn, leaf: thuth): Page {
+  immortal p = evoke Page { id: newId(t), leaf, keys: [], rows: [], kids: [], size: 1, epoch: t.epoch };
+  t.store.pages[p.id] = p;
+  give p;
+}
+
+// The page itself if this transaction may still change it, or a copy.
+reveal ritual pageToChange(t: Txn, id): Page falters Fault {
+  immortal old = pageOf(t.store, id);
+  ask (old.epoch === t.epoch) give old;
+  immortal p = evoke Page {
+    id: newId(t),
+    leaf: old.leaf,
+    keys: old.keys.slice(0, old.keys.length),
+    rows: old.rows.slice(0, old.rows.length),
+    kids: old.kids.slice(0, old.kids.length),
+    size: old.size,
+    epoch: t.epoch
+  };
+  t.store.pages[p.id] = p;
+  t.freed.push(id);
+  give p;
+}
+
+reveal ritual freePage(t: Txn, id) { t.freed.push(id); }
+
+// ---- Transactions ----
+
+mortal transactions = 0;
+
+reveal ritual begin(s: Store, readOnly: thuth): Txn {
+  immortal t = evoke Txn {
+    store: s, id: ++transactions, commit: s.commit, root: s.root, trees: {}, own: [], freed: [], epoch: ++s.epochs, marks: [], readOnly, over: no
+  };
+  s.open[t.id] = s.commit;
+  give t;
+}
+
+// Only one transaction writes at a time, and only if nobody has committed since it began. The others
+// have to try again.
+reveal ritual startWriting(t: Txn) falters Fault {
+  immortal s = t.store;
+  ask (s.writer === t.id) give;
+  ask (t.readOnly) fail(Trouble.State, "this transaction is READ ONLY");
+  ask (s.writer !== 0) fail(Trouble.Busy, "another transaction is writing");
+  ask (s.commit !== t.commit) fail(Trouble.Busy, "somebody else has changed the database since this transaction began");
+  s.writer = t.id;
+}
+
+// Pages that were replaced can be used again once every transaction sees a later state.
+ritual reclaim(s: Store) {
+  mortal oldest = s.commit;
+  chant (immortal _, seen of s.open) oldest = Math.min(oldest, seen);
+  immortal still: Freed[] = [];
+  chant (immortal f of s.waiting) {
+    ask (f.commit > oldest) {
+      still.push(f);
+      continue;
+    }
+    chant (immortal id of f.pages) {
+      forget(s, id);
+      s.free.push(id);
+    }
+  }
+  s.waiting = still;
+}
+
+ritual forget(s: Store, id) {
+  ask (s.pages.has(id)) s.pages.drop(id);
+  ask (s.raw.has(id)) s.raw.drop(id);
+}
+
+ritual close(t: Txn) {
+  immortal s = t.store;
+  t.over = yes;
+  s.open.drop(t.id);
+  ask (s.writer === t.id) s.writer = 0;
+  reclaim(s);
+}
+
+reveal ritual rollback(t: Txn) {
+  ask (t.over) give;
+  giveBack(t, 0);
+  close(t);
+}
+
+ritual giveBack(t: Txn, from) {
+  immortal s = t.store;
+  chant (t.own.length > from) {
+    immortal id = t.own.pop();
+    forget(s, id);
+    s.free.push(id);
+  }
+}
+
+// ---- Savepoints ----
+
+ritual copyTree(x: Tree, epoch): Tree { give evoke Tree { id: x.id, root: x.root, count: x.count, next: x.next, epoch }; }
+
+// From here on, pages that the transaction has made so far are copied as well. That is what makes it
+// possible to go back.
+reveal ritual mark(t: Txn, name: words) {
+  t.marks.push(evoke Mark {
+    name, trees: t.trees.values().map(x => copyTree(x, x.epoch)), root: t.root, own: t.own.length, freed: t.freed.length, epoch: t.epoch
+  });
+  t.epoch = ++t.store.epochs;
+}
+
+reveal ritual markAt(t: Txn, name: words): number {
+  mortal i = t.marks.length - 1;
+  chant (i >= 0 && t.marks[i].name !== name) i--;
+  give i;
+}
+
+// Goes back to a mark, which stays.
+reveal ritual backTo(t: Txn, i) {
+  immortal m = t.marks[i];
+  chant (t.marks.length > i + 1) t.marks.pop();
+  giveBack(t, m.own);
+  chant (t.freed.length > m.freed) t.freed.pop();
+  t.root = m.root;
+  t.trees = {};
+  chant (immortal x of m.trees) t.trees[x.id] = copyTree(x, x.epoch);
+  t.epoch = ++t.store.epochs;
+}
+
+// Forgets a mark and those after it, and keeps the changes. If nobody can go back to the pages
+// between two marks, they would stay behind, but they are in freed as all others.
+reveal ritual release(t: Txn, i) { chant (t.marks.length > i) t.marks.pop(); }
+
+// ---- The log ----
+
+ritual sealed(w: Writer): byte[] {
+  putInt(w, checksum(w.bytes, 0, w.bytes.length));
+  give w.bytes;
+}
+
+// Opens what sealed has closed, or gives nothing if it is not complete.
+ritual unsealed(bytes: byte[]): Reader? {
+  immortal end = bytes.length - 4;
+  ask (end < 4) give void;
+  immortal tail = evoke Reader { bytes, at: end, end: bytes.length };
+  immortal sum = getInt(tail) salvage 0;
+  ask (sum !== checksum(bytes, 0, end)) give void;
+  immortal r = evoke Reader { bytes, at: 0, end };
+  immortal magic = getInt(r) salvage 0;
+  give magic === MAGIC ? r : void;
+}
+
+// Numbers of pages, as gaps between them. Most of them are neighbours.
+ritual putIds(w: Writer, ids: number[]) {
+  immortal sorted = ids.sort();
+  putCount(w, sorted.length);
+  mortal last = 0;
+  chant (immortal id of sorted) {
+    putCount(w, id - last);
+    last = id;
+  }
+}
+
+ritual getIds(r: Reader): number[] falters Fault {
+  immortal n = getCount(r);
+  immortal out: number[] = [];
+  mortal last = 0;
+  chant (mortal i = 0; i < n; i++) {
+    last += getCount(r);
+    out.push(last);
+  }
+  give out;
+}
+
+// After a restart nobody looks at old pages anymore, so all of them are free.
+ritual allFree(s: Store): number[] {
+  immortal out = s.free.slice(0, s.free.length);
+  chant (immortal f of s.waiting) chant (immortal id of f.pages) out.push(id);
+  give out;
+}
+
+ritual putState(w: Writer, s: Store) {
+  putInt(w, MAGIC);
+  putCount(w, s.commit);
+  putCount(w, s.root);
+  putCount(w, s.next);
+  putIds(w, allFree(s));
+}
+
+ritual getState(r: Reader, s: Store) falters Fault {
+  s.commit = getCount(r);
+  s.root = getCount(r);
+  s.next = getCount(r);
+  s.free = getIds(r);
+}
+
+ritual putWithId(w: Writer, s: Store, id) falters Fault {
+  putCount(w, id);
+  ask (s.raw.has(id)) {
+    immortal r = s.raw[id];
+    putCount(w, r.end - r.at);
+    chant (mortal i: int = r.at; i < r.end; i++) w.bytes.push(r.bytes[i]);
+    give;
+  }
+  immortal inner = newWriter();
+  putPage(inner, pageOf(s, id));
+  putCount(w, inner.bytes.length);
+  putBytes(w, inner.bytes);
+}
+
+ritual getWithIds(r: Reader, s: Store) falters Fault {
+  immortal n = getCount(r);
+  chant (mortal i = 0; i < n; i++) {
+    immortal id = getCount(r);
+    immortal size = getCount(r);
+    ask (r.at + size > r.end) fail(Trouble.Damaged, `page ${id} is not complete`);
+    forget(s, id);
+    s.raw[id] = evoke Reader { bytes: r.bytes, at: r.at, end: r.at + size };
+    r.at += size;
+  }
+}
+
+ritual logName(n): words { give "log/" + padStart(`${n}`, 9, "0"); }
+
+// Makes the changes last. Once the file is complete, they are there, and before that, they are not.
+reveal ritual commit(t: Txn) falters Fault {
+  ask (t.over) fail(Trouble.State, "this transaction is over");
+  immortal s = t.store;
+  ask (s.writer !== t.id || t.root === s.root) {
+    ask (s.writer === t.id) giveBack(t, 0);
+    close(t);
+    give;
+  }
+  immortal gone: tome<number, thuth> = {};
+  chant (immortal id of t.freed) gone[id] = yes;
+  immortal new_ = t.own.filter(id => !gone.has(id));
+  s.commit++;
+  s.root = t.root;
+  s.waiting.push(evoke Freed { commit: s.commit, pages: t.freed });
+  immortal w = newWriter();
+  putState(w, s);
+  putCount(w, new_.length);
+  chant (immortal id of new_) {
+    putWithId(w, s, id);
+    s.stale[Math.floor(id / GROUP)] = yes;
+  }
+  chant (immortal id of t.freed) s.stale[Math.floor(id / GROUP)] = yes;
+  immortal bytes = sealed(w);
+  putFile(s.disk, logName(s.commit), bytes);
+  s.logged += bytes.length;
+  close(t);
+  ask (s.logged > LOG) checkpoint(s);
+}
+
+// Writes the groups that have changed, then where they are, and only then drops what is old.
+reveal ritual checkpoint(s: Store) falters Fault {
+  ask (s.logged === 0) give;
+  ask (s.writer !== 0) fail(Trouble.Busy, "another transaction is writing");
+  immortal old: words[] = filesIn(s.disk, "log/");
+  immortal free: tome<number, thuth> = {};
+  chant (immortal id of allFree(s)) free[id] = yes;
+  chant (immortal group of s.stale.keys()) {
+    immortal w = newWriter();
+    putInt(w, MAGIC);
+    immortal ids = range(group * GROUP, Math.min(s.next, (group + 1) * GROUP)).filter(id => id > 0 && !free.has(id) && (s.pages.has(id) || s.raw.has(id)));
+    putCount(w, ids.length);
+    chant (immortal id of ids) putWithId(w, s, id);
+    ask (s.groups.has(group)) old.push(s.groups[group]);
+    s.groups[group] = `pages/${group}-${s.commit}`;
+    putFile(s.disk, s.groups[group], sealed(w));
+  }
+  immortal w = newWriter();
+  putState(w, s);
+  putCount(w, s.groups.length);
+  chant (immortal group, path of s.groups) {
+    putCount(w, group);
+    putCount(w, Number(path.split("-")[1]));
+  }
+  // the one that is older, or damaged, gives way
+  immortal a = metaCommit(s.disk, "meta.a");
+  immortal b = metaCommit(s.disk, "meta.b");
+  putFile(s.disk, a <= b ? "meta.a" : "meta.b", sealed(w));
+  // the other one still names the old groups, so it has to go before they do
+  dropFile(s.disk, a <= b ? "meta.b" : "meta.a");
+  chant (immortal path of old) dropFile(s.disk, path);
+  s.stale = {};
+  s.logged = 0;
+}
+
+ritual metaCommit(d: Disk, path: words): number {
+  ask (!d.files.has(path)) give -1;
+  immortal r = unsealed(d.files[path]);
+  ask (r === void) give -1;
+  give getCount(r) salvage -1;
+}
+
+// ---- Opening ----
+
+reveal ritual open(disk: Disk): Store falters Fault {
+  immortal s = evoke Store {
+    disk, pages: {}, raw: {}, groups: {}, stale: {}, commit: 0, root: 0, next: 1, free: [], waiting: [], open: {}, writer: 0, epochs: 0, logged: 0, readings: 0
+  };
+  immortal a = metaCommit(disk, "meta.a");
+  immortal b = metaCommit(disk, "meta.b");
+  ask (a >= 0 || b >= 0) openGroups(s, a > b ? "meta.a" : "meta.b");
+  else ask (disk.files.has("meta.a") && disk.files.has("meta.b")) fail(Trouble.Damaged, "both meta.a and meta.b are damaged");
+  chant (immortal path of filesIn(disk, "log/")) {
+    immortal n = Number(path.substring(4));
+    ask (n <= s.commit) { // from before the last checkpoint
+      dropFile(disk, path);
+      continue;
+    }
+    immortal bytes = disk.files[path];
+    immortal r = unsealed(bytes);
+    // the last commit was cut off, so it did not happen
+    ask (r === void || n !== s.commit + 1) {
+      ask (disk.files.has(logName(n + 1)) || n !== s.commit + 1) fail(Trouble.Damaged, `${path} is damaged, and there are later commits`);
+      dropFile(disk, path);
+      banish;
+    }
+    getState(r, s);
+    getWithIds(r, s);
+    s.logged += bytes.length;
+  }
+  // groups with the changes of the log are not up to date
+  ask (s.logged > 0) chant (immortal g of range(Math.ceil(s.next / GROUP))) s.stale[g] = yes;
+  immortal used: tome<words, thuth> = {};
+  chant (immortal _, path of s.groups) used[path] = yes;
+  chant (immortal path of filesIn(disk, "pages/")) ask (!used.has(path)) dropFile(disk, path);
+  give s;
+}
+
+ritual openGroups(s: Store, meta: words) falters Fault {
+  immortal r = unsealed(s.disk.files[meta]);
+  ask (r === void) fail(Trouble.Damaged, `${meta} is damaged`);
+  else {
+    getState(r, s);
+    immortal n = getCount(r);
+    chant (mortal i = 0; i < n; i++) {
+      immortal group = getCount(r);
+      immortal written = getCount(r);
+      immortal path = `pages/${group}-${written}`;
+      ask (!s.disk.files.has(path)) fail(Trouble.Damaged, `${path} is missing`);
+      immortal pages = unsealed(s.disk.files[path]);
+      ask (pages === void) fail(Trouble.Damaged, `${path} is damaged`);
+      else getWithIds(pages, s);
+      s.groups[group] = path;
+    }
+  }
+}

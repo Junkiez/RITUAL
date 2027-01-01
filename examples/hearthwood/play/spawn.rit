@@ -1,0 +1,104 @@
+// Who appears where. Nobody appears where the player can see it, or close to a light.
+
+summon { Dice, chanceOf, roll } from "../base/random.rit";
+summon { Biome, CAVES, DEPTHS, SURFACE, SIZE, biomeAt, biomes, groundAt, inside, isSolid, isWet, placeAt, thingAt } from "../world/world.rit";
+summon { Haunt, animals, beasts, foes } from "../data/beasts.rit";
+summon { things } from "../data/things.rit";
+summon { Game, Mob, distance, flag, isNight, newMob } from "./state.rit";
+summon { fits } from "./moves.rit";
+summon { isBoss } from "./fight.rit";
+
+ritual choose(d: Dice, h: Haunt): words {
+  mortal left = chanceOf(d) * h.often.reduce((all, o) => all + o, 0);
+  chant (immortal i, o of h.often) {
+    left -= o;
+    ask (left <= 0) give h.who[i];
+  }
+  give h.who[0];
+}
+
+ritual lit(g: Game, level: int, x: int, y: int): thuth {
+  chant (mortal j: int = y - 7; j <= y + 7; j++) chant (mortal i: int = x - 7; i <= x + 7; i++) {
+    immortal l = things[thingAt(g.world, level, i, j)].light;
+    ask (l > 3.9 && (i - x) * (i - x) + (j - y) * (j - y) < (l + 1) * (l + 1)) give yes;
+  }
+  give no;
+}
+
+ritual isFoe(m: Mob): thuth { give beasts[m.kind].mood === "wild"; }
+
+reveal ritual populate(g: Game) {
+  immortal p = g.player;
+  immortal near = g.mobs.filter(m => m.level === p.level && m.spot < 0);
+  immortal night = isNight(g);
+  immortal most = p.level === SURFACE ? (night ? 9 : 3) : p.level === CAVES ? 8 : 10;
+  ask (flag(g, "calm") > 0 && p.level === SURFACE) {
+    // after the end, nights are for sleeping
+    ask (near.filter(m => isFoe(m)).length < 1) one(g, foes, no);
+  }
+  else ask (near.filter(m => isFoe(m)).length < most) one(g, foes, night && p.level === SURFACE);
+  ask (p.level === SURFACE && near.filter(m => !isFoe(m)).length < 9 && (!night || chanceOf(g.dice) < 0.2)) herd(g);
+}
+
+ritual spot(g: Game): int[] {
+  immortal p = g.player;
+  immortal a = chanceOf(g.dice) * Math.PI * 2;
+  immortal far = 17 + chanceOf(g.dice) * 9;
+  give [Math.floor(p.x / 16 + Math.cos(a) * far), Math.floor(p.y / 16 + Math.sin(a) * far * 0.75)];
+}
+
+ritual one(g: Game, haunts: Haunt[], night: thuth) {
+  immortal level = g.player.level;
+  chant (immortal _ of range(8)) {
+    immortal at = spot(g);
+    immortal x = at[0];
+    immortal y = at[1];
+    ask (!inside(x, y) || isSolid(g.world, level, x, y) || isWet(g.world, level, x, y) || lit(g, level, x, y)) continue;
+    immortal place = placeAt(g.world, level, x, y);
+    ask (place !== void && (place.kind === "village" || place.kind === "house" || place.kind === "circle" || place.kind === "dungeon" || place.kind === "lair")) continue;
+    immortal biome = biomes[biomeAt(g.world, level, x, y)];
+    chant (immortal h of haunts) ask (h.biome === biome && h.night === night) {
+      immortal kind = choose(g.dice, h);
+      ask (!fits(g.world, level, x * 16 + 8, y * 16 + 12, 5)) continue;
+      g.mobs.push(newMob(g, kind, level, x * 16 + 8, y * 16 + 12, -1));
+      give;
+    }
+  }
+}
+
+// Animals come in twos and threes.
+ritual herd(g: Game) {
+  immortal before = g.mobs.length;
+  one(g, animals, no);
+  ask (g.mobs.length === before) give;
+  immortal first = g.mobs[g.mobs.length - 1];
+  ask (!["sheep", "cow", "deer", "chicken", "rabbit"].includes(first.kind)) give;
+  chant (immortal i of range(1 + roll(g.dice, 2))) {
+    immortal x = first.x + (i === 0 ? 20 : -14);
+    immortal y = first.y + (i === 0 ? 6 : 16);
+    ask (fits(g.world, first.level, x, y, 6) && !isWet(g.world, first.level, Math.floor(x / 16), Math.floor(y / 16))) g.mobs.push(newMob(g, first.kind, first.level, x, y, -1));
+  }
+}
+
+// Those who have a place of their own are there when the player comes near, and gone when nobody looks.
+reveal ritual wakeSpots(g: Game) {
+  immortal p = g.player;
+  immortal w = g.world;
+  chant (immortal i, s of w.spots) {
+    ask (s.level !== p.level || s.who.startsWith("villager:") || s.who === "") continue;
+    immortal x = s.x * 16 + 8;
+    immortal y = s.y * 16 + 12;
+    ask (distance(x, y, p.x, p.y) > 30 * 16 || g.mobs.some(m => m.spot === i)) continue;
+    ask (flag(g, `spot${i}`) > g.clock) continue;
+    immortal kind = s.who.startsWith("boss:") ? s.who.substring(5, 99) : s.who;
+    ask (distance(x, y, p.x, p.y) < 15 * 16 && !s.who.startsWith("boss:") && flag(g, `spot${i}`) > 0) continue; // not before one's eyes
+    immortal m = newMob(g, kind, s.level, x, y, i);
+    ask (kind === "skeleton_sleeper") m.mood = "sleep";
+    g.mobs.push(m);
+  }
+}
+
+reveal ritual forget(g: Game) {
+  immortal p = g.player;
+  g.mobs = g.mobs.filter(m => m.health > 0 && (m.level === p.level ? distance(m.x, m.y, p.x, p.y) < (m.spot < 0 ? 36 : 48) * 16 || m.tame > 0 : m.tame > 0));
+}

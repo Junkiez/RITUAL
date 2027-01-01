@@ -1,0 +1,340 @@
+// JSON as a tree, for the JSON functions of SQL and for bringing rows in and out. A database gets
+// JSON of any shape, so it cannot say beforehand what it expects.
+
+summon { Fault, Trouble, fail } from "../base/fault.rit";
+summon { isDigit, isSpace } from "../base/text.rit";
+summon { Type, Value, isFalse, isTrue, nothing, real, show, showReal, text, truth, whole } from "../base/values.rit";
+
+reveal archetype Null { is: thuth }
+reveal archetype Bool { is: thuth }
+reveal archetype Num { x, whole: thuth }
+reveal archetype Str { s: words }
+reveal archetype List { items: Json[] }
+reveal archetype Field { name: words, value: Json }
+reveal archetype Object { fields: Field[] } // in the order of the text
+reveal spirit Json { Null, Bool, Num, Str, List, Object }
+
+// ---- Reading ----
+
+archetype Reader { s: words, at: int, depth }
+
+ritual wrong(r: Reader, what: words) falters Fault {
+  fail(Trouble.Syntax, `the JSON is wrong at character ${r.at + 1}: ${what}`);
+}
+
+ritual skip(r: Reader) { chant (r.at < r.s.length && isSpace(r.s.charCodeAt(r.at))) r.at++; }
+
+ritual next(r: Reader): number { give r.at < r.s.length ? r.s.charCodeAt(r.at) : -1; }
+
+ritual need(r: Reader, c: words) falters Fault {
+  skip(r);
+  ask (next(r) !== c.charCodeAt(0)) wrong(r, `there should be ${c}`);
+  r.at++;
+}
+
+ritual takes(r: Reader, word: words): thuth {
+  ask (r.at + word.length > r.s.length || r.s.substring(r.at, r.at + word.length) !== word) give no;
+  r.at += word.length;
+  give yes;
+}
+
+ritual hexDigit(c): number { give c >= 48 && c <= 57 ? c - 48 : (c | 32) >= 97 && (c | 32) <= 102 ? (c | 32) - 87 : -1; }
+
+ritual string(r: Reader): words falters Fault {
+  need(r, "\"");
+  mortal out = "";
+  mortal from = r.at;
+  chant {
+    immortal c = next(r);
+    ask (c < 0) wrong(r, "these words never end");
+    ask (c < 32) wrong(r, "a line cannot end inside of words");
+    ask (c === 34) {
+      out += r.s.substring(from, r.at);
+      r.at++;
+      give out;
+    }
+    ask (c !== 92) {
+      r.at++;
+      continue;
+    }
+    out += r.s.substring(from, r.at);
+    r.at++;
+    immortal e = next(r) < 0 ? "" : r.s.substring(r.at, r.at + 1);
+    r.at++;
+    divine (e) {
+      "n" => out += "\n";
+      "t" => out += "\t";
+      "r" => out += "\r";
+      "b" => out += String.fromCharCode(8);
+      "f" => out += String.fromCharCode(12);
+      "\"", "\\", "/" => out += e;
+      "u" => {
+        mortal code = 0;
+        chant (mortal i = 0; i < 4; i++) {
+          immortal d = hexDigit(next(r));
+          ask (d < 0) wrong(r, "\\u needs four digits");
+          code = code * 16 + d;
+          r.at++;
+        }
+        out += String.fromCharCode(code);
+      }
+      else => wrong(r, "there is no such \\");
+    }
+    from = r.at;
+  }
+}
+
+ritual digits(r: Reader): number {
+  immortal from = r.at;
+  chant (isDigit(next(r))) r.at++;
+  give r.at - from;
+}
+
+ritual number(r: Reader): Json falters Fault {
+  immortal from = r.at;
+  mortal isWhole = yes;
+  ask (next(r) === 45) r.at++;
+  immortal zero = next(r) === 48;
+  immortal n = digits(r);
+  ask (n === 0 || zero && n > 1) wrong(r, "this is no number");
+  ask (next(r) === 46) {
+    isWhole = no;
+    r.at++;
+    ask (digits(r) === 0) wrong(r, "there are no digits behind the point");
+  }
+  ask ((next(r) | 32) === 101) {
+    isWhole = no;
+    r.at++;
+    ask (next(r) === 43 || next(r) === 45) r.at++;
+    ask (digits(r) === 0) wrong(r, "there are no digits behind the e");
+  }
+  immortal x = Number(r.s.substring(from, r.at));
+  give evoke Num { x, whole: isWhole && Math.abs(x) <= 9007199254740991 };
+}
+
+ritual value(r: Reader): Json falters Fault {
+  skip(r);
+  immortal c = next(r);
+  ask (r.depth > 200) wrong(r, "it is nested too deep");
+  ask (c === 34) give evoke Str { s: string(r) };
+  ask (c === 45 || isDigit(c)) give number(r);
+  ask (takes(r, "null")) give evoke Null { is: yes };
+  ask (takes(r, "true")) give evoke Bool { is: yes };
+  ask (takes(r, "false")) give evoke Bool { is: no };
+  ask (c === 91) {
+    immortal out = evoke List { items: [] };
+    r.at++;
+    r.depth++;
+    skip(r);
+    ask (next(r) !== 93) do {
+      out.items.push(value(r));
+      skip(r);
+    } chant (comma(r));
+    need(r, "]");
+    r.depth--;
+    give out;
+  }
+  ask (c === 123) {
+    immortal out = evoke Object { fields: [] };
+    r.at++;
+    r.depth++;
+    skip(r);
+    ask (next(r) !== 125) do {
+      skip(r);
+      immortal name = string(r);
+      need(r, ":");
+      setField(out, name, value(r));
+      skip(r);
+    } chant (comma(r));
+    need(r, "}");
+    r.depth--;
+    give out;
+  }
+  wrong(r, c < 0 ? "it ends too early" : `nothing starts with ${r.s.substring(r.at, r.at + 1)}`);
+  doom "never";
+}
+
+ritual comma(r: Reader): thuth {
+  ask (next(r) !== 44) give no;
+  r.at++;
+  give yes;
+}
+
+reveal ritual readJson(s: words): Json falters Fault {
+  immortal r = evoke Reader { s, at: 0, depth: 0 };
+  immortal out = value(r);
+  skip(r);
+  ask (r.at < s.length) wrong(r, "there is more behind it");
+  give out;
+}
+
+// ---- Writing ----
+
+immortal HEX = "0123456789abcdef";
+
+reveal ritual quoteJson(s: words): words {
+  mortal out = "\"";
+  mortal from = 0;
+  chant (mortal i: int = 0; i < s.length; i++) {
+    immortal c = s.charCodeAt(i);
+    ask (c >= 32 && c !== 34 && c !== 92) continue;
+    out += s.substring(from, i);
+    from = i + 1;
+    divine (c) {
+      34 => out += "\\\"";
+      92 => out += "\\\\";
+      10 => out += "\\n";
+      13 => out += "\\r";
+      9 => out += "\\t";
+      else => out += "\\u00" + HEX.substring(c >> 4, (c >> 4) + 1) + HEX.substring(c & 15, (c & 15) + 1);
+    }
+  }
+  give out + s.substring(from, s.length) + "\"";
+}
+
+reveal ritual showJson(j: Json): words {
+  divine (j) {
+    Null => give "null";
+    Bool x => give x.is ? "true" : "false";
+    Num x => give `${x.x}`;
+    Str x => give quoteJson(x.s);
+    List x => give `[${x.items.map(i => showJson(i)).join(",")}]`;
+    Object x => give `{${x.fields.map(f => `${quoteJson(f.name)}:${showJson(f.value)}`).join(",")}}`;
+  }
+}
+
+// ---- Parts ----
+
+reveal ritual fieldOf(o: Object, name: words): Json? {
+  chant (immortal f of o.fields) ask (f.name === name) give f.value;
+  give void;
+}
+
+reveal ritual setField(o: Object, name: words, v: Json) {
+  chant (immortal f of o.fields) ask (f.name === name) {
+    f.value = v;
+    give;
+  }
+  o.fields.push(evoke Field { name, value: v });
+}
+
+// A step of a path such as $.people[2].name or $["odd name"].
+archetype Step { name: words, index, isIndex: thuth }
+
+ritual pathOf(path: words): Step[] falters Fault {
+  immortal out: Step[] = [];
+  immortal r = evoke Reader { s: path, at: 0, depth: 0 };
+  ask (!takes(r, "$")) fail(Trouble.Syntax, `a JSON path starts with $, and not like "${path}"`);
+  chant (r.at < path.length) {
+    ask (takes(r, ".")) {
+      immortal from = r.at;
+      chant (r.at < path.length && next(r) !== 46 && next(r) !== 91) r.at++;
+      ask (r.at === from) fail(Trouble.Syntax, `there is a name missing in the JSON path "${path}"`);
+      out.push(evoke Step { name: path.substring(from, r.at), index: 0, isIndex: no });
+      continue;
+    }
+    need(r, "[");
+    ask (next(r) === 34) out.push(evoke Step { name: string(r), index: 0, isIndex: no });
+    else {
+      immortal back = takes(r, "-"); // from the end
+      immortal from = r.at;
+      ask (digits(r) === 0) fail(Trouble.Syntax, `there is a number missing in the JSON path "${path}"`);
+      immortal n = Number(path.substring(from, r.at));
+      out.push(evoke Step { name: "", index: back ? -n : n, isIndex: yes });
+    }
+    need(r, "]");
+  }
+  give out;
+}
+
+ritual stepInto(j: Json, s: Step): Json? {
+  ask (j is List) {
+    ask (!s.isIndex) give void;
+    immortal i = s.index < 0 ? j.items.length + s.index : s.index;
+    give i >= 0 && i < j.items.length ? j.items[i] : void;
+  }
+  ask (j is Object && !s.isIndex) give fieldOf(j, s.name);
+  give void;
+}
+
+reveal ritual atPath(j: Json, path: words): Json? falters Fault {
+  mortal at: Json? = j;
+  chant (immortal s of pathOf(path)) {
+    immortal here = at;
+    ask (here === void) give void;
+    else at = stepInto(here, s);
+  }
+  give at;
+}
+
+// The same JSON with another value at a path. What is missing on the way there is made.
+reveal ritual withPath(j: Json, path: words, v: Json): Json falters Fault { give put(j, pathOf(path), 0, v); }
+
+ritual put(j: Json?, steps: Step[], n, v: Json): Json falters Fault {
+  ask (n === steps.length) give v;
+  immortal s = steps[n];
+  ask (s.isIndex) {
+    immortal out = evoke List { items: [] };
+    ask (j !== void) {
+      ask (j is List) chant (immortal i of j.items) out.items.push(i);
+      else give j;
+    }
+    immortal at = s.index < 0 ? out.items.length + s.index : s.index;
+    ask (at < 0 || at > out.items.length) give out; // there would be a hole
+    ask (at === out.items.length) out.items.push(put(void, steps, n + 1, v));
+    else out.items[at] = put(out.items[at], steps, n + 1, v);
+    give out;
+  }
+  immortal out = evoke Object { fields: [] };
+  ask (j !== void) {
+    ask (j is Object) chant (immortal f of j.fields) setField(out, f.name, f.value);
+    else give j;
+  }
+  setField(out, s.name, put(fieldOf(out, s.name), steps, n + 1, v));
+  give out;
+}
+
+reveal ritual kindOf(j: Json): words {
+  divine (j) {
+    Null => give "null";
+    Bool => give "boolean";
+    Num x => give x.whole ? "integer" : "real";
+    Str => give "text";
+    List => give "array";
+    Object => give "object";
+  }
+}
+
+// ---- Values of the database ----
+
+// Lists and objects stay JSON, as words.
+reveal ritual fromJson(j: Json): Value {
+  divine (j) {
+    Null => give nothing;
+    Bool x => give truth(x.is);
+    Num x => give x.whole ? whole(x.x) : real(x.x);
+    Str x => give text(x.s);
+    List, Object => give text(showJson(j));
+  }
+}
+
+reveal ritual toJson(v: Value): Json {
+  divine (v.type) {
+    Type.Nothing => give evoke Null { is: yes };
+    Type.Truth => give evoke Bool { is: v.num !== 0 };
+    Type.Whole => give evoke Num { x: v.num, whole: yes };
+    Type.Real => give evoke Num { x: v.num, whole: no };
+    Type.Text, Type.Date, Type.Moment => give evoke Str { s: show(v) };
+  }
+}
+
+// Quicker than making a tree first.
+reveal ritual valueJson(v: Value): words {
+  divine (v.type) {
+    Type.Nothing => give "null";
+    Type.Truth => give v.num !== 0 ? "true" : "false";
+    Type.Whole => give `${v.num}`;
+    Type.Real => give showReal(v.num);
+    Type.Text, Type.Date, Type.Moment => give quoteJson(show(v));
+  }
+}

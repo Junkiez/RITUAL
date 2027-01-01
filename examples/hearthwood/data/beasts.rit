@@ -1,0 +1,134 @@
+// Who lives in the wild, below it, and behind the locked doors.
+
+summon { Drop, dropsOf } from "./drops.rit";
+summon { Biome } from "../world/world.rit";
+
+reveal archetype Beast {
+  id: words,
+  name: words,
+  art: words,       // a drawing in art/beasts.rit, "person" or "bones"
+  metal: words,
+  swaps: words,     // other colors
+  health: number,
+  hurts: number,    // damage of one hit
+  pace: number,     // pixels in a second
+  sees: number,     // how far, in tiles
+  mood: words,      // "calm" animals run away when hurt, "shy" ones when they see you, "proud" ones fight back,
+                    // "wild" ones attack
+  moves: words,     // "walk", "hop", "fly", "ghost" (through walls) or "dig"
+  fights: words,    // "bite", "leap", "shoot", "spit", "slam", "boss" or ""
+  thick: number,    // half of its width, in pixels
+  heavy: number,    // 1 is pushed away by a hit, 0 is not
+  worth: number,    // what one learns from it
+  drops: Drop[]
+}
+
+reveal immortal beasts: tome<words, Beast> = {};
+
+ritual beast(id: words, name: words, art: words, metal: words, swaps: words, health, hurts, pace, sees, mood: words, moves: words, fights: words, thick, worth, drops: words): Beast {
+  immortal b = evoke Beast { id, name, art, metal, swaps, health, hurts, pace, sees, mood, moves, fights, thick, heavy: 1, worth, drops: dropsOf(drops) };
+  beasts[id] = b;
+  give b;
+}
+
+// ---- Animals ----
+
+beast("rabbit", "Rabbit", "rabbit", "", "", 4, 0, 62, 5, "shy", "hop", "", 4, 1, "raw_meat:1 hide:1:0.4");
+beast("chicken", "Chicken", "chicken", "", "", 5, 0, 26, 4, "calm", "walk", "", 4, 1, "raw_chicken:1 feather:1-3");
+beast("sheep", "Sheep", "sheep", "", "", 12, 0, 22, 4, "calm", "walk", "", 7, 2, "wool:2-4 raw_meat:1-2");
+beast("cow", "Cow", "cow", "", "", 18, 0, 20, 4, "calm", "walk", "", 8, 2, "raw_meat:2-4 hide:1-3");
+beast("deer", "Deer", "deer", "", "", 14, 0, 74, 7, "shy", "walk", "", 7, 3, "raw_meat:2-3 hide:1-2");
+beast("boar", "Boar", "boar", "", "", 20, 5, 46, 5, "proud", "walk", "leap", 7, 5, "raw_meat:2-3 hide:1-2 fang:1:0.2");
+beast("cat", "Cat", "cat", "", "", 10, 0, 40, 5, "shy", "walk", "", 5, 0, "");
+
+// ---- Creatures of the surface ----
+
+beast("slime", "Slime", "slime", "green", "", 14, 4, 34, 7, "wild", "hop", "leap", 6, 4, "gel:1-2 coin:1-3:0.5");
+beast("wolf", "Wolf", "wolf", "", "", 24, 7, 66, 9, "wild", "walk", "leap", 7, 9, "hide:1-2 fang:1:0.45 raw_meat:1:0.5");
+beast("bear", "Bear", "bear", "", "", 60, 13, 48, 5, "proud", "walk", "bite", 9, 20, "hide:3-5 raw_meat:3-4 fang:1-2");
+beast("spider", "Spider", "spider", "", "", 18, 6, 56, 8, "wild", "walk", "leap", 7, 8, "string:1-3 silk:1:0.3 spider_eye:1:0.35");
+beast("scorpion", "Scorpion", "scorpion", "", "", 30, 10, 44, 7, "wild", "walk", "bite", 7, 13, "sting:1:0.6 coin:2-6:0.4");
+beast("toad", "Bog toad", "toad", "", "", 26, 7, 38, 7, "wild", "hop", "spit", 7, 10, "gel:1-3 bottle:1:0.1");
+beast("wisp", "Wisp", "wisp", "", "", 12, 6, 42, 8, "wild", "fly", "spit", 4, 10, "ghost_dust:1:0.5 glow_mushroom:1:0.3");
+beast("ghost", "Ghost", "ghost", "", "", 24, 9, 34, 9, "wild", "ghost", "bite", 6, 14, "ghost_dust:1-2 coin:3-9:0.5");
+
+ritual somebody(id: words, name: words, art: words, swaps: words, health, hurts, pace, fights: words, worth, drops: words): Beast {
+  give beast(id, name, art, "", swaps, health, hurts, pace, 9, "wild", "walk", fights, 5, worth, drops);
+}
+immortal GOBLIN = "s>6f9f4a S>4a7440 q>3c2c30 Q>2a2028 u>8a5a3a U>553526 v>4a3c32 V>33292a i>f2c94e";
+immortal HUSK = "s>9aa08e S>6a7068 q>4a4550 Q>332f3a u>5a5262 U>3d3746 v>463e44 V>332c34 i>f05a4a";
+somebody("goblin", "Goblin", "person", GOBLIN, 22, 6, 54, "bite", 9, "coin:3-9 stick:1-2:0.4 bread:1:0.15");
+somebody("goblin_archer", "Goblin archer", "person", GOBLIN + " u>5f7a3a U>3a5030", 18, 6, 48, "shoot", 10, "coin:3-9 arrow:2-6:0.8");
+beasts["goblin_chief"] = somebody("goblin_chief", "Goblin chief", "person", GOBLIN + " u>a03038 U>6c2030 q>c8413b Q>7e2535", 80, 12, 46, "slam", 45, "coin:25-50 skull_cup:1 gold_ingot:1:0.5 iron_ingot:1-2");
+somebody("husk", "Husk", "person", HUSK, 26, 7, 36, "bite", 9, "bone:1-2 coin:1-6:0.6 cloth:1:0.12");
+somebody("frost_husk", "Frozen husk", "person", HUSK + " s>b8d4e0 S>88a8c0 u>5a7a98 U>3c5674 i>80f0ff", 36, 10, 34, "bite", 14, "bone:1-2 ice:1-2 frost_core:1:0.08 coin:2-8:0.6");
+somebody("sand_husk", "Bandaged husk", "person", HUSK + " s>d8c49a S>a89068 u>d0ba8c U>a08a60 v>c0a878 V>907c54", 44, 12, 36, "bite", 17, "bone:1-2 cloth:1-2 coin:4-12:0.7");
+somebody("husk_knight", "Hollow knight", "person", HUSK + " u>4a4458 U>2e2a3a q>6c6078 Q>4a4258 v>2e2a3a V>1f1b28", 70, 16, 38, "slam", 28, "iron_ingot:1:0.5 coin:8-20 silver_ingot:1:0.15");
+somebody("bone_archer", "Bone archer", "bones", "", 24, 8, 36, "shoot", 13, "bone:2-4 arrow:3-8 coin:2-8:0.5");
+somebody("skeleton_sleeper", "Bones that woke up", "bones", "", 20, 7, 40, "bite", 9, "bone:2-4 coin:2-8:0.5");
+
+// ---- Below ----
+
+beast("bat", "Bat", "bat", "", "", 10, 4, 72, 9, "wild", "fly", "bite", 5, 5, "");
+beast("ice_slime", "Ice slime", "slime", "ice", "", 26, 8, 34, 7, "wild", "hop", "leap", 6, 11, "gel:1-2 ice:1-2 frost_core:1:0.1");
+beast("lava_slime", "Ember slime", "slime", "ember", "", 40, 12, 36, 7, "wild", "hop", "leap", 6, 16, "gel:2-3 coal:1-3");
+beast("golem", "Golem", "golem", "stone", "", 90, 17, 28, 7, "wild", "walk", "slam", 9, 34, "stone:3-6 iron_ore:1-3 golem_heart:1:0.25");
+beast("imp", "Imp", "imp", "", "", 34, 11, 58, 10, "wild", "fly", "spit", 5, 20, "imp_horn:1:0.6 coal:1-2 coin:4-10:0.5");
+beasts["golem"].heavy = 0.2;
+beasts["bear"].heavy = 0.4;
+beasts["husk_knight"].heavy = 0.4;
+beasts["goblin_chief"].heavy = 0.4;
+
+// ---- The four ----
+
+ritual boss(id: words, name: words, health, hurts, pace, worth, drops: words) {
+  beast(id, name, id, "", "", health, hurts, pace, 14, "wild", "walk", "boss", 11, worth, drops).heavy = 0;
+}
+boss("barrow_king", "The Barrow King", 850, 13, 42, 150, "ember_barrow:1 bone:6-10 coin:80");
+boss("frost_warden", "The Frost Warden", 1500, 18, 38, 250, "ember_frost:1 frost_core:2-3 coin:120");
+boss("sand_worm", "The Worm Under the Sand", 1150, 19, 60, 350, "ember_sand:1 golem_heart:1 coin:160");
+boss("hollow_king", "The Hollow King", 4800, 26, 52, 800, "hollow_crown:1 coin:500");
+
+// ---- Where they are ----
+
+reveal archetype Haunt { biome: Biome, night: thuth, who: words[], often: number[] }
+
+ritual haunt(biome: Biome, night: thuth, list: words): Haunt {
+  immortal parts = list.split(" ");
+  give evoke Haunt { biome, night, who: parts.map(p => p.split(":")[0]), often: parts.map(p => Number(p.split(":")[1])) };
+}
+
+// Animals come by day, and the others mostly by night.
+reveal immortal animals = [
+  haunt(Biome.Meadow, no, "rabbit:4 sheep:5 cow:4 chicken:4 deer:1"),
+  haunt(Biome.Forest, no, "deer:4 rabbit:3 boar:3 chicken:1"),
+  haunt(Biome.Maple, no, "deer:4 rabbit:3 boar:2 sheep:1"),
+  haunt(Biome.Darkwood, no, "boar:3 deer:2 bear:1"),
+  haunt(Biome.Snow, no, "rabbit:3 deer:3 bear:1"),
+  haunt(Biome.Mountain, no, "sheep:2 bear:1 rabbit:1"),
+  haunt(Biome.Dryland, no, "cow:3 rabbit:2 boar:2"),
+  haunt(Biome.Desert, no, "rabbit:1")
+];
+reveal immortal foes = [
+  haunt(Biome.Meadow, no, "slime:1"),
+  haunt(Biome.Meadow, yes, "husk:5 slime:4 wolf:1"),
+  haunt(Biome.Beach, yes, "slime:3 husk:1"),
+  haunt(Biome.Forest, no, "slime:3 wolf:1"),
+  haunt(Biome.Forest, yes, "wolf:4 husk:4 spider:3"),
+  haunt(Biome.Maple, no, "slime:2 wolf:1"),
+  haunt(Biome.Maple, yes, "wolf:3 husk:4 spider:2 goblin:1"),
+  haunt(Biome.Darkwood, no, "spider:3 wolf:2 slime:1"),
+  haunt(Biome.Darkwood, yes, "spider:4 ghost:3 wolf:3 wisp:2"),
+  haunt(Biome.Swamp, no, "toad:4 slime:2"),
+  haunt(Biome.Swamp, yes, "toad:4 wisp:4 ghost:1"),
+  haunt(Biome.Snow, no, "ice_slime:2 wolf:2"),
+  haunt(Biome.Snow, yes, "wolf:4 frost_husk:4 ice_slime:2"),
+  haunt(Biome.Mountain, no, "goblin:1 wolf:1"),
+  haunt(Biome.Mountain, yes, "goblin:3 husk:2 bat:2"),
+  haunt(Biome.Desert, no, "scorpion:3"),
+  haunt(Biome.Desert, yes, "scorpion:4 sand_husk:3"),
+  haunt(Biome.Dryland, no, "scorpion:1 boar:1"),
+  haunt(Biome.Dryland, yes, "husk:3 scorpion:2 goblin:2"),
+  haunt(Biome.Cave, no, "bat:4 slime:3 spider:3 husk:2 goblin:1 golem:0.3"),
+  haunt(Biome.Depth, no, "imp:4 lava_slime:3 bone_archer:3 husk_knight:2 golem:2 ghost:2")
+];

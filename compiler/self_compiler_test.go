@@ -85,7 +85,7 @@ func compareCompilers(p *host.Program, files []selfFile, killable bool) error {
 	if err != nil {
 		wrong = filepath.ToSlash(err.Error())
 	}
-	if problem = strings.ReplaceAll(problem, "\\", "/"); problem != wrong {
+	if problem = filepath.ToSlash(problem); problem != wrong {
 		return fmt.Errorf("it says %q instead of %q", problem, wrong)
 	}
 	for i := range want.Warnings {
@@ -162,18 +162,32 @@ func parts(wasm []byte) (out []modulePart) {
 	return out
 }
 
-// nearFiles returns a file and all others in its folder.
+var summonedFile = regexp.MustCompile("from \"(\\.\\.?/[^\"]+\\.rit)\"")
+
+// nearFiles returns a file, all others in its folder, and those in other folders that they summon.
 func nearFiles(t *testing.T, path, src string) []selfFile {
 	path = filepath.ToSlash(path)
 	files := []selfFile{{path, src}}
-	near, _ := filepath.Glob(filepath.Join(filepath.Dir(path), "*.rit"))
-	for _, other := range near {
+	have := map[string]bool{path: true}
+	add := func(other string, must bool) {
+		if other = filepath.ToSlash(other); have[other] {
+			return
+		}
+		have[other] = true
 		text, err := os.ReadFile(other)
-		if err != nil {
+		if err == nil {
+			files = append(files, selfFile{other, string(text)})
+		} else if must {
 			t.Fatal(err)
 		}
-		if other = filepath.ToSlash(other); other != path {
-			files = append(files, selfFile{other, string(text)})
+	}
+	near, _ := filepath.Glob(filepath.Join(filepath.Dir(path), "*.rit"))
+	for _, other := range near {
+		add(other, true)
+	}
+	for i := 0; i < len(files); i++ {
+		for _, m := range summonedFile.FindAllStringSubmatch(files[i].Text, -1) {
+			add(filepath.Join(filepath.Dir(files[i].Path), m[1]), false)
 		}
 	}
 	return files

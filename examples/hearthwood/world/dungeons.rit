@@ -1,0 +1,208 @@
+// Four old places under the ground: rooms and corridors, a key in one of the far rooms, and somebody
+// behind the locked door.
+
+summon { Dice, between, happens, newDice, pick, roll } from "../base/random.rit";
+summon { BRICK, CARPET, ICE, LAVA, SAND } from "../data/grounds.rit";
+summon { NOTHING, OLD_WALL, STAIRS_UP, thingCode } from "../data/things.rit";
+summon { wayTo } from "../base/ways.rit";
+summon { AREA, Biome, Place, SIZE, Spot, World, biomes, keyOf } from "./world.rit";
+summon { putBox } from "./plans.rit";
+
+reveal archetype Dungeon {
+  id: words, name: words,
+  level: int, wide: int, high: int, rooms: int,
+  door: words, boss: words, beasts: words[],
+  floor: int, puddle: int // a ground for corners here and there
+}
+
+reveal immortal dungeons = [
+  evoke Dungeon { id: "barrow", name: "The Barrow", level: 1, wide: 56, high: 46, rooms: 10, door: "barrow_door", boss: "barrow_king", beasts: ["husk", "husk", "bone_archer", "bat", "ghost"], floor: BRICK, puddle: CARPET },
+  evoke Dungeon { id: "frost", name: "The Frozen Halls", level: 1, wide: 60, high: 50, rooms: 12, door: "frost_door", boss: "frost_warden", beasts: ["ice_slime", "frost_husk", "ghost", "wolf", "bat"], floor: BRICK, puddle: ICE },
+  evoke Dungeon { id: "sand", name: "The Tomb in the Sand", level: 1, wide: 64, high: 52, rooms: 14, door: "sand_door", boss: "sand_worm", beasts: ["scorpion", "scorpion", "sand_husk", "spider", "golem"], floor: BRICK, puddle: SAND },
+  evoke Dungeon { id: "hollow", name: "The Hollow", level: 2, wide: 70, high: 56, rooms: 16, door: "hollow_door", boss: "hollow_king", beasts: ["husk_knight", "imp", "ghost", "bone_archer", "imp"], floor: BRICK, puddle: LAVA }
+];
+
+archetype Room { x: int, y: int, wide: int, high: int }
+ritual cx(r: Room): int { give r.x + (r.wide >> 1); }
+ritual cy(r: Room): int { give r.y + (r.high >> 1); }
+ritual overlap(a: Room, b: Room, gap: int): thuth { give a.x < b.x + b.wide + gap && b.x < a.x + a.wide + gap && a.y < b.y + b.high + gap && b.y < a.y + a.high + gap; }
+
+// The stairs lead down to sx, sy. Everything lies around them, but inside the map.
+reveal ritual dig(w: World, plan: Dungeon, sx: int, sy: int) {
+  immortal l = w.levels[plan.level];
+  immortal d = newDice(w.seed + sx * 31 + sy);
+  immortal x0: int = Math.max(8, Math.min(SIZE - 8 - plan.wide, sx - (plan.wide >> 1)));
+  immortal y0: int = Math.max(8, Math.min(SIZE - 8 - plan.high, sy - plan.high + 8));
+  immortal biome: int = biomes.indexOf(Biome.Dungeon);
+  chant (mortal y: int = y0; y < y0 + plan.high; y++) chant (mortal x: int = x0; x < x0 + plan.wide; x++) {
+    immortal i: int = y * SIZE + x;
+    l.thing[i] = OLD_WALL;
+    l.ground[i] = plan.floor;
+    l.biome[i] = biome;
+  }
+  w.places.push(evoke Place { id: plan.id, name: plan.name, kind: "dungeon", level: plan.level, x: x0, y: y0, wide: plan.wide, high: plan.high });
+
+  // The first room is around the stairs; the boss has a large one, as far away as possible.
+  immortal rooms: Room[] = [evoke Room { x: sx - 3, y: sy - 2, wide: 7, high: 6 }];
+  immortal lair = evoke Room { x: sx < x0 + plan.wide / 2 ? x0 + plan.wide - 19 : x0 + 2, y: sy < y0 + plan.high / 2 ? y0 + plan.high - 16 : y0 + 3, wide: 17, high: 13 };
+  chant (mortal tries: int = 0; tries < 3000 && rooms.length < plan.rooms; tries++) {
+    immortal wide: int = between(d, 6, 11);
+    immortal high: int = between(d, 5, 8);
+    immortal r = evoke Room { x: x0 + 2 + roll(d, plan.wide - wide - 4), y: y0 + 3 + roll(d, plan.high - high - 5), wide, high };
+    ask (overlap(r, lair, 4) || rooms.some(o => overlap(r, o, 3))) continue;
+    rooms.push(r);
+  }
+
+  immortal carved = rooms.slice(0, rooms.length);
+  carved.push(lair);
+  chant (immortal r of carved) chant (mortal y: int = r.y; y < r.y + r.high; y++) chant (mortal x: int = r.x; x < r.x + r.wide; x++) l.thing[y * SIZE + x] = NOTHING;
+
+  // Each room is joined to the nearest one that already belongs to the rest.
+  immortal depth: int[] = [0];
+  chant (mortal i: int = 1; i < rooms.length; i++) {
+    mortal best: int = 0;
+    mortal near = 1e9;
+    chant (mortal j: int = 0; j < i; j++) {
+      immortal far = Math.abs(cx(rooms[i]) - cx(rooms[j])) + Math.abs(cy(rooms[i]) - cy(rooms[j]));
+      ask (far < near) {
+        near = far;
+        best = j;
+      }
+    }
+    depth.push(depth[best] + 1);
+    corridor(w, plan.level, rooms[i], rooms[best], happens(d, 0.5));
+    // and sometimes there is a second way
+    ask (i > 2 && happens(d, 0.35)) corridor(w, plan.level, rooms[i], rooms[roll(d, i)], happens(d, 0.5));
+  }
+
+  // The lair has one door, in the middle of the wall that faces the rest.
+  immortal below = sy >= lair.y + lair.high;
+  immortal doorX = cx(lair);
+  immortal doorY: int = below ? lair.y + lair.high : lair.y - 1;
+  mortal last: int = 1;
+  mortal near = 1e9;
+  chant (immortal i, r of rooms) {
+    immortal far = Math.abs(cx(r) - doorX) + Math.abs(cy(r) - doorY);
+    ask (far < near) {
+      near = far;
+      last = i;
+    }
+  }
+  immortal porch = evoke Room { x: doorX - 1, y: below ? doorY + 1 : doorY - 2, wide: 3, high: 2 };
+  chant (mortal y: int = porch.y; y < porch.y + 2; y++) chant (mortal x: int = porch.x; x < porch.x + 3; x++) l.thing[y * SIZE + x] = NOTHING;
+  corridorAround(w, plan.level, porch, rooms[last], lair, below);
+  close(l.thing, lair);
+  // whatever that has cut off gets a new way around
+  immortal ends: Room[] = rooms.slice(1, rooms.length);
+  ends.push(porch);
+  chant (immortal r of ends) detour(w, plan, sy * SIZE + sx, cy(r) * SIZE + cx(r), x0, y0, lair);
+  l.thing[doorY * SIZE + doorX] = thingCode(plan.door);
+  w.places.push(evoke Place { id: plan.id + "_lair", name: plan.name, kind: "lair", level: plan.level, x: lair.x, y: lair.y, wide: lair.wide, high: lair.high });
+  w.spots.push(evoke Spot { who: "boss:" + plan.boss, level: plan.level, x: cx(lair), y: cy(lair) });
+  treasure(w, plan.level, cx(lair), below ? lair.y : lair.y + lair.high - 1, "treasure_" + plan.id, d);
+  chant (immortal i of range(4)) l.thing[(i < 2 ? lair.y + 3 : lair.y + lair.high - 4) * SIZE + (i % 2 === 0 ? lair.x + 3 : lair.x + lair.wide - 4)] = thingCode(plan.id === "hollow" ? "lantern" : "statue");
+  chant (immortal i of range(4)) l.thing[(i < 2 ? lair.y : lair.y + lair.high - 1) * SIZE + (i % 2 === 0 ? lair.x : lair.x + lair.wide - 1)] = thingCode("lantern");
+
+  // The key is in the room that is the most rooms away from the stairs.
+  mortal far: int = 1;
+  chant (immortal i, steps of depth) ask (steps > depth[far]) far = i;
+  ask (plan.id !== "hollow") treasure(w, plan.level, cx(rooms[far]), cy(rooms[far]), "key_" + plan.id, d);
+
+  // What else is in the rooms.
+  chant (immortal i, r of rooms) {
+    immortal corner = pick(d, [0, 1, 2, 3]);
+    immortal px: int = corner % 2 === 0 ? r.x : r.x + r.wide - 1;
+    immortal py: int = corner < 2 ? r.y : r.y + r.high - 1;
+    ask (happens(d, 0.55)) l.thing[py * SIZE + px] = thingCode("torch");
+    ask (happens(d, 0.4)) chant (immortal _ of range(6)) l.ground[(r.y + roll(d, r.high)) * SIZE + r.x + roll(d, r.wide)] = plan.puddle;
+    ask (i === 0) continue;
+    chant (immortal _ of range(roll(d, 4))) {
+      immortal at: int = r.y * SIZE + r.x + roll(d, r.wide);
+      ask (l.thing[at] === NOTHING && l.thing[at - SIZE] === OLD_WALL) l.thing[at] = thingCode(pick(d, ["old_pot", "old_pot", "old_barrel", "bones", "web"]));
+    }
+    ask (happens(d, 0.4)) {
+      immortal at: int = r.y * SIZE + cx(r);
+      ask (l.thing[at] === NOTHING && l.thing[at - SIZE] === OLD_WALL) {
+        l.thing[at] = thingCode("chest");
+        putBox(w, plan.level, cx(r), r.y, plan.id, d);
+      }
+    }
+    chant (immortal _ of range(between(d, 1, 3 + (plan.level === 2 ? 1 : 0)))) {
+      immortal who = pick(d, plan.beasts);
+      immortal x: int = r.x + 1 + roll(d, r.wide - 2);
+      immortal y: int = r.y + 1 + roll(d, r.high - 2);
+      ask (l.thing[y * SIZE + x] === NOTHING) w.spots.push(evoke Spot { who, level: plan.level, x, y });
+    }
+  }
+  l.thing[sy * SIZE + sx] = STAIRS_UP;
+  chant (mortal i: int = -1; i <= 1; i++) l.thing[(sy + 1) * SIZE + sx + i] = NOTHING;
+}
+
+ritual treasure(w: World, level: int, x: int, y: int, loot: words, d: Dice) {
+  w.levels[level].thing[y * SIZE + x] = thingCode("gold_chest");
+  putBox(w, level, x, y, loot, d);
+}
+
+ritual clear(w: World, level: int, x: int, y: int) {
+  chant (immortal j of range(2)) chant (immortal i of range(2)) {
+    immortal place: int = (y + j) * SIZE + x + i;
+    ask (w.levels[level].thing[place] === OLD_WALL) w.levels[level].thing[place] = NOTHING;
+  }
+}
+
+ritual line(w: World, level: int, x1: int, y1: int, x2: int, y2: int) {
+  mortal x: int = x1;
+  mortal y: int = y1;
+  clear(w, level, x, y);
+  chant (x !== x2 || y !== y2) {
+    ask (x !== x2) x += x < x2 ? 1 : -1;
+    else y += y < y2 ? 1 : -1;
+    clear(w, level, x, y);
+  }
+}
+
+ritual corridor(w: World, level: int, a: Room, b: Room, across: thuth) {
+  ask (across) {
+    line(w, level, cx(a), cy(a), cx(b), cy(a));
+    line(w, level, cx(b), cy(a), cx(b), cy(b));
+  }
+  else {
+    line(w, level, cx(a), cy(a), cx(a), cy(b));
+    line(w, level, cx(a), cy(b), cx(b), cy(b));
+  }
+}
+
+// From the porch first away from the lair, so that it never runs through it.
+ritual corridorAround(w: World, level: int, porch: Room, to: Room, lair: Room, below: thuth) {
+  immortal y: int = below ? Math.max(cy(to), lair.y + lair.high + 2) : Math.min(cy(to), lair.y - 4);
+  line(w, level, porch.x, porch.y, porch.x, y);
+  line(w, level, porch.x, y, cx(to), y);
+  line(w, level, cx(to), y, cx(to), cy(to));
+}
+
+ritual detour(w: World, plan: Dungeon, from: int, to: int, x0: int, y0: int, lair: Room) {
+  immortal costs = float[AREA] - 1;
+  immortal thing = w.levels[plan.level].thing;
+  chant (mortal y: int = y0 + 2; y < y0 + plan.high - 2; y++) chant (mortal x: int = x0 + 2; x < x0 + plan.wide - 2; x++) {
+    ask (x >= lair.x - 2 && x <= lair.x + lair.wide + 1 && y >= lair.y - 2 && y <= lair.y + lair.high + 1) {
+      ask (thing[y * SIZE + x] === OLD_WALL || x >= lair.x - 1 && x <= lair.x + lair.wide && y >= lair.y - 1 && y <= lair.y + lair.high) continue;
+    }
+    costs[y * SIZE + x] = thing[y * SIZE + x] === OLD_WALL ? 6 : 1;
+  }
+  chant (immortal i of wayTo(costs, SIZE, from, to, AREA)) ask (thing[i] === OLD_WALL) {
+    thing[i] = NOTHING;
+    ask (costs[i + 1] > 0) thing[i + 1] = NOTHING;
+  }
+}
+
+// Other corridors may have cut into the walls of the lair.
+ritual close(thing: byte[], r: Room) {
+  chant (mortal x: int = r.x - 1; x <= r.x + r.wide; x++) {
+    thing[(r.y - 1) * SIZE + x] = OLD_WALL;
+    thing[(r.y + r.high) * SIZE + x] = OLD_WALL;
+  }
+  chant (mortal y: int = r.y - 1; y <= r.y + r.high; y++) {
+    thing[y * SIZE + r.x - 1] = OLD_WALL;
+    thing[y * SIZE + r.x + r.wide] = OLD_WALL;
+  }
+}

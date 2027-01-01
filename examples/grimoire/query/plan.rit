@@ -1,0 +1,286 @@
+// What a query becomes before it runs: values with their types, and steps that give rows.
+
+summon { Type, Value, show, typeName } from "../base/values.rit";
+summon { showLiteral } from "../sql/show.rit";
+summon { Bound, Order } from "../sql/tree.rit";
+summon { Index_, Table } from "./catalog.rit";
+summon { Piece } from "./pattern.rit";
+summon { Regex } from "./regex.rit";
+summon { Fn } from "./signatures.rit";
+
+// ---- Values ----
+//
+// Rows are lists. All tables behind one FROM share a row that is wide enough for all of them, and
+// each has its own part of it. So a value never has to know in which order they are joined.
+
+reveal glyph Compare { Same, Other, Less, LessSame, More, MoreSame }
+reveal glyph Math_ { Add, Subtract, Multiply, Divide, Rest }
+
+reveal archetype Known { type: Type, value: Value }
+reveal archetype Slot { type: Type, index: int, name: words }
+reveal archetype Outer { type: Type, depth: int, index: int, name: words } // from a query around this one
+reveal archetype Negate { type: Type, x: Bx }
+reveal archetype Not { type: Type, x: Bx }
+reveal archetype Calc { type: Type, op: Math_, l: Bx, r: Bx }
+reveal archetype Days { type: Type, l: Bx, r: Bx, minus: thuth }           // a date and a number of days
+reveal archetype Apart { type: Type, l: Bx, r: Bx }                        // how far two dates are apart
+reveal archetype Test { type: Type, op: Compare, l: Bx, r: Bx }
+reveal archetype Both { type: Type, l: Bx, r: Bx }
+reveal archetype Either { type: Type, l: Bx, r: Bx }
+reveal archetype Join_ { type: Type, l: Bx, r: Bx }                        // ||
+reveal archetype Missing { type: Type, x: Bx, not: thuth }                 // IS NULL
+reveal archetype Truly { type: Type, x: Bx, wanted: thuth, not: thuth }
+reveal archetype Unlike { type: Type, l: Bx, r: Bx, not: thuth }           // IS DISTINCT FROM
+reveal archetype Among { type: Type, x: Bx, list: Bx[], not: thuth, set: tome<words, thuth>, ready: thuth, constant: thuth, hole: thuth }
+reveal archetype Pattern { type: Type, how: words, x: Bx, pattern: Bx, escape: words, not: thuth, known: words, pieces: Piece[], regex: Regex? }
+reveal archetype Coalesce { type: Type, list: Bx[] }                       // the first that is not NULL
+reveal archetype Choice { type: Type, conds: Bx[], thens: Bx[], other: Bx }
+reveal archetype Convert { type: Type, x: Bx }
+reveal archetype Fits { type: Type, x: Bx }                                // what goes into a column of that type
+reveal archetype Call { type: Type, fn: Fn, args: Bx[], name: words }
+reveal archetype SubQuery { type: Type, sub: Sub }                         // its only value
+reveal archetype SubExists { type: Type, sub: Sub }
+reveal archetype SubAmong { type: Type, x: Bx, sub: Sub, not: thuth }
+
+reveal spirit Bx {
+  Known, Slot, Outer, Negate, Not, Calc, Days, Apart, Test, Both, Either, Join_, Missing, Truly, Unlike, Among, Pattern, Coalesce, Choice, Convert, Fits, Call,
+  SubQuery, SubExists, SubAmong
+}
+
+// A query inside of a value. One that uses nothing from outside runs only once.
+reveal archetype Sub {
+  node: Node,
+  outside: thuth,
+  done: thuth,
+  value: Value,
+  found: thuth,
+  set: tome<words, thuth>,
+  hole: thuth,      // there was a NULL
+  uses: number[]    // what it needs of the row around it
+}
+
+// ---- Steps ----
+//
+// Each one gives rows until there are none. est is how many the planner expects and cost what it
+// takes; count is how many there were.
+
+reveal archetype Single { est, cost, count, done: thuth }                                       // one row with nothing in it
+reveal archetype Listed { est, cost, count, rows: Bx[][], at }                                  // VALUES
+reveal archetype Series { est, cost, count, args: Bx[], offset, width, now, end, step }
+// All rows of a table, or those in a range of its tree or an index.
+reveal archetype Scan {
+  est, cost, count,
+  table: Table,
+  alias: words,
+  index: Index_?,      // or else the table itself
+  offset, width,       // its part of the wide row
+  same: Bx[],          // what the first columns have to be
+  low: Bx?, lowOpen: thuth,
+  high: Bx?, highOpen: thuth,
+  down: thuth,
+  covers: thuth,       // the index has everything that is needed
+  filter: Bx?,
+  cursor: Cursor_
+}
+reveal archetype Derived { est, cost, count, of_: Node, alias: words, offset, width, plain: thuth }      // a query in FROM
+reveal archetype Filter { est, cost, count, of_: Node, cond: Bx }
+reveal archetype Project { est, cost, count, of_: Node, items: Bx[] }
+reveal glyph Kind { Inner, Left, Semi, Anti }
+// For every row on the left, goes through the right again.
+reveal archetype Nested { est, cost, count, kind: Kind, l: Node, r: Node, parts: Part_[], on: Bx?, row: Value[], active: thuth, hit: thuth }
+// Puts the right into a tome first.
+reveal archetype Hashed {
+  est, cost, count, kind: Kind, l: Node, r: Node, parts: Part_[], lKeys: Bx[], rKeys: Bx[], on: Bx?, full: thuth,
+  table: tome<words, Entry>, row: Value[], entry: Entry?, at, hit: thuth, built: thuth, rest: Entry[], restAt, restRow
+}
+reveal archetype Entry { rows: Value[][], hits: thuth[] }
+reveal archetype Part_ { from, to }   // where in the wide row the columns of one side are
+
+reveal glyph Agg { Count, CountAll, Sum, Average, Least, Most, Joined, Every, Any, Variance, Deviation, First }
+reveal archetype Aggregation { fn: Agg, type: Type, args: Bx[], distinct: thuth, filter: Bx?, name: words }
+reveal archetype Grouped { est, cost, count, of_: Node, keys: Bx[], aggs: Aggregation[], groups: Value[][], at, ready: thuth }
+
+reveal archetype Key { x: Bx, down: thuth, nullsFirst: thuth }
+reveal archetype Sorted { est, cost, count, of_: Node, keys: Key[], most, rows: Value[][], at, ready: thuth } // most: only so many are needed, or -1
+reveal archetype Limited { est, cost, count, of_: Node, limit: Bx?, offset: Bx?, left, ready: thuth }
+reveal archetype Distinct { est, cost, count, of_: Node, seen: tome<words, thuth> }
+reveal glyph Set_ { UnionAll, Union, Intersect, IntersectAll, Except, ExceptAll }
+reveal archetype Combined { est, cost, count, kind: Set_, l: Node, r: Node, onRight: thuth, seen: tome<words, number>, ready: thuth }
+
+reveal archetype WindowCall { fn: words, type: Type, args: Bx[], agg: Aggregation?, partition: Bx[], keys: Key[], rows: thuth, from: Bound, to: Bound }
+reveal archetype Windowed { est, cost, count, of_: Node, calls: WindowCall[], width, rows: Value[][], at, ready: thuth }
+
+// The result of a WITH, which several places may read.
+reveal archetype Shared {
+  name: words,
+  node: Node?,
+  step: Node?,                 // the recursive part
+  all: thuth,                  // UNION ALL: rows may be there twice
+  rows: Value[][],
+  before: Value[][],           // what the last round has found
+  seen: tome<words, thuth>,
+  depth,                       // in how many other queries it is
+  started: thuth,
+  ready: thuth
+}
+reveal archetype FromShared { est, cost, count, shared: Shared, at, newest: thuth }
+// Forgets what WITH has worked out, because the query around it has another row now.
+reveal archetype Fresh { est, cost, count, of_: Node, shared: Shared[] }
+
+reveal spirit Node {
+  Single, Listed, Series, Scan, Derived, Filter, Project, Nested, Hashed, Grouped, Sorted, Limited, Distinct, Combined, Windowed, FromShared, Fresh
+}
+
+// Where a scan is. Not everything here is used for every kind of scan.
+summon { Cursor } from "../store/btree.rit";
+reveal archetype Cursor_ { at: Cursor?, given: Value[], keys: Value[], high: Value[] }
+reveal ritual noCursor(): Cursor_ { give evoke Cursor_ { at: void, given: [], keys: [], high: [] }; }
+
+// ---- What a query gives ----
+
+reveal archetype Named { name: words, type: Type }
+
+// ---- Words for EXPLAIN ----
+
+reveal ritual compareSign(c: Compare): words {
+  divine (c) {
+    Compare.Same => give "=";
+    Compare.Other => give "<>";
+    Compare.Less => give "<";
+    Compare.LessSame => give "<=";
+    Compare.More => give ">";
+    Compare.MoreSame => give ">=";
+  }
+}
+reveal ritual mathSign(m: Math_): words {
+  divine (m) {
+    Math_.Add => give "+";
+    Math_.Subtract => give "-";
+    Math_.Multiply => give "*";
+    Math_.Divide => give "/";
+    Math_.Rest => give "%";
+  }
+}
+
+ritual inner(x: Bx): words {
+  divine (x) {
+    Known, Slot, Outer, Call, Convert, Fits, SubQuery, SubExists, Choice, Coalesce => give showBx(x);
+    else => give `(${showBx(x)})`;
+  }
+}
+ritual list(xs: Bx[]): words { give xs.map(x => showBx(x)).join(", "); }
+
+mortal byPlace = no;
+// Words that are only the same for values that are. Names could mean two tables.
+reveal ritual signature(b: Bx): words {
+  immortal before = byPlace;
+  byPlace = yes;
+  immortal out = showBx(b);
+  byPlace = before;
+  give out;
+}
+
+reveal ritual showBx(b: Bx): words {
+  divine (b) {
+    Known x => give showLiteral(x.value);
+    Slot x => give byPlace ? `#${x.index}` : x.name;
+    Outer x => give `outer ${x.name}`;
+    Negate x => give `-${inner(x.x)}`;
+    Not x => give `NOT ${inner(x.x)}`;
+    Calc x => give `${inner(x.l)} ${mathSign(x.op)} ${inner(x.r)}`;
+    Days x => give `${inner(x.l)} ${x.minus ? "-" : "+"} ${inner(x.r)}`;
+    Apart x => give `${inner(x.l)} - ${inner(x.r)}`;
+    Test x => give `${inner(x.l)} ${compareSign(x.op)} ${inner(x.r)}`;
+    Both x => give `${inner(x.l)} AND ${inner(x.r)}`;
+    Either x => give `${inner(x.l)} OR ${inner(x.r)}`;
+    Join_ x => give `${inner(x.l)} || ${inner(x.r)}`;
+    Missing x => give `${inner(x.x)} IS ${x.not ? "NOT " : ""}NULL`;
+    Truly x => give `${inner(x.x)} IS ${x.not ? "NOT " : ""}${x.wanted ? "TRUE" : "FALSE"}`;
+    Unlike x => give `${inner(x.l)} IS ${x.not ? "NOT " : ""}DISTINCT FROM ${inner(x.r)}`;
+    Among x => give `${inner(x.x)} ${x.not ? "NOT " : ""}IN (${list(x.list)})`;
+    Pattern x => give `${inner(x.x)} ${x.not ? "NOT " : ""}${x.how} ${inner(x.pattern)}`;
+    Coalesce x => give `coalesce(${list(x.list)})`;
+    Choice x => give `CASE ${range(x.conds.length).map(i => `WHEN ${showBx(x.conds[i])} THEN ${showBx(x.thens[i])}`).join(" ")} ELSE ${showBx(x.other)} END`;
+    Convert x => give `CAST(${showBx(x.x)} AS ${typeName(x.type)})`;
+    Fits x => give showBx(x.x);
+    Call x => give `${x.name}(${list(x.args)})`;
+    SubQuery => give "(subquery)";
+    SubExists => give "EXISTS (subquery)";
+    SubAmong x => give `${inner(x.x)} ${x.not ? "NOT " : ""}IN (subquery)`;
+  }
+}
+
+reveal ritual showKeys(keys: Key[]): words { give keys.map(k => showBx(k.x) + (k.down ? " DESC" : "")).join(", "); }
+reveal ritual showAgg(a: Aggregation): words {
+  immortal f = a.filter;
+  give `${a.name}(${a.fn === Agg.CountAll ? "*" : (a.distinct ? "DISTINCT " : "") + list(a.args)})${f === void ? "" : ` FILTER (WHERE ${showBx(f)})`}`;
+}
+
+// The parts of a value.
+reveal ritual partsOf(b: Bx): Bx[] {
+  divine (b) {
+    Known, Slot, Outer, SubQuery, SubExists => { immortal none: Bx[] = []; give none; }
+    Negate x => give [x.x];
+    Not x => give [x.x];
+    Calc x => give [x.l, x.r];
+    Days x => give [x.l, x.r];
+    Apart x => give [x.l, x.r];
+    Test x => give [x.l, x.r];
+    Both x => give [x.l, x.r];
+    Either x => give [x.l, x.r];
+    Join_ x => give [x.l, x.r];
+    Missing x => give [x.x];
+    Truly x => give [x.x];
+    Unlike x => give [x.l, x.r];
+    Among x => {
+      immortal out = [x.x];
+      chant (immortal y of x.list) out.push(y);
+      give out;
+    }
+    Pattern x => give [x.x, x.pattern];
+    Coalesce x => give x.list;
+    Choice x => {
+      immortal out = [x.other];
+      chant (immortal y of x.conds) out.push(y);
+      chant (immortal y of x.thens) out.push(y);
+      give out;
+    }
+    Convert x => give [x.x];
+    Fits x => give [x.x];
+    Call x => give x.args;
+    SubAmong x => give [x.x];
+  }
+}
+
+ritual liftAll(xs: Bx[], depth: int): Bx[] { give xs.map(x => lift(x, depth)); }
+
+// The same value, seen from a query that is so much deeper inside.
+reveal ritual lift(b: Bx, depth: int): Bx {
+  divine (b) {
+    Slot x => give evoke Outer { type: x.type, depth, index: x.index, name: x.name };
+    Outer x => give evoke Outer { type: x.type, depth: x.depth + depth, index: x.index, name: x.name };
+    Negate x => give evoke Negate { type: x.type, x: lift(x.x, depth) };
+    Not x => give evoke Not { type: x.type, x: lift(x.x, depth) };
+    Calc x => give evoke Calc { type: x.type, op: x.op, l: lift(x.l, depth), r: lift(x.r, depth) };
+    Days x => give evoke Days { type: x.type, l: lift(x.l, depth), r: lift(x.r, depth), minus: x.minus };
+    Apart x => give evoke Apart { type: x.type, l: lift(x.l, depth), r: lift(x.r, depth) };
+    Test x => give evoke Test { type: x.type, op: x.op, l: lift(x.l, depth), r: lift(x.r, depth) };
+    Both x => give evoke Both { type: x.type, l: lift(x.l, depth), r: lift(x.r, depth) };
+    Either x => give evoke Either { type: x.type, l: lift(x.l, depth), r: lift(x.r, depth) };
+    Join_ x => give evoke Join_ { type: x.type, l: lift(x.l, depth), r: lift(x.r, depth) };
+    Missing x => give evoke Missing { type: x.type, x: lift(x.x, depth), not: x.not };
+    Truly x => give evoke Truly { type: x.type, x: lift(x.x, depth), wanted: x.wanted, not: x.not };
+    Unlike x => give evoke Unlike { type: x.type, l: lift(x.l, depth), r: lift(x.r, depth), not: x.not };
+    Among x => give evoke Among { type: x.type, x: lift(x.x, depth), list: liftAll(x.list, depth), not: x.not, set: {}, ready: no, constant: x.constant, hole: no };
+    Pattern x => give evoke Pattern {
+      type: x.type, how: x.how, x: lift(x.x, depth), pattern: lift(x.pattern, depth), escape: x.escape, not: x.not, known: "", pieces: [], regex: void
+    };
+    Coalesce x => give evoke Coalesce { type: x.type, list: liftAll(x.list, depth) };
+    Choice x => give evoke Choice { type: x.type, conds: liftAll(x.conds, depth), thens: liftAll(x.thens, depth), other: lift(x.other, depth) };
+    Convert x => give evoke Convert { type: x.type, x: lift(x.x, depth) };
+    Fits x => give evoke Fits { type: x.type, x: lift(x.x, depth) };
+    Call x => give evoke Call { type: x.type, fn: x.fn, args: liftAll(x.args, depth), name: x.name };
+    // a whole query cannot move; the binder does not ask for it
+    Known, SubQuery, SubExists, SubAmong => give b;
+  }
+}

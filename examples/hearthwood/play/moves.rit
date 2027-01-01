@@ -1,0 +1,109 @@
+// Who can go where.
+
+summon { SIZE, World, groundAt, inside, isSolid } from "../world/world.rit";
+summon { DEEP, grounds } from "../data/grounds.rit";
+summon { DOOR, DOOR_OPEN, isWall, thingCode, things } from "../data/things.rit";
+
+
+
+// Feet are a small box: thick to both sides, and a few pixels deep.
+reveal ritual fits(w: World, level: int, x: number, y: number, thick: number): thuth {
+  immortal x0: int = Math.floor((x - thick) / 16);
+  immortal x1: int = Math.floor((x + thick - 0.01) / 16);
+  immortal y0: int = Math.floor((y - 5) / 16);
+  immortal y1: int = Math.floor((y - 0.01) / 16);
+  chant (mortal ty: int = y0; ty <= y1; ty++) chant (mortal tx: int = x0; tx <= x1; tx++) ask (isSolid(w, level, tx, ty)) give no;
+  give yes;
+}
+
+reveal archetype Step { x: number, y: number, hitX: thuth, hitY: thuth }
+
+// Goes as far as it can, first to the side and then up or down, so that one slides along walls.
+// Somebody at a corner is led around it.
+reveal ritual walk(w: World, level: int, x: number, y: number, dx: number, dy: number, thick: number): Step {
+  immortal out = evoke Step { x, y, hitX: no, hitY: no };
+  ask (!fits(w, level, x, y, thick)) {
+    // already inside of something: one can always leave
+    out.x += dx;
+    out.y += dy;
+    give out;
+  }
+  ask (dx !== 0) {
+    ask (fits(w, level, x + dx, y, thick)) out.x = x + dx;
+    else {
+      out.hitX = yes;
+      ask (dy === 0) chant (immortal side of [-1, 1]) ask (fits(w, level, x + dx, y + side * 5, thick) && fits(w, level, x, y + side * 1, thick)) {
+        out.y = y + side * Math.min(1, Math.abs(dx));
+        banish;
+      }
+    }
+  }
+  ask (dy !== 0) {
+    ask (fits(w, level, out.x, y + dy, thick)) out.y = y + dy;
+    else {
+      out.hitY = yes;
+      ask (dx === 0) chant (immortal side of [-1, 1]) ask (fits(w, level, x + side * 5, y + dy, thick) && fits(w, level, x + side * 1, y, thick)) {
+        out.x = x + side * Math.min(1, Math.abs(dy));
+        banish;
+      }
+    }
+  }
+  give out;
+}
+
+// Whether an arrow could fly from there to there.
+reveal ritual sees(w: World, level: int, ax: number, ay: number, bx: number, by: number): thuth {
+  immortal dx = bx - ax;
+  immortal dy = by - ay;
+  immortal steps = Math.ceil(Math.sqrt(dx * dx + dy * dy) / 8);
+  chant (mortal i = 1; i < steps; i++) {
+    immortal t = i / steps;
+    ask (isSolid(w, level, Math.floor((ax + dx * t) / 16), Math.floor((ay + dy * t) / 16))) give no;
+  }
+  give yes;
+}
+
+// ---- How to get to the player ----
+
+// Everybody who hunts the player goes downhill on this map. It is made again whenever the player has moved.
+reveal archetype Trail { x0: int, y0: int, level: int, steps: int[], px: int, py: int }
+reveal immortal REACHES: int = 41; // so many tiles wide
+
+reveal ritual trailTo(w: World, level: int, px: int, py: int): Trail {
+  immortal half: int = REACHES >> 1;
+  immortal t = evoke Trail { x0: px - half, y0: py - half, level, steps: range(REACHES * REACHES).map(_ => 9999), px, py };
+  immortal queue: int[] = [half * REACHES + half];
+  t.steps[queue[0]] = 0;
+  mortal at: int = 0;
+  chant (at < queue.length) {
+    immortal here = queue[at];
+    at++;
+    immortal x: int = here % REACHES;
+    immortal y: int = here / REACHES | 0;
+    chant (mortal d: int = 0; d < 4; d++) {
+      immortal nx: int = x + (d === 0 ? 1 : d === 1 ? -1 : 0);
+      immortal ny: int = y + (d === 2 ? 1 : d === 3 ? -1 : 0);
+      ask (nx < 0 || ny < 0 || nx >= REACHES || ny >= REACHES) continue;
+      immortal next: int = ny * REACHES + nx;
+      ask (t.steps[next] < 9999 || isSolid(w, level, t.x0 + nx, t.y0 + ny)) continue;
+      t.steps[next] = t.steps[here] + (grounds[groundAt(w, level, t.x0 + nx, t.y0 + ny)].wet ? 3 : 1);
+      queue.push(next);
+    }
+  }
+  give t;
+}
+
+// The next tile on the way, as a direction: 0 to 3, or -1 if there is no way.
+reveal ritual downhill(t: Trail, x: int, y: int): int {
+  immortal i: int = x - t.x0;
+  immortal j: int = y - t.y0;
+  ask (i < 1 || j < 1 || i >= REACHES - 1 || j >= REACHES - 1) give -1;
+  immortal here = t.steps[j * REACHES + i];
+  mortal best = here;
+  mortal way: int = -1;
+  chant (immortal d, next of [t.steps[j * REACHES + i + 1], t.steps[j * REACHES + i - 1], t.steps[(j + 1) * REACHES + i], t.steps[(j - 1) * REACHES + i]]) ask (next < best) {
+    best = next;
+    way = d;
+  }
+  give way;
+}

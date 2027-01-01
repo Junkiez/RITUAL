@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"ritual/host"
 )
@@ -584,6 +585,30 @@ ritual ok(n: number): thuth { give n % 3 === 1; }
 }
 
 // A training loop must not need more and more memory.
+// Rituals that leave their loops early must not make the loop around their call slower and slower.
+func TestLeavingLoopsEarly(t *testing.T) {
+	const src = `
+		immortal m = float[2, 2];
+		archetype Box { n }
+		ritual first(l: Box[][]): Box[]? { chant (immortal x of l) ask (x[0].n >= 0) give x.slice(0, 1); give void; }
+		reveal ritual work(times): number {
+			immortal l = range(400).map(n => [evoke Box { n }]);
+			chant (mortal i = 0; i < times; i++) {
+				first(l);
+				chant (mortal j = 399; j > 0; j--) l[j] = l[j - 1];
+				l[0] = [evoke Box { n: i }];
+			}
+			give l[399][0].n;
+		}`
+	start := time.Now()
+	if got := run(t, src, "x.work(40000)"); got != "39600" {
+		t.Errorf("got %s", got)
+	}
+	if d := time.Since(start); d > 5*time.Second { // it took many times as long
+		t.Errorf("it took %v", d)
+	}
+}
+
 func TestLoopMemory(t *testing.T) {
 	src := `reveal ritual train(steps: number): number {
 		mortal w = float[64, 32] + 0.01; immortal x = float[16, 64] + 1; archetypew.w = w;

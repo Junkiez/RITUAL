@@ -525,7 +525,7 @@ func TestFewCopies(t *testing.T) {
 func TestSelfWorks(t *testing.T) {
 	self := loadSelf(t, "../self/compiler.rit")
 	for _, src := range []string{floatFunctions, cardOperations, cardTransformer, cardLearning, testdata(t, "functions.rit"), testdata(t, "recall.rit"), testdata(t, "packed.rit"), testdata(t, "drawing.rit"), testdata(t, "shapes.rit"), testdata(t, "triangles.rit"),
-		testdata(t, "near.rit"), testdata(t, "rays.rit"), testdata(t, "nests.rit"), testdata(t, "learning.rit"), testdata(t, "owed.rit")} {
+		testdata(t, "near.rit"), testdata(t, "rays.rit"), testdata(t, "nests.rit"), testdata(t, "learning.rit"), testdata(t, "owed.rit"), testdata(t, "rounded.rit")} {
 		for _, killable := range []bool{false, true} {
 			if err := compareCompilers(self, []selfFile{{"", src}}, killable); err != nil {
 				t.Error(err)

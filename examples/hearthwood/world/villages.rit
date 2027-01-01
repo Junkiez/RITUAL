@@ -1,0 +1,347 @@
+// The four villages and the hut of the hermit.
+
+summon { Dice, roll } from "../base/random.rit";
+summon { DARK_MOSS, GRASS, PATH, SAND, SNOW, grounds } from "../data/grounds.rit";
+summon { CLIFF, DOOR, NOTHING, isTree } from "../data/things.rit";
+summon { Biome, Place, Spot, SIZE, World, biomes, groundAt, setGround, setThing, thingAt } from "./world.rit";
+summon { Style, linesOf, raise, wideOf } from "./plans.rit";
+summon { Land } from "./surface.rit";
+
+reveal archetype House { id: words, name: words, plan: words, dx: int, dy: int, people: words[] } // people for the marks 0, 1, 2 …
+reveal archetype Village { id: words, name: words, style: Style, ground: int, houses: House[], square: words }
+
+ritual house(id: words, name: words, dx: int, dy: int, people: words, plan: words): House {
+  give evoke House { id, name, plan, dx, dy, people: people.split(" ").filter(p => p !== "") };
+}
+
+immortal wooden = evoke Style { wall: "wood_wall", floor: "wood_floor", loot: "house" };
+immortal stony = evoke Style { wall: "stone_wall", floor: "wood_floor", loot: "house" };
+immortal bricks = evoke Style { wall: "brick_wall", floor: "stone_floor", loot: "house" };
+
+// dx and dy count from the middle of the village.
+reveal immortal villages: Village[] = [
+  evoke Village {
+    id: "hearthwood",
+    name: "Hearthwood",
+    style: wooden,
+    ground: GRASS,
+    square: `
+,,,____,,,
+,________,
+,__n__n__,
+____H_____
+__________
+__________
+,__n__n__,
+,________,
+,,,____,,,
+`,
+    houses: [
+      house("elder", "The elder's house", -16, -15, "maren", `
+###W####
+#ss..bi#
+#s.0...#
+#..**..#
+#C.**t.#
+###D####
+`),
+      house("smithy", "The smithy", 8, -14, "bram", `
+####W####
+#h..a..b#
+#..0....#
+#w....C.#
+#r.....i#
+####D####
+`),
+      house("inn", "The Sleeping Fox", -19, -3, "tilda", `
+#####W#####
+#rrk.h..bi#
+#...0.....#
+#ttttt..b.#
+#.........#
+#t.t..t..b#
+#c.c..c..C#
+####D#W####
+`),
+      house("healer", "The healer's house", 10, -3, "yara", `
+###W###
+#kp.sb#
+#..0..#
+#p.*.C#
+#i....#
+###D###
+`),
+      house("farm", "The farm", -17, 9, "oswin pip", `
+###W#####
+#h..t..b#
+#..0c.1.#
+#C.....b#
+#r.....i#
+####D####
+`),
+      house("loomhouse", "The weaver's house", 8, 9, "linnea", `
+###W####
+#l.l..b#
+#..0...#
+#x.**.C#
+#p.**.i#
+###D####
+`),
+      house("field", "The fields", -5, 12, "", `
+ffffffffff
+fvvvvvvvvf
+fvvvvvvvvf
+fvvvuvvvvf
+fvvvvvvvvf
+f,,,,,,,,f
+fff,__,fff
+`)
+    ]
+  },
+  evoke Village {
+    id: "saltmouth",
+    name: "Saltmouth",
+    style: wooden,
+    ground: GRASS,
+    square: `
+,,____,,
+,______,
+___Y____
+____i___
+,______,
+,,____,,
+`,
+    houses: [
+      house("fisher", "The fisher's hut", -13, -9, "nerys", `
+###W###
+#h..xb#
+#..0..#
+#rr..C#
+###D###
+`),
+      house("captain", "The captain's house", 6, -10, "holt", `
+###W####
+#ss..bi#
+#..0...#
+#t.**..#
+#c.**.C#
+###D####
+`),
+      house("store", "The store", -14, 4, "dov", `
+####W####
+#xx.C.xb#
+#tttt...#
+#..0...r#
+#r....ri#
+####D####
+`),
+      house("cottage", "A cottage", 7, 4, "marta", `
+###W###
+#h..tb#
+#.0..b#
+#C..i.#
+###D###
+`)
+    ]
+  },
+  evoke Village {
+    id: "northwatch",
+    name: "Northwatch",
+    style: stony,
+    ground: SNOW,
+    square: `
+,,____,,
+,______,
+___Y____
+____z___
+,______,
+,,____,,
+`,
+    houses: [
+      house("watch", "The watch house", -13, -10, "sigrun", `
+###W#####
+#h.t.t.b#
+#..c.c..#
+#n..0..b#
+#C..**.i#
+####D####
+`),
+      house("hunter", "The hunter's lodge", 6, -9, "eirik", `
+###W###
+#h..xb#
+#..0..#
+#w.*.C#
+###D###
+`),
+      house("library", "The library", -14, 4, "ansgar", `
+##W###W##
+#sss.sss#
+#.......#
+#ss.0.ss#
+#...t...#
+#b..c..i#
+####D####
+`),
+      house("storehouse", "The storehouse", 7, 4, "", `
+#######
+#rrxxC#
+#r...x#
+#..i..#
+###D###
+`)
+    ]
+  },
+  evoke Village {
+    id: "dustwell",
+    name: "Dustwell",
+    style: bricks,
+    ground: SAND,
+    square: `
+,,____,,
+,______,
+___Y____
+____y___
+,______,
+,,____,,
+`,
+    houses: [
+      house("keeper", "The keeper's house", -13, -10, "safiya", `
+###W####
+#p.**.b#
+#..0*..#
+#p.**.C#
+#i....p#
+###D####
+`),
+      house("bazaar", "The bazaar", 5, -10, "karim", `
+####W####
+#C.x.x.b#
+#ttttt..#
+#...0..p#
+#p.***.i#
+####D####
+`),
+      house("digger", "The digger's house", -14, 4, "isolde", `
+###W###
+#ss.xb#
+#..0..#
+#t...C#
+#c..i.#
+###D###
+`),
+      house("teahouse", "The tea house", 7, 4, "", `
+####W####
+#k.h..rr#
+#.......#
+#t.t.t.i#
+#c.c.c.p#
+####D####
+`)
+    ]
+  }
+];
+
+reveal immortal hut = house("hut", "The hermit's hut", 0, 0, "corvin", `
+###W###
+#k.s.b#
+#p.0..#
+#i.*.C#
+###D###
+`);
+
+// How far around the middle a village reaches.
+reveal immortal REACH: int = 23;
+
+// Water, cliffs and trees make way for houses.
+reveal ritual level(w: World, cx: int, cy: int, reach: int, ground: int, d: Dice) {
+  chant (mortal y: int = cy - reach; y <= cy + reach; y++) chant (mortal x: int = cx - reach; x <= cx + reach; x++) {
+    immortal dx = x - cx;
+    immortal dy = y - cy;
+    immortal far = Math.sqrt(dx * dx + dy * dy);
+    ask (far > reach + roll(d, 3) - 1) continue;
+    immortal t = thingAt(w, 0, x, y);
+    ask (grounds[groundAt(w, 0, x, y)].wet || t === CLIFF) {
+      setGround(w, 0, x, y, ground);
+      setThing(w, 0, x, y, NOTHING, 0);
+    }
+    else ask (isTree(t) && far < reach - 5 && roll(d, 4) > 0) setThing(w, 0, x, y, NOTHING, 0);
+  }
+}
+
+// From the door down one tile, then towards the middle.
+ritual walkway(w: World, x0: int, y0: int, cx: int, cy: int) {
+  mortal x: int = x0;
+  mortal y: int = y0;
+  chant (mortal i: int = 0; i < 80; i++) {
+    ask (thingAt(w, 0, x, y) !== NOTHING && Math.abs(x - cx) < 5 && Math.abs(y - cy) < 5) give;
+    setGround(w, 0, x, y, PATH);
+    setThing(w, 0, x, y, NOTHING, 0);
+    ask (Math.abs(x - cx) <= 3 && Math.abs(y - cy) <= 3) give;
+    immortal down = y < cy ? 1 : -1;
+    // around houses rather than through them
+    immortal ahead = groundAt(w, 0, x, y + down);
+    ask (Math.abs(x - cx) > 4) x += x < cx ? 1 : -1;
+    else ask (Math.abs(y - cy) > 2 && ahead >= 0) y += down;
+    else x += x < cx ? 1 : -1;
+  }
+}
+
+reveal ritual settle(w: World, v: Village, cx: int, cy: int, d: Dice) {
+  level(w, cx, cy, REACH, v.ground, d);
+  w.places.push(evoke Place { id: v.id, name: v.name, kind: "village", level: 0, x: cx - REACH, y: cy - REACH, wide: REACH * 2, high: REACH * 2 });
+  immortal wide = wideOf(v.square);
+  raise(w, 0, cx - (wide >> 1), cy - (linesOf(v.square).length >> 1), v.square, evoke Style { wall: v.style.wall, floor: "path", loot: "house" }, d);
+  chant (mortal j: int = 0; j < 7; j++) chant (mortal i: int = -1; i < 2; i++) ask (j > 1) setThing(w, 0, cx + i, cy + j, NOTHING, 0);
+  chant (immortal h of v.houses) {
+    immortal x: int = cx + h.dx;
+    immortal y: int = cy + h.dy;
+    raiseHouse(w, h, x, y, v.style, d);
+    chant (immortal i of range(wideOf(h.plan))) {
+      immortal bottom: int = y + linesOf(h.plan).length - 1;
+      ask (thingAt(w, 0, x + i, bottom) === DOOR) walkway(w, x + i, bottom + 1, cx, cy);
+    }
+  }
+}
+
+reveal ritual raiseHouse(w: World, h: House, x: int, y: int, style: Style, d: Dice) {
+  immortal rows = linesOf(h.plan).length;
+  immortal columns = wideOf(h.plan);
+  // no trees right in front of it
+  chant (mortal j: int = y - 1; j <= y + rows; j++) chant (mortal i: int = x - 1; i <= x + columns; i++) setThing(w, 0, i, j, NOTHING, 0);
+  chant (immortal m of raise(w, 0, x, y, h.plan, style, d)) w.spots.push(evoke Spot { who: "villager:" + h.people[Number(m.letter)], level: 0, x: m.x, y: m.y });
+  w.places.push(evoke Place { id: h.id, name: h.name, kind: h.id === "field" ? "field" : "house", level: 0, x, y, wide: columns, high: rows });
+}
+
+// ---- Where a village can be ----
+
+// The best of many places: one of the right climate, near where it should be, without too much rock and water.
+// It keeps a little away from what is taken, and far away from what is wide below the ground.
+reveal ritual siteFor(w: World, land: Land, wanted: Biome[], nearX: int, nearY: int, reach: int, taken: Place[], below: Place[], d: Dice): int[] {
+  immortal pull = taken.length === 0 ? 0.35 : 0.12; // the first village really has to be in the middle
+  mortal best = -1e9;
+  mortal bx: int = nearX;
+  mortal by: int = nearY;
+  immortal codes = wanted.map(b => biomes.indexOf(b));
+  chant (immortal _ of range(1500)) {
+    immortal x: int = 45 + roll(d, SIZE - 90);
+    immortal y: int = 45 + roll(d, SIZE - 90);
+    immortal far = Math.sqrt((x - nearX) * (x - nearX) + (y - nearY) * (y - nearY));
+    mortal score = -far * pull;
+    ask (taken.some(p => Math.abs(p.x + p.wide / 2 - x) < p.wide / 2 + reach + 14 && Math.abs(p.y + p.high / 2 - y) < p.high / 2 + reach + 14)) continue;
+    ask (score < best || below.some(p => Math.abs(p.x - x) < 70 && Math.abs(p.y - y) < 60)) continue;
+    chant (immortal i of range(5)) chant (immortal j of range(5)) {
+      immortal px: int = Math.floor(x + (i - 2) * reach / 2);
+      immortal py: int = Math.floor(y + (j - 2) * reach / 2);
+      immortal place: int = py * SIZE + px;
+      ask (codes.includes(w.levels[0].biome[place])) score += 3;
+      ask (grounds[w.levels[0].ground[place]].wet) score -= 4;
+      ask (w.levels[0].thing[place] === CLIFF) score -= 4;
+    }
+    ask (score > best) {
+      best = score;
+      bx = x;
+      by = y;
+    }
+  }
+  give [bx, by];
+}

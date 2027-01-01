@@ -1,0 +1,111 @@
+// Reading SQL. What is read and written again has to stay the same when it is read once more.
+
+summon { same, holds, finish } from "./check.rit";
+summon { Fault } from "../base/fault.rit";
+summon { parse, parseExpr } from "../sql/parser.rit";
+summon { showExpr, showQuery, showTable, showView } from "../sql/show.rit";
+summon { Statement } from "../sql/tree.rit";
+summon { times } from "../base/text.rit";
+
+ritual written(sql: words): words falters Fault {
+  immortal all = parse(sql);
+  ask (all.length !== 1) give `${all.length} statements`;
+  immortal s = all[0].statement;
+  divine (s) {
+    Ask x => give showQuery(x.query);
+    CreateTable x => give showTable(x);
+    CreateView x => give showView(x);
+    else => give "read";
+  }
+}
+
+ritual survives(sql: words) {
+  immortal first = written(sql) salvage (f) { same(sql, `${f.text} at ${f.place}`, "no fault"); give; };
+  immortal second = written(first) salvage (f) { same(first, `${f.text} at ${f.place}`, "no fault"); give; };
+  same(sql, second, first);
+}
+
+ritual x(sql: words, want: words) {
+  immortal e = parseExpr(sql) salvage (f) { same(sql, f.text, want); give; };
+  same(sql, showExpr(e), want);
+}
+
+ritual refuses(sql: words, want: words) {
+  parse(sql) salvage (f) { same(sql, `${f.text} @${f.place}`, want); give; };
+  same(sql, "read", want);
+}
+
+// What binds tighter.
+x("1 + 2 * 3 - 4", "(1 + (2 * 3)) - 4");
+x("a or b and not c = 1", "a OR (b AND (NOT (c = 1)))");
+x("-a * -2", "(-a) * (-2)");
+x("a || b || 'it''s'", "(a || b) || 'it''s'");
+x("a between 1 and 2 and b", "(a BETWEEN 1 AND 2) AND b");
+x("a not in (1, 2) is null", "(a NOT IN (1, 2)) IS NULL");
+x("x::int + '2'::real", "CAST(x AS INTEGER) + CAST('2' AS REAL)");
+x("a is not distinct from b", "a IS NOT DISTINCT FROM b");
+x("a is b", "a IS NOT DISTINCT FROM b");
+x("\"Odd \"\"name\"\"\".\"select\"", "\"Odd \"\"name\"\"\".\"select\"");
+x("case when a then 1 else 2 end", "CASE WHEN a THEN 1 ELSE 2 END");
+x("case a when 1 then 'x' end", "CASE a WHEN 1 THEN 'x' END");
+x("count(*) filter (where a > 1)", "count(*) FILTER (WHERE a > 1)");
+x("sum(distinct a)", "sum(DISTINCT a)");
+x("rank() over (partition by a, b order by c desc rows between 2 preceding and current row)", "rank() OVER (PARTITION BY a, b ORDER BY c DESC ROWS BETWEEN 2 PRECEDING AND CURRENT ROW)");
+x("date '2024-02-29' + 1", "DATE '2024-02-29' + 1");
+x("extract(year from d)", "extract('year', d)");
+x("a like 'x%' escape '!' or a !~ b", "\"!\" means nothing here");
+x("left(a, 2)", "\"left\"(a, 2)");
+x(".5 + 1.", "0.5 + 1.0");
+x("exists (select 1)", "EXISTS (SELECT 1)");
+x("(select 1)", "(SELECT 1)");
+x("1 = 1 = true", "(1 = 1) = TRUE");
+x("9007199254740993", "9007199254740992.0");
+
+chant (immortal sql of [
+  "select 1",
+  "select distinct a, b as c, t.* from t",
+  "select * from a, b c, (select 1) d (x) where a.x = c.y",
+  "select * from a left join b on a.i = b.i right outer join c using (i, j) natural join d cross join e full join f on true",
+  "select * from a join (b join c on 1 = 1) on 2 = 2",
+  "select a, count(*) from t group by a, b + 1 having count(*) > 1 order by 2 desc, a nulls last, b desc nulls first limit 10 offset 5",
+  "values (1, 'a'), (2, null)",
+  "select 1 union select 2 intersect select 3 union all select 4 except select 5",
+  "(select 1 order by 1 limit 1) union (select 2)",
+  "with recursive t (n) as (select 1 union all select n + 1 from t where n < 5), u as (select * from t) select * from t, u",
+  "select a in (select b from c), not exists (select 1 from d where d.x = a) from e",
+  "select * from generate_series(1, 10) g",
+  "select -x.a, - - 3, -(-3), a - -3 from x",
+  "select sum(a) over (order by b range between unbounded preceding and current row), row_number() over () from t",
+  "create table t (a int primary key, b varchar(20) not null default 'x' unique, c numeric(10,2) check (c > 0), d date references u (id) on delete cascade on update set null)",
+  "create table t (a serial, b real default -1.5, constraint k primary key (a, b), unique (b), check (a < b), foreign key (a, b) references u (c, d) on delete set default)",
+  "create view v (a, b) as select 1, 2 from t where a like 'x_%' escape 'x' and b not ilike 'y' and c regexp '^a' and d glob '*z'",
+  "select \"group\", \"A b\" from \"order\"",
+  "select case when a is true then b is not false end from t where a in ()",
+]) survives(sql);
+
+same("several", (parse("select 1; ;\n-- nothing\nselect 2;") salvage (f) { doom f.text; }).map(p => p.sql).join("|"), "select 1|select 2");
+same("parameters", (parse("select ?, ?, :a, :b, :a, ?2") salvage (f) { doom f.text; })[0].params, 4);
+
+chant (immortal sql of [
+  "insert into t default values", "insert into t (a, b) values (1, 2) on conflict (a) do update set b = excluded.b where t.b < 3 returning *",
+  "insert into t select * from u on conflict do nothing", "update t as x set a = 1, b = x.b + 1 from u where u.i = x.i returning x.a",
+  "delete from t x where x.a = 1", "drop table if exists t", "alter table t add column b int default 1", "alter table t rename a to b", "alter table t rename to u",
+  "alter table t drop b", "begin read only", "commit", "rollback to savepoint a", "savepoint a", "release a", "explain analyze select 1", "check database",
+  "show columns from t", "create unique index if not exists i on t (a, b)", "create index on t (a)", "vacuum", "analyze t",
+]) same(sql, written(sql) salvage (f) { doom `${sql}: ${f.text}`; }, "read");
+
+refuses("selec 1", "a statement cannot start with SELEC; did you mean \"SELECT\"? @0");
+refuses("select", "expected a value instead of the end @6");
+refuses("select 1 from", "expected a table instead of the end @13");
+refuses("select (1", "expected \")\" instead of the end @9");
+refuses("select 'abc", "these quotes are never closed @7");
+refuses("select 1 /* ", "this comment is never closed @9");
+refuses("select 12ab", "a name cannot start with a digit @7");
+refuses("select * from t where", "expected a value instead of the end @21");
+refuses("values (1), (1, 2)", "this row has 2 values, and the first one has 1 @12");
+refuses("select 1 2", "expected \";\" or the end instead of \"2\" @9");
+refuses("update t set a = 1, a = 2", "\"a\" is set twice @20");
+refuses("select date '2023-02-30'", "\"2023-02-30\" is not a valid DATE @12");
+refuses("select " + times("(", 300) + "1", "this is nested more than 200 times @206");
+refuses("create table t (a blob)", "expected a type instead of BLOB @18");
+finish("parser");

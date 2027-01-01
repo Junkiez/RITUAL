@@ -1,0 +1,281 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Grimoire</title>
+<style>
+:root {
+  color-scheme: dark;
+  --night: #14110f; --page: #1c1815; --raised: #26201b; --line: #3a312a;
+  --ink: #e8dfd2; --ash: #a2968a; --gold: #d9a94e; --blood: #e0605a; --moss: #9db872;
+  --mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+}
+* { box-sizing: border-box; }
+body { margin: 0; height: 100vh; display: grid; grid-template: auto 1fr / 17rem 1fr; background: var(--night); color: var(--ink); font: 15px/1.5 "Segoe UI", system-ui, sans-serif; }
+header { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; padding: .6rem 1rem; border-bottom: 1px solid var(--line); }
+h1 { margin: 0 auto 0 0; font: 600 1.25rem Georgia, serif; color: var(--gold); letter-spacing: .03em; }
+button, select { font: inherit; color: var(--ink); background: var(--raised); border: 1px solid var(--line); border-radius: 6px; padding: .3rem .8rem; cursor: pointer; }
+button:hover:not(:disabled), select:hover { border-color: var(--gold); }
+button:disabled { opacity: .5; cursor: default; }
+:focus-visible { outline: 2px solid var(--gold); outline-offset: 1px; }
+#run { background: var(--gold); border-color: var(--gold); color: #1c1408; font-weight: 600; }
+aside { overflow: auto; padding: .8rem; border-right: 1px solid var(--line); }
+aside h2 { margin: 1rem 0 .3rem; font-size: .85rem; font-weight: 600; color: var(--ash); }
+aside h2:first-child { margin-top: 0; }
+aside p { margin: 0; color: var(--ash); }
+details > summary { display: flex; gap: .4rem; padding: .15rem .3rem; border-radius: 4px; cursor: pointer; list-style: none; }
+details > summary::-webkit-details-marker { display: none; }
+details > summary::before { content: "▸"; color: var(--ash); }
+details[open] > summary::before { content: "▾"; }
+summary:hover { background: var(--raised); }
+summary span:last-child { margin-left: auto; color: var(--ash); font-variant-numeric: tabular-nums; }
+aside ul { margin: 0 0 .4rem; padding: 0 0 0 1.3rem; list-style: none; font: 13px/1.6 var(--mono); }
+aside li { display: flex; gap: .5rem; overflow-wrap: anywhere; }
+aside li span { margin-left: auto; color: var(--ash); font-size: 12px; white-space: nowrap; }
+.links { display: flex; gap: .8rem; padding: 0 0 .5rem 1.3rem; font-size: 13px; }
+a, .link { color: var(--gold); background: none; border: 0; padding: 0; font: inherit; text-decoration: underline; cursor: pointer; }
+main { min-width: 0; min-height: 0; display: grid; grid-template-rows: minmax(8rem, 34%) 1fr; }
+#sql { width: 100%; height: 100%; resize: none; border: 0; border-bottom: 1px solid var(--line); outline-offset: -2px; background: var(--page); color: var(--ink); padding: .9rem 1rem; font: 14px/1.55 var(--mono); tab-size: 2; }
+#out { overflow: auto; padding: .8rem 1rem 2rem; }
+#out section { margin-bottom: 1.4rem; }
+#out h3 { margin: 0 0 .4rem; font-size: .9rem; font-weight: 400; color: var(--ash); }
+.scroll { max-width: 100%; overflow: auto; max-height: 60vh; border: 1px solid var(--line); border-radius: 6px; width: fit-content; }
+table { border-collapse: collapse; font: 13px/1.5 var(--mono); }
+th { position: sticky; top: 0; background: var(--raised); text-align: left; font-weight: 600; }
+th small { display: block; font-weight: 400; color: var(--ash); }
+td, th { padding: .25rem .7rem; border-bottom: 1px solid var(--line); white-space: pre; max-width: 34rem; overflow: hidden; text-overflow: ellipsis; vertical-align: top; }
+tr:last-child td { border-bottom: 0; }
+.number { text-align: right; font-variant-numeric: tabular-nums; }
+.null { color: var(--ash); font-style: italic; }
+.plan { margin: 0; font: 13px/1.6 var(--mono); white-space: pre; }
+.wrong { margin: 0; padding: .7rem .9rem; border-left: 3px solid var(--blood); background: var(--page); font: 13px/1.6 var(--mono); white-space: pre-wrap; }
+#state { color: var(--ash); font-size: 14px; }
+#state.open { color: var(--moss); }
+body.over #out { outline: 2px dashed var(--gold); outline-offset: -8px; }
+@media (max-width: 700px) {
+  body { height: auto; grid-template: auto auto auto / minmax(0, 1fr); }
+  label, #tries { max-width: 100%; }
+  aside { border-right: 0; border-bottom: 1px solid var(--line); max-height: 14rem; }
+  main { grid-template: 14rem auto / minmax(0, 1fr); }
+}
+</style>
+</head>
+<body>
+<header>
+  <h1>Grimoire</h1>
+  <span id="state" role="status"></span>
+  <label>Try <select id="tries"><option value="">an example…</option></select></label>
+  <button id="begin" title="Changes only last once you commit them">Begin</button>
+  <button id="commit" hidden>Commit</button>
+  <button id="rollback" hidden>Roll back</button>
+  <button id="bring">Import file</button><input id="file" type="file" accept=".csv,.json,.sql,.tsv" hidden>
+  <button id="explain" title="How the database would find the answer">Explain</button>
+  <button id="run" title="Ctrl+Enter">Run</button>
+</header>
+<aside id="schema" aria-label="Tables"></aside>
+<main>
+  <textarea id="sql" spellcheck="false" autocapitalize="off" aria-label="SQL"></textarea>
+  <div id="out" aria-live="polite"></div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const sql = $("sql"), out = $("out");
+let session = "";
+
+function make(tag, props = {}, ...kids) {
+  const e = Object.assign(document.createElement(tag), props);
+  e.append(...kids);
+  return e;
+}
+
+async function ask(path, body, method = "POST", type = "application/json") {
+  let res;
+  try {
+    res = await fetch(path, body === undefined ? {} : { method, headers: { "Content-Type": type }, body });
+  } catch {
+    throw { explained: "The database does not answer. Is \"ritual realm\" still running?" };
+  }
+  const text = await res.text();
+  let data;
+  try { data = JSON.parse(text); } catch { throw { explained: `The database did not finish (${res.status}). It may have taken too long, or run out of memory.` }; }
+  if (!res.ok) throw data;
+  return data;
+}
+
+function wrong(e) {
+  out.replaceChildren(make("p", { className: "wrong", textContent: e.explained ?? e.error ?? String(e) }));
+  if (e.place >= 0) { sql.focus(); sql.setSelectionRange(e.place, e.place); }
+}
+
+const isNumber = type => type === "INTEGER" || type === "REAL";
+const shownRows = 500;
+
+function grid(r) {
+  const head = make("tr", {}, ...r.columns.map(c => make("th", { className: isNumber(c.type) ? "number" : "" }, c.name, make("small", { textContent: c.type.toLowerCase() }))));
+  const body = r.rows.slice(0, shownRows).map(row => make("tr", {}, ...row.map((v, i) => {
+    const real = r.columns[i].type === "REAL" && Number.isInteger(v);
+    return make("td", { className: v === null ? "null" : isNumber(r.columns[i].type) ? "number" : "", textContent: v === null ? "NULL" : real ? v.toFixed(1) : String(v), title: String(v).length > 60 ? v : "" });
+  })));
+  return make("div", { className: "scroll", tabIndex: 0 }, make("table", {}, make("thead", {}, head), make("tbody", {}, ...body)));
+}
+
+function show(results, ms) {
+  out.replaceChildren(...results.map(r => {
+    const rows = n => `${n.toLocaleString("en")} ${n === 1 ? "row" : "rows"}`;
+    const s = make("section");
+    if (r.columns.length === 0) s.append(make("h3", { textContent: r.count ? `${r.kind}, ${rows(r.count)}` : r.kind }));
+    else if (r.kind === "EXPLAIN") s.append(make("pre", { className: "plan", textContent: r.rows.map(x => x[0]).join("\n") }));
+    else {
+      const cut = r.count > shownRows ? `, the first ${shownRows} are shown` : "";
+      s.append(make("h3", { textContent: rows(r.count) + cut }), grid(r));
+    }
+    return s;
+  }));
+  if (results.length) out.append(make("h3", { textContent: `${ms.toFixed(ms < 10 ? 1 : 0)} ms with the way there and back` }));
+}
+
+async function run(text) {
+  $("run").disabled = true;
+  try {
+    const start = performance.now();
+    const res = await ask("sql", JSON.stringify({ sql: text, session, now: Date.now() }));
+    show(res.results, performance.now() - start);
+    if (session && !res.open) over();
+    localStorage.setItem("grimoire.sql", sql.value);
+  } catch (e) { wrong(e); }
+  $("run").disabled = false;
+  look();
+}
+
+function over() { session = ""; state(); }
+
+function state() {
+  $("state").textContent = session ? "in a transaction" : "";
+  $("state").className = session ? "open" : "";
+  $("begin").hidden = !!session;
+  $("commit").hidden = $("rollback").hidden = !session;
+}
+
+function insert(text) {
+  sql.focus();
+  sql.setRangeText(text, sql.selectionStart, sql.selectionEnd, "end");
+}
+
+const plain = name => /^[a-z_][a-z0-9_]*$/.test(name) && !["order", "table", "group", "select", "index", "where", "from"].includes(name) ? name : `"${name.replaceAll('"', '""')}"`;
+
+function entry(name, count, items) {
+  const isOpen = [...document.querySelectorAll("details[open]")].some(d => d.dataset.name === name);
+  const d = make("details", { open: isOpen }, make("summary", {}, make("span", { textContent: name }), make("span", { textContent: count })), make("ul", {}, ...items));
+  d.dataset.name = name;
+  const all = `SELECT * FROM ${plain(name)} LIMIT 100`;
+  const file = kind => make("a", { href: `export/${encodeURIComponent(name)}.${kind}`, download: `${name}.${kind}`, textContent: kind.toUpperCase() });
+  d.append(make("div", { className: "links" }, make("button", { className: "link", textContent: "Show rows", onclick: () => run(all) }), file("csv"), file("json")));
+  return d;
+}
+
+async function look() {
+  let s;
+  try { s = await ask("schema"); } catch { return; }
+  const kids = [make("h2", { textContent: "Tables" })];
+  for (const t of s.tables) kids.push(entry(t.name, t.rows.toLocaleString("en"), t.columns.map(c =>
+    make("li", { title: c.default === null ? "" : `DEFAULT ${c.default}` }, make("button", { className: "link", textContent: c.name, onclick: () => insert(plain(c.name)) }),
+      make("span", { textContent: c.type.toLowerCase() + (c.key ? `, ${c.key.toLowerCase()} key` : c.null ? "" : ", not null") })))));
+  if (!s.tables.length) {
+    kids.push(make("p", { textContent: "There are none yet. Write a CREATE TABLE, drop a CSV or JSON file here, or start with a sample:" }));
+    for (const name of await ask("samples")) kids.push(make("p", {}, make("button", { className: "link", textContent: name.replace(".sql", ""), onclick: () => sample(name) })));
+  }
+  if (s.views.length) kids.push(make("h2", { textContent: "Views" }), ...s.views.map(v => entry(v.name, "", [])));
+  if (s.indexes.length) kids.push(make("h2", { textContent: "Indexes" }), make("ul", {}, ...s.indexes.map(i => make("li", { title: `on ${i.table} (${i.columns})`, textContent: i.name }))));
+  if (s.tables.length) kids.push(make("h2", { textContent: "Everything" }), make("a", { href: "dump", download: "grimoire.sql", textContent: "Save as SQL" }));
+  $("schema").replaceChildren(...kids);
+  $("tries").disabled = !s.tables.some(t => t.name === "potions");
+}
+
+async function sample(name) {
+  try { await ask(`samples/${name}`, "{}"); out.replaceChildren(); } catch (e) { wrong(e); }
+  await look();
+  if (!$("tries").disabled) { sql.value = tries["Which potions earn the most"]; run(sql.value); }
+}
+
+async function bring(file) {
+  if (!file) return;
+  const text = await file.text();
+  if (file.name.endsWith(".sql")) { sql.value = text; return run(text); }
+  const table = file.name.replace(/\.[^.]*$/, "").toLowerCase().replace(/[^a-z0-9_]+/g, "_").replace(/^(\d)/, "_$1") || "imported";
+  try {
+    const res = await ask(`import/${table}`, text, "PUT", file.name.endsWith(".json") ? "application/json" : "text/csv");
+    await run(`SELECT * FROM ${plain(table)} LIMIT 100`);
+    out.prepend(make("h3", { textContent: `${res.rows.toLocaleString("en")} rows went into ${table}.` }));
+  } catch (e) { wrong(e); }
+}
+
+const tries = {
+  "Which potions earn the most": `SELECT potion, sum(bottles) AS bottles, round(sum(total), 2) AS earned,
+  round(100 * sum(total) / sum(sum(total)) OVER (), 1) AS percent
+FROM sales
+GROUP BY potion
+ORDER BY earned DESC;`,
+  "Each month next to the one before": `WITH months AS (
+  SELECT date_trunc('month', day) AS month, sum(total) AS earned FROM sales GROUP BY 1
+)
+SELECT to_char(month, 'YYYY Mon') AS month, earned,
+  earned - lag(earned) OVER (ORDER BY month) AS change,
+  sum(earned) OVER (ORDER BY month) AS so_far
+FROM months
+ORDER BY months.month;`,
+  "The best customers of each town": `SELECT * FROM (
+  SELECT town, customer, sum(total) AS spent, rank() OVER (PARTITION BY town ORDER BY sum(total) DESC) AS place
+  FROM sales GROUP BY town, customer
+) AS t
+WHERE place <= 3
+ORDER BY town, place;`,
+  "How many of each potion the stock is enough for": `SELECT p.name, CAST(min(floor(i.grams / r.grams)) AS INTEGER) AS bottles
+FROM potions AS p JOIN recipes AS r ON r.potion = p.id JOIN ingredients AS i ON i.id = r.ingredient
+GROUP BY p.name
+ORDER BY bottles;`,
+  "Customers who bought no luck in March": `SELECT name, town FROM customers AS c
+WHERE NOT EXISTS (
+  SELECT 1 FROM orders AS o JOIN lines AS l ON l."order" = o.id JOIN potions AS p ON p.id = l.potion
+  WHERE o.customer = c.id AND p.name = 'Small Luck' AND o.day >= DATE '2024-03-01'
+)
+ORDER BY name;`,
+  "An unpaid order as JSON": `SELECT json_object('order', o.id, 'customer', c.name, 'day', o.day) AS note
+FROM orders AS o JOIN customers AS c ON c.id = o.customer
+WHERE NOT o.paid
+ORDER BY o.day DESC
+LIMIT 5;`,
+  "Raise a price, and see what was changed": `UPDATE potions SET price = round(price * 1.1, 2)
+WHERE hours > 8
+RETURNING name, price;`,
+};
+for (const name of Object.keys(tries)) $("tries").append(make("option", { value: name, textContent: name }));
+
+$("tries").onchange = e => { if (e.target.value) { sql.value = tries[e.target.value]; e.target.value = ""; run(sql.value); } };
+// Only what is selected, if something is.
+const chosen = () => sql.value.slice(sql.selectionStart, sql.selectionEnd).trim() || sql.value;
+$("run").onclick = () => run(chosen());
+$("explain").onclick = () => run("EXPLAIN " + chosen().replace(/^\s*EXPLAIN\s+/i, ""));
+$("begin").onclick = async () => { try { session = (await ask("begin", "{}")).session; state(); } catch (e) { wrong(e); } };
+$("commit").onclick = () => run("COMMIT");
+$("rollback").onclick = () => run("ROLLBACK");
+$("bring").onclick = () => $("file").click();
+$("file").onchange = e => { bring(e.target.files[0]); e.target.value = ""; };
+sql.onkeydown = e => {
+  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); run(chosen()); }
+};
+addEventListener("dragover", e => { e.preventDefault(); document.body.classList.add("over"); });
+addEventListener("dragleave", e => { if (!e.relatedTarget) document.body.classList.remove("over"); });
+addEventListener("drop", e => { e.preventDefault(); document.body.classList.remove("over"); bring(e.dataTransfer.files[0]); });
+
+// An open transaction would keep everybody else from writing.
+addEventListener("pagehide", () => {
+  if (session) fetch("sql", { method: "POST", keepalive: true, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sql: "ROLLBACK", session }) });
+});
+
+sql.value = localStorage.getItem("grimoire.sql") ?? "SELECT 'Hello' AS greeting, 6 * 7 AS answer;";
+state();
+look();
+</script>
+</body>
+</html>

@@ -1,0 +1,82 @@
+// Putting things into bags and chests, and taking them out.
+
+summon { Slot, SIZE } from "../world/world.rit";
+summon { itemOf } from "../data/items.rit";
+summon { Game, Loose, Player, note, sound, tellNews } from "./state.rit";
+summon { Need, Recipe } from "../data/recipes.rit";
+summon { around } from "../base/random.rit";
+
+// Gives back how many did not fit.
+reveal ritual stow(slots: Slot[], item: words, count: int): int {
+  immortal most = itemOf(item).stack;
+  mortal left: int = count;
+  chant (immortal s of slots) ask (s.item === item && s.count < most && left > 0) {
+    immortal n: int = Math.min(left, most - s.count);
+    s.count += n;
+    left -= n;
+  }
+  chant (immortal s of slots) ask (s.item === "" && left > 0) {
+    immortal n: int = Math.min(left, most);
+    s.item = item;
+    s.count = n;
+    left -= n;
+  }
+  give left;
+}
+
+reveal ritual roomFor(slots: Slot[], item: words): int {
+  immortal most = itemOf(item).stack;
+  give slots.reduce((all, s) => all + (s.item === "" ? most : s.item === item ? most - s.count : 0), 0);
+}
+
+reveal ritual countOf(slots: Slot[], item: words): int { give slots.reduce((all, s) => all + (s.item === item ? s.count : 0), 0); }
+
+// Takes from the end first, so that what is at hand stays there.
+reveal ritual take(slots: Slot[], item: words, count: int): thuth {
+  ask (countOf(slots, item) < count) give no;
+  mortal left: int = count;
+  chant (mortal i = slots.length - 1; i >= 0; i--) {
+    immortal s = slots[i];
+    ask (s.item !== item || left === 0) continue;
+    immortal n: int = Math.min(left, s.count);
+    s.count -= n;
+    left -= n;
+    ask (s.count === 0) s.item = "";
+  }
+  give yes;
+}
+
+reveal ritual takeFrom(s: Slot, count: int) {
+  s.count -= count;
+  ask (s.count <= 0) {
+    s.item = "";
+    s.count = 0;
+  }
+}
+
+reveal ritual inHand(p: Player): Slot { give p.bag[p.hand]; }
+
+// ---- With the player ----
+
+// What does not fit falls to the ground.
+reveal ritual gain(g: Game, item: words, count: int) {
+  ask (item === "coin") {
+    g.player.coins += count;
+    tellNews(g, `+${count} ${count === 1 ? "coin" : "coins"}`, "coin");
+    give;
+  }
+  immortal left = stow(g.player.bag, item, count);
+  ask (left < count) tellNews(g, `+${count - left} ${itemOf(item).name}`, item);
+  ask (left > 0) {
+    drop(g, item, left, g.player.x, g.player.y, g.player.level);
+    tellNews(g, "Your bag is full", "");
+  }
+}
+
+reveal ritual drop(g: Game, item: words, count: int, x: number, y: number, level: int) {
+  g.loose.push(evoke Loose { item, count, x: x + around(g.dice, 9), y: y + around(g.dice, 6), level, age: 0, fromX: x, fromY: y });
+}
+
+// ---- Crafting ----
+
+reveal ritual missing(p: Player, r: Recipe): Need[] { give r.needs.filter(n => countOf(p.bag, n.item) < n.count); }

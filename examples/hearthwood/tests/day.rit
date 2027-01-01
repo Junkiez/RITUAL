@@ -1,0 +1,260 @@
+// The first day of somebody who has nothing: through keys and the mouse only, as on the page.
+
+summon { check, finish, same } from "./check.rit";
+summon { lean, newInput, release } from "./hands.rit";
+summon { wayTo } from "../base/ways.rit";
+summon { AREA, SIZE, isSolid, middleX, middleY, placeOf, thingAt, isWet } from "../world/world.rit";
+summon { isTree, things, thingCode } from "../data/things.rit";
+summon { recipes } from "../data/recipes.rit";
+summon { questOf } from "../data/quests.rit";
+summon { Game, distance, flag, hourOf, dayOf } from "../play/state.rit";
+summon { advance, newGame } from "../play/game.rit";
+summon { countOf } from "../play/bag.rit";
+summon { tileX, tileY } from "../play/hero.rit";
+summon { stations } from "../play/touch.rit";
+summon { stateOf, offers, allReached } from "../play/quests.rit";
+summon { newScreen } from "../art/sprite.rit";
+summon { drawMenu, hear, menuKeys, newMenu } from "../ui/menus.rit";
+
+immortal seed = 7;
+immortal g = newGame(seed);
+immortal i = newInput();
+immortal m = newMenu();
+immortal to = newScreen(480, 270);
+immortal p = g.player;
+
+ritual frame(aimX: number, aimY: number) {
+  advance(g, i, aimX, aimY, 1 / 60);
+  release(i);
+}
+ritual wait_(seconds: number) { chant (immortal _ of range(Math.ceil(seconds * 60))) frame(p.x, p.y + 20); }
+
+ritual isDoor(x: int, y: int): thuth { give things[thingAt(g.world, p.level, x, y)].use === "door"; }
+
+// Walks to a tile next to that one, or onto it if nothing stands there. Gives back whether it got there.
+ritual walkTo(x: int, y: int): thuth {
+  immortal costs = float[AREA];
+  chant (mortal ty: int = 0; ty < SIZE; ty++) chant (mortal tx: int = 0; tx < SIZE; tx++) costs[ty * SIZE + tx] = isDoor(tx, ty) ? 2 : isSolid(g.world, p.level, tx, ty) ? -1 : isWet(g.world, p.level, tx, ty) ? 6 : 1;
+  costs[y * SIZE + x] = 1;
+  immortal way = wayTo(costs, SIZE, tileY(p) * SIZE + tileX(p), y * SIZE + x, 9e9);
+  immortal stop: int = isSolid(g.world, p.level, x, y) ? way.length - 1 : way.length;
+  ask (way.length === 0) give tileX(p) === x && tileY(p) === y;
+  chant (immortal k of range(stop)) {
+    ask (isDoor(way[k] % SIZE, Math.floor(way[k] / SIZE)) && isSolid(g.world, p.level, way[k] % SIZE, Math.floor(way[k] / SIZE))) {
+      i.otherClicked = yes;
+      frame(way[k] % SIZE * 16 + 8, Math.floor(way[k] / SIZE) * 16 + 8);
+      hear(g, m);
+      check("a door opens", !isSolid(g.world, p.level, way[k] % SIZE, Math.floor(way[k] / SIZE)));
+    }
+    immortal gx = way[k] % SIZE * 16 + 8;
+    immortal gy = Math.floor(way[k] / SIZE) * 16 + 11;
+    mortal time = 0;
+    chant (distance(p.x, p.y, gx, gy) > 3) {
+      lean(i, gx - p.x, gy - p.y);
+      frame(gx, gy);
+      time++;
+      ask (time > 240 || p.health <= 0) give no;
+    }
+  }
+  give yes;
+}
+
+// A free tile next to it.
+ritual beside(x: int, y: int): int[] {
+  chant (immortal d of [[0, 1], [-1, 0], [1, 0], [0, -1]]) ask (!isSolid(g.world, p.level, x + d[0], y + d[1])) give [x + d[0], y + d[1]];
+  give [];
+}
+ritual walkBeside(x: int, y: int): thuth {
+  immortal at = beside(x, y);
+  give at.length > 0 && walkTo(at[0], at[1]);
+}
+
+// The nearest thing of a kind, as a tile, or nothing.
+ritual nearest(ids: words[]): int[] {
+  mortal best: int[] = [];
+  mortal least = 60 * 16;
+  chant (mortal y: int = Math.max(1, tileY(p) - 50); y < Math.min(SIZE - 1, tileY(p) + 50); y++) chant (mortal x: int = Math.max(1, tileX(p) - 50); x < Math.min(SIZE - 1, tileX(p) + 50); x++) {
+    ask (!ids.includes(things[thingAt(g.world, p.level, x, y)].id)) continue;
+    ask (beside(x, y).length === 0) continue;
+    immortal far = distance(x * 16 + 8, y * 16 + 24, p.x, p.y);
+    ask (far < least) {
+      least = far;
+      best = [x, y];
+    }
+  }
+  give best;
+}
+
+ritual take_(item: words) {
+  p.hand = p.bag.findIndex(s => s.item === item);
+  check(`${item} is in the bag`, p.hand >= 0);
+  ask (p.hand < 0) p.hand = 0;
+  ask (p.hand > 8) {
+    // into the first slot, as one would do in the menu
+    immortal n = p.bag[p.hand].count;
+    p.bag[p.hand].item = p.bag[0].item;
+    p.bag[p.hand].count = p.bag[0].count;
+    p.bag[0].item = item;
+    p.bag[0].count = n;
+    p.hand = 0;
+  }
+}
+
+// Goes there and hits it until it is gone.
+ritual fell(ids: words[], tool: words): thuth {
+  immortal at = nearest(ids);
+  ask (at.length === 0) give no;
+  ask (!walkBeside(at[0], at[1])) give no;
+  take_(tool);
+  immortal what = thingAt(g.world, p.level, at[0], at[1]);
+  chant (immortal n of range(1500)) {
+    ask (thingAt(g.world, p.level, at[0], at[1]) !== what) {
+      wait_(1.2); // what falls out comes by itself
+      give yes;
+    }
+    i.down = yes;
+    frame(at[0] * 16 + 8, at[1] * 16 + 8);
+  }
+  give no;
+}
+
+// Clicks on a recipe in the bag, as one finds it there.
+ritual make(item: words, many: int) {
+  immortal before = countOf(p.bag, item);
+  i.typed = ["tab"];
+  menuKeys(g, m, i);
+  same("the bag is open", m.open, "bag");
+  m.all = no;
+  immortal r = recipes[recipes.findIndex(x => x.gives === item)];
+  m.group = r.group;
+  // from row to row, until it has been made
+  chant (immortal row of range(9)) chant (immortal _ of range(many)) {
+    immortal has = countOf(p.bag, item);
+    ask (has - before >= many) continue;
+    release(i);
+    i.x = 260;
+    i.y = 27 + 42 + row * 17 + 8;
+    drawMenu(to, g, m, i, 1 / 60);
+    immortal bag = p.bag.map(s => s.item + s.count).join(" ");
+    i.clicked = yes;
+    // only if the mouse is over the right one: the tooltip says what it is
+    ask (rowIs(row, item)) drawMenu(to, g, m, i, 1 / 60);
+  }
+  release(i);
+  i.typed = ["escape"];
+  menuKeys(g, m, i);
+  release(i);
+  check(`made ${item}`, countOf(p.bag, item) - before >= many);
+}
+ritual rowIs(row: int, item: words): thuth {
+  immortal near = stations(g);
+  immortal here = recipes.filter(r => r.group === m.group && (r.at === "" || near.includes(r.at)));
+  immortal sorted = here.sort(r => (r.at !== "" && !near.includes(r.at) ? 2 : 0) + (r.needs.some(n => countOf(p.bag, n.item) < n.count) ? 1 : 0));
+  give row + m.scroll < sorted.length && sorted[row + m.scroll].gives === item;
+}
+
+// ---- Morning ----
+
+// a chest stands between the stones
+immortal chest = nearest(["chest", "gold_chest"]);
+check("there is a chest at the start", chest.length > 0 && walkBeside(chest[0], chest[1]));
+i.otherClicked = yes;
+frame(chest[0] * 16 + 8, chest[1] * 16 + 8);
+hear(g, m);
+same("the chest opens", m.open, "open");
+i.typed = ["r"];
+drawMenu(to, g, m, i, 1 / 60);
+release(i);
+i.typed = ["escape"];
+menuKeys(g, m, i);
+release(i);
+check("an axe", countOf(p.bag, "wood_axe") === 1);
+check("something to eat", countOf(p.bag, "bread") > 0);
+
+immortal trees = ["oak_tree", "maple_tree", "birch_tree", "pine_tree", "apple_tree", "dark_tree"];
+mortal tries = 0;
+chant (countOf(p.bag, "log") < 12 && tries < 9) {
+  tries++;
+  check(`tree ${tries}`, fell(trees, "wood_axe"));
+}
+check(`${countOf(p.bag, "log")} logs after ${tries} trees`, countOf(p.bag, "log") >= 12);
+tell(`12 logs at ${Math.floor(hourOf(g))} o'clock`);
+
+// ---- Workbench, pickaxe, stone ----
+
+make("plank", 16);
+make("stick", 8);
+make("workbench", 1);
+make("wood_pick", 1);
+check("a rock", fell(["rock"], "wood_pick"));
+check("a second rock", fell(["rock"], "wood_pick"));
+check("a third rock", fell(["rock"], "wood_pick"));
+check(`${countOf(p.bag, "stone")} stones`, countOf(p.bag, "stone") >= 5);
+
+mortal tufts = 0;
+chant (countOf(p.bag, "fiber") < 6 && tufts < 8) {
+  tufts++;
+  check("grass", fell(["grass_tuft", "reed"], "wood_axe"));
+}
+make("string", 2);
+take_("workbench");
+mortal placed = no;
+chant (immortal d of [[0, 1], [1, 0], [-1, 0], [0, -1], [1, 1], [-1, 1]]) ask (!placed) {
+  i.clicked = yes;
+  frame((tileX(p) + d[0]) * 16 + 8, (tileY(p) + d[1]) * 16 + 8);
+  wait_(0.3);
+  placed = countOf(p.bag, "workbench") === 0;
+}
+check("the workbench stands", placed && stations(g).includes("workbench"));
+make("stone_sword", 1);
+make("stone_pick", 1);
+
+// ---- To the village ----
+
+immortal home = placeOf(g.world, "hearthwood");
+check("the way to the village", walkTo(middleX(home), middleY(home) + 4));
+wait_(1.2);
+check("the village has been found", flag(g, "found_hearthwood") === 1);
+
+immortal maren = g.folk[g.folk.findIndex(f => f.id === "maren")];
+mortal rounds = 0;
+chant (m.open !== "talk" && rounds < 12) {
+  rounds++;
+  walkTo(Math.floor(maren.x / 16), Math.floor((maren.y - 3) / 16));
+  i.otherClicked = yes;
+  frame(maren.x, maren.y - 8);
+  hear(g, m);
+  ask (m.open === "talk" && m.who !== "maren") m.open = "";
+}
+same("Maren talks", m.open + " " + m.who, "talk maren");
+// "! The cold hearth", then every page, and "I will"
+chant (immortal n of range(60)) ask (m.open === "talk") {
+  release(i);
+  ask (m.after === "") {
+    m.letters = 9999;
+    i.x = 30 + 82 + 20;
+    i.y = 270 - 8 - 20 + 6;
+    i.clicked = yes;
+  }
+  else i.typed = ["enter"];
+  drawMenu(to, g, m, i, 0.2);
+}
+same("the first quest", stateOf(g, "cold"), "open");
+check("a workbench was made already, and she knows", allReached(g, questOf("cold")) || countOf(p.bag, "log") < 6);
+
+// ---- Night ----
+
+tell(`with Maren at ${Math.floor(hourOf(g))} o'clock on day ${dayOf(g)}, health ${Math.round(p.health)}, food ${Math.round(p.food)}`);
+check("still alive", p.health > 0 && flag(g, "deaths") === 0);
+g.clock = 720 * 0.62;
+mortal met = 0;
+immortal out = placeOf(g.world, "circle");
+walkTo(middleX(out), middleY(out));
+chant (immortal n of range(60 * 60)) {
+  frame(p.x, p.y + 20);
+  met = Math.max(met, g.mobs.filter(o => o.level === 0 && o.angry).length);
+}
+check("the night is not empty", met > 0);
+tell(`${met} came at once in the night; health ${Math.round(p.health)}, ${flag(g, "deaths")} deaths`);
+
+finish("day");

@@ -1,0 +1,212 @@
+// What stands on the ground: trees, rocks, walls, furniture. The number of a thing is its place in the list,
+// and 0 is nothing.
+
+summon { Drop, dropsOf } from "./drops.rit";
+
+reveal archetype Thing {
+  id: words,
+  name: words,
+  code: int,
+  art: words,        // a drawing, "tree:oak", "crop:wheat", "wall" or "fence"
+  metal: words,      // its colors
+  solid: thuth,      // nobody gets through
+  opaque: thuth,     // nor does light
+  strong: number,    // how much it withstands; 0 if nothing can break it
+  tool: words,       // what works best: "axe", "pick", "hand", or "" for anything
+  tier: int,         // how good that has to be at least
+  drops: Drop[],
+  light: number,     // how far it shines, in tiles
+  use: words,        // what happens when one uses it
+  takes: words,      // the item one gets back, as a whole
+  low: thuth         // it lies on the ground, so everybody is in front of it
+}
+
+reveal immortal things: Thing[] = [];
+immortal codes: tome<words, int> = {};
+
+ritual thing(id: words, name: words, art: words, metal: words, solid: thuth, strong, tool: words, tier: int, drops: words): Thing {
+  immortal t = evoke Thing {
+    id, name, code: things.length, art, metal, solid, opaque: no, strong, tool, tier, drops: dropsOf(drops), light: 0, use: "", takes: "", low: no
+  };
+  things.push(t);
+  codes[id] = t.code;
+  give t;
+}
+ritual low(t: Thing): Thing { t.low = yes; give t; }
+ritual lit(t: Thing, light): Thing { t.light = light; give t; }
+ritual used(t: Thing, use: words): Thing { t.use = use; give t; }
+ritual opaque(t: Thing): Thing { t.opaque = yes; give t; }
+
+reveal ritual thingCode(id: words): int {
+  ask (!codes.has(id)) doom `there is no thing "${id}"`;
+  give codes[id];
+}
+reveal ritual hasThing(id: words): thuth { give codes.has(id); }
+
+thing("nothing", "nothing", "", "", no, 0, "", 0, "");
+
+// ---- Trees ----
+
+ritual tree(kind: words, name: words, strong, drops: words) { thing(kind + "_tree", name, "tree:" + kind, "", yes, strong, "axe", 0, drops); }
+tree("oak", "an oak", 10, "log:3-5 stick:1-2 oak_seed:1:0.4");
+tree("apple", "an apple tree", 9, "log:2-4 apple:1-3 oak_seed:1:0.2");
+tree("birch", "a birch", 8, "log:2-4 stick:1-3 oak_seed:1:0.4");
+tree("maple", "a maple", 10, "log:3-5 stick:1-2 oak_seed:1:0.4");
+tree("dark", "a dark tree", 14, "log:4-6 stick:0-2 silk:1:0.15");
+tree("pine", "a pine", 10, "log:3-5 stick:1-2 pine_seed:1:0.4");
+tree("snow_pine", "a pine under snow", 10, "log:3-5 stick:1-2 pine_seed:1:0.4");
+tree("palm", "a palm", 8, "log:2-3 coconut:0-2 fiber:1-2");
+tree("bare", "a dead tree", 6, "log:1-2 stick:2-4");
+thing("stump", "a stump", "stump", "", yes, 5, "axe", 0, "log:1 stick:0-1");
+low(thing("sapling", "a young tree", "crop:sapling", "", no, 1, "", 0, "oak_seed:1"));
+low(thing("pine_sapling", "a young pine", "crop:sapling", "", no, 1, "", 0, "pine_seed:1"));
+
+// ---- Plants ----
+
+ritual plant(id: words, name: words, art: words, metal: words, drops: words) { low(thing(id, name, art, metal, no, 0.5, "", 0, drops)); }
+plant("grass_tuft", "high grass", "grass", "", "fiber:1-2 wheat_seed:1:0.12 carrot_seed:1:0.04");
+plant("dry_tuft", "dry grass", "grass", "", "fiber:1-2 corn_seed:1:0.08");
+plant("red_flower", "a poppy", "flower", "red", "red_flower:1");
+plant("blue_flower", "a cornflower", "flower", "blue", "blue_flower:1");
+plant("yellow_flower", "a buttercup", "flower", "yellow", "yellow_flower:1");
+plant("redleaf", "redleaf", "herb", "red", "redleaf:1-2");
+plant("moonwort", "moonwort", "herb", "silver", "moonwort:1-2");
+plant("sunpetal", "sunpetal", "herb", "gold", "sunpetal:1-2");
+plant("frostbloom", "frostbloom", "herb", "ice", "frostbloom:1-2");
+plant("reed", "reed", "reed", "", "fiber:2-3");
+plant("mushroom", "a mushroom", "mushroom", "copper", "mushroom:1-2");
+plant("glow_mushroom", "a glowing mushroom", "mushroom", "ice", "glow_mushroom:1-2");
+lit(things[things.length - 1], 3.5);
+thing("bush", "a bush", "bush", "", yes, 3, "axe", 0, "stick:1-3 fiber:1-2");
+used(thing("berry_bush", "a berry bush", "berry_bush", "", yes, 3, "axe", 0, "stick:1-2 berries:1-3"), "pluck");
+thing("cactus", "a cactus", "cactus", "", yes, 5, "axe", 0, "fiber:2-4 cactus_flesh:1-2");
+
+// ---- Stones ----
+
+ritual stone(id: words, name: words, art: words, metal: words, strong, tier: int, drops: words) { thing(id, name, art, metal, yes, strong, "pick", tier, drops); }
+stone("rock", "a rock", "rock", "", 8, 0, "stone:2-4 flint:1:0.2");
+stone("coal_ore", "coal", "ore", "black", 9, 1, "coal:2-3 stone:1");
+stone("copper_ore", "copper ore", "ore", "copper", 11, 1, "copper_ore:2-3 stone:1");
+stone("iron_ore", "iron ore", "ore", "iron", 16, 2, "iron_ore:2-3 stone:1");
+stone("gold_ore", "gold ore", "ore", "gold", 16, 3, "gold_ore:1-2 stone:1");
+stone("silver_ore", "moonsilver", "ore", "silver", 24, 4, "silver_ore:1-3 stone:1");
+stone("amethyst", "amethysts", "crystal", "purple", 12, 2, "amethyst:1-2");
+lit(things[things.length - 1], 2.5);
+stone("ruby", "rubies", "crystal", "red", 16, 3, "ruby:1-2");
+lit(things[things.length - 1], 2.5);
+stone("ice_crystal", "an ice crystal", "crystal", "ice", 10, 2, "ice:2-3 frost_core:1:0.15");
+lit(things[things.length - 1], 2.5);
+stone("cave_rock", "a rock", "rock", "", 8, 0, "stone:2-3 coal:1:0.1");
+
+// ---- Walls ----
+
+ritual wall(id: words, name: words, metal: words, strong, tier: int, drops: words) {
+  opaque(thing(id, name, "wall", metal, yes, strong, "pick", tier, drops));
+}
+wall("cliff", "a cliff", "cliff", 14, 1, "stone:2-3");
+wall("cave_wall", "rock", "cave", 10, 1, "stone:1-2 flint:1:0.08");
+wall("deep_wall", "black rock", "deep", 22, 3, "stone:1-2 coal:1:0.1");
+wall("ice_wall", "ice", "ice", 9, 1, "ice:1-2");
+wall("sand_wall", "sandstone", "sand", 9, 1, "sand:1-2");
+wall("old_wall", "an old wall", "old", 0, 0, ""); // of the places that nobody should dig into
+wall("wood_wall", "a wooden wall", "wood", 8, 0, "");
+wall("stone_wall", "a stone wall", "stone", 18, 1, "");
+wall("brick_wall", "a brick wall", "brick", 22, 1, "");
+wall("glass_wall", "a window", "glass", 3, 0, "");
+things[things.length - 1].opaque = no;
+chant (immortal id of ["wood_wall", "stone_wall", "brick_wall", "glass_wall"]) {
+  things[thingCode(id)].takes = id;
+  ask (id === "wood_wall") things[thingCode(id)].tool = "axe";
+}
+
+// ---- What people make ----
+
+ritual made(id: words, name: words, art: words, metal: words, solid: thuth, strong, tool: words): Thing {
+  immortal t = thing(id, name, art, metal, solid, strong, tool, 0, "");
+  t.takes = id;
+  give t;
+}
+used(made("workbench", "a workbench", "workbench", "", yes, 6, "axe"), "craft");
+used(lit(made("furnace", "a furnace", "furnace_lit", "", yes, 10, "pick"), 4), "craft");
+used(made("anvil", "an anvil", "anvil", "", yes, 12, "pick"), "craft");
+used(lit(made("cauldron", "a cauldron", "cauldron", "", yes, 8, "pick"), 3), "craft");
+used(made("loom", "a loom", "loom", "", yes, 6, "axe"), "craft");
+used(lit(made("campfire", "a campfire", "campfire", "", yes, 4, ""), 6.5), "craft");
+used(made("chest", "a chest", "chest", "", yes, 6, "axe"), "open");
+used(made("barrel", "a barrel", "barrel", "", yes, 6, "axe"), "open");
+used(made("bed", "a bed", "bed", "red", yes, 5, "axe"), "sleep");
+used(made("blue_bed", "a blue bed", "bed", "blue", yes, 5, "axe"), "sleep");
+made("table", "a table", "table", "", yes, 5, "axe");
+made("chair", "a chair", "chair", "", no, 3, "axe");
+made("crate", "a crate", "crate", "", yes, 5, "axe");
+used(made("shelf", "a bookshelf", "shelf", "", yes, 6, "axe"), "read");
+made("pot", "a pot", "pot", "", yes, 2, "");
+used(made("door", "a door", "door", "", yes, 6, "axe"), "door");
+used(made("door_open", "an open door", "door_open", "", no, 6, "axe"), "door");
+used(made("sign", "a sign", "sign", "", yes, 3, "axe"), "sign");
+made("banner", "a banner", "banner", "orange", yes, 2, "");
+lit(made("torch", "a torch", "torch", "", no, 0.5, ""), 6);
+lit(made("lantern", "a lantern", "lantern", "", yes, 3, ""), 8);
+made("fence", "a fence", "fence", "", yes, 4, "axe");
+used(made("beehive", "a beehive", "beehive", "", yes, 5, "axe"), "honey");
+made("scarecrow", "a scarecrow", "scarecrow", "", yes, 3, "axe");
+used(made("nest", "a nest", "nest", "", no, 2, ""), "eggs");
+things[thingCode("door")].opaque = yes;
+things[thingCode("door_open")].takes = "door";
+
+// ---- Crops, which stand on fields ----
+
+chant (immortal kind of ["wheat", "carrot", "potato", "corn", "pumpkin", "cabbage"]) {
+  used(low(thing(kind + "_crop", kind, "crop:" + kind, "", no, 0.5, "", 0, "")), "harvest");
+}
+
+// ---- What was there before ----
+
+ritual old(id: words, name: words, art: words, metal: words): Thing { give thing(id, name, art, metal, yes, 0, "", 0, ""); }
+used(old("stairs_down", "stairs that lead down", "stairs_down", ""), "down");
+used(old("stairs_up", "stairs that lead up", "stairs_up", ""), "up");
+used(opaque(old("barrow_door", "a door with a skull on it", "door_iron", "")), "barrow_key");
+used(opaque(old("frost_door", "a door of cold iron", "door_iron", "")), "frost_key");
+used(opaque(old("sand_door", "a door with a scarab on it", "door_iron", "")), "sand_key");
+used(opaque(old("hollow_door", "a gate without a lock", "door_iron", "")), "hollow");
+used(old("gold_chest", "a chest with a golden rim", "chest_gold", ""), "treasure");
+used(old("hearth", "the hearth", "altar", "ash"), "hearth");
+used(lit(old("hearth_lit", "the burning hearth", "campfire", ""), 14), "hearth");
+used(lit(old("shrine", "a shrine", "altar", "ice"), 4), "shrine");
+used(old("altar", "an altar", "altar", "red"), "altar");
+used(old("well", "a well", "well", ""), "drink");
+used(old("grave", "a grave", "grave", ""), "sign");
+used(lit(old("menhir", "a standing stone", "menhir", ""), 2), "menhir");
+old("statue", "a statue", "statue", "");
+thing("bones", "bones", "bones", "", no, 1, "", 0, "bone:1-3").low = yes;
+thing("web", "a spider web", "web", "", no, 1, "", 0, "string:1-2").low = yes;
+thing("old_pot", "an old pot", "pot", "", yes, 1, "", 0, "coin:1-6:0.6 arrow:1-4:0.25 coal:1-2:0.2 berries:1:0.1");
+thing("old_barrel", "an old barrel", "barrel", "", yes, 3, "axe", 0, "coin:2-8:0.5 bread:1:0.3 torch:1-3:0.3 potion_health:1:0.08");
+
+// The numbers of those that the game itself needs.
+reveal immortal NOTHING: int = 0;
+reveal immortal STUMP: int = thingCode("stump");
+reveal immortal CLIFF: int = thingCode("cliff");
+reveal immortal CAVE_WALL: int = thingCode("cave_wall");
+reveal immortal DEEP_WALL: int = thingCode("deep_wall");
+reveal immortal OLD_WALL: int = thingCode("old_wall");
+reveal immortal WOOD_WALL: int = thingCode("wood_wall");
+reveal immortal STONE_WALL: int = thingCode("stone_wall");
+reveal immortal DOOR: int = thingCode("door");
+reveal immortal DOOR_OPEN: int = thingCode("door_open");
+reveal immortal TORCH: int = thingCode("torch");
+reveal immortal CHEST: int = thingCode("chest");
+reveal immortal FENCE: int = thingCode("fence");
+reveal immortal STAIRS_DOWN: int = thingCode("stairs_down");
+reveal immortal STAIRS_UP: int = thingCode("stairs_up");
+reveal immortal HEARTH: int = thingCode("hearth");
+reveal immortal HEARTH_LIT: int = thingCode("hearth_lit");
+reveal immortal GOLD_CHEST: int = thingCode("gold_chest");
+reveal immortal SAPLING: int = thingCode("sapling");
+reveal immortal PINE_SAPLING: int = thingCode("pine_sapling");
+reveal immortal BERRY_BUSH: int = thingCode("berry_bush");
+reveal immortal BUSH: int = thingCode("bush");
+
+reveal ritual isWall(code: int): thuth { give things[code].art === "wall"; }
+reveal ritual isTree(code: int): thuth { give things[code].art.startsWith("tree:"); }
+reveal ritual isCrop(code: int): thuth { give things[code].use === "harvest"; }

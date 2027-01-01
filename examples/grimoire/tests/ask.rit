@@ -1,0 +1,33 @@
+// Runs SQL in tests, and compares what comes out with words: "1 a|2 b" is two rows.
+
+summon { explain } from "../base/fault.rit";
+summon { Value, show } from "../base/values.rit";
+summon { newDisk } from "../store/disk.rit";
+summon { Session, connect, execute, openDatabase } from "../engine.rit";
+summon { same } from "./check.rit";
+
+reveal ritual fresh(): Session {
+  give connect(openDatabase(newDisk()) salvage (f) { doom f.text; });
+}
+
+reveal ritual rowsText(rows: Value[][]): words { give rows.map(r => r.map(v => show(v)).join(" ")).join("|"); }
+
+// The rows of the last statement, or what went wrong.
+reveal ritual answer(s: Session, sql: words): words {
+  immortal all = execute(s, sql, []) salvage (f) { give `${f.kind}: ${f.text}`; };
+  ask (all.length === 0) give "";
+  immortal last = all[all.length - 1];
+  give last.columns.length === 0 ? `${last.kind} ${last.count}` : rowsText(last.rows);
+}
+
+reveal ritual gives(s: Session, sql: words, wanted: words) { same(sql, answer(s, sql), wanted); }
+
+// Fails with a fault that has these words in it.
+reveal ritual fails(s: Session, sql: words, wanted: words) {
+  immortal got = answer(s, sql);
+  same(sql, got.includes(wanted) ? wanted : got, wanted);
+}
+
+reveal ritual run(s: Session, sql: words) {
+  execute(s, sql, []) salvage (f) { doom explain(f, sql); };
+}

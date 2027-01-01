@@ -1,0 +1,123 @@
+// Looking after a database: SHOW, CHECK DATABASE and VACUUM.
+
+summon { Fault } from "../base/fault.rit";
+summon { Type, Value, compare, compareRows, isNothing, nothing, show, text, truth, typeName, whole } from "../base/values.rit";
+summon { Show } from "../sql/tree.rit";
+summon { showExpr, showTable, showView } from "../sql/show.rit";
+summon { clear, examine, find, first, forth, keyAt, none, put, rowAt, treeOf } from "../store/btree.rit";
+summon { CATALOG, Table, findTable } from "./catalog.rit";
+summon { Outcome, Work, checkParents, checkRow } from "./change.rit";
+summon { Named } from "./plan.rit";
+
+ritual columns(names: words[], types: Type[]): Named[] { give names.map((name, i) => evoke Named { name, type: types[i] }); }
+
+reveal ritual show_(w: Work, s: Show): Outcome falters Fault {
+  immortal c = w.b.catalog;
+  immortal out = evoke Outcome { columns: [], rows: [], count: 0 };
+  divine (s.what) {
+    "TABLES" => {
+      out.columns = columns(["name", "rows", "columns", "indexes"], [Type.Text, Type.Whole, Type.Whole, Type.Whole]);
+      chant (immortal t of c.tables.values()) {
+        out.rows.push([text(t.name), whole(treeOf(w.b.txn, t.tree).count), whole(t.columns.length), whole(t.indexes.length)]);
+      }
+    }
+    "VIEWS" => {
+      out.columns = columns(["name", "query"], [Type.Text, Type.Text]);
+      chant (immortal v of c.views.values()) out.rows.push([text(v.name), text(showView(v.def))]);
+    }
+    "INDEXES" => {
+      out.columns = columns(["name", "table", "columns", "unique"], [Type.Text, Type.Text, Type.Text, Type.Truth]);
+      chant (immortal i of c.indexes.values()) {
+        immortal t = c.tables[i.table];
+        out.rows.push([text(i.name), text(i.table), text(i.columns.map(x => t.columns[x].name).join(", ")), truth(i.unique)]);
+      }
+    }
+    "COLUMNS" => {
+      immortal t = findTable(c, s.name, s.place);
+      out.columns = columns(["name", "type", "null", "key", "default"], [Type.Text, Type.Text, Type.Truth, Type.Text, Type.Text]);
+      chant (immortal i, x of t.columns) {
+        immortal initial = x.initial;
+        immortal key = t.primary.includes(i) ? "PRIMARY" : x.unique ? "UNIQUE" : t.foreign.some(f => f.columns.includes(i)) ? "FOREIGN" : "";
+        out.rows.push([text(x.name), text(typeName(x.type)), truth(!x.notNull && !t.primary.includes(i)), text(key), initial === void ? nothing : text(showExpr(initial))]);
+      }
+    }
+    else => {
+      out.columns = columns(["sql"], [Type.Text]);
+      ask (c.views.has(s.name)) out.rows.push([text(showView(c.views[s.name].def))]);
+      else out.rows.push([text(showTable(findTable(c, s.name, s.place).def))]);
+    }
+  }
+  out.count = out.rows.length;
+  give out;
+}
+
+// ---- CHECK DATABASE ----
+
+ritual checkTable(w: Work, t: Table, wrong: words[]) falters Fault {
+  immortal txn = w.b.txn;
+  immortal rows: Value[][] = [];
+  immortal c = first(txn, treeOf(txn, t.tree).root);
+  chant (!c.over) {
+    immortal row = rowAt(c);
+    ask (row.length !== t.size) wrong.push(`a row of "${t.name}" has ${row.length} values, and not ${t.size}`);
+    else {
+      rows.push(row);
+      ask (compare(row[t.keyAt], keyAt(c)[0]) !== 0) wrong.push(`a row of "${t.name}" is at the wrong place`);
+      chant (immortal i, column of t.columns) ask (!isNothing(row[i]) && row[i].type !== column.type) {
+        wrong.push(`"${t.name}.${column.name}" has a ${typeName(row[i].type)}, and not a ${typeName(column.type)}`);
+      }
+      checkRow(w, t, row) salvage (f) { wrong.push(f.text); };
+    }
+    forth(c);
+  }
+  chant (immortal i of t.indexes) {
+    immortal tree = treeOf(txn, i.tree);
+    ask (tree.count !== rows.length) wrong.push(`the index "${i.name}" has ${tree.count} entries for ${rows.length} rows`);
+    chant (immortal row of rows) {
+      immortal key = i.columns.map(x => row[x]);
+      key.push(row[t.keyAt]);
+      ask (find(txn, tree.root, key) === void) wrong.push(`a row of "${t.name}" is missing in the index "${i.name}"`);
+    }
+  }
+  checkParents(w, t, rows) salvage (f) { wrong.push(f.text); };
+}
+
+// Looks at every page, every row and every rule. No rows means that nothing is wrong.
+reveal ritual checkDatabase(w: Work): Outcome falters Fault {
+  immortal wrong: words[] = [];
+  immortal seen: tome<number, thuth> = {};
+  immortal txn = w.b.txn;
+  examine(txn, 0, seen, wrong);
+  ask (txn.root !== 0) examine(txn, CATALOG, seen, wrong);
+  chant (immortal t of w.b.catalog.tables.values()) {
+    examine(txn, t.tree, seen, wrong);
+    chant (immortal i of t.indexes) examine(txn, i.tree, seen, wrong);
+    ask (wrong.length === 0) checkTable(w, t, wrong);
+  }
+  immortal rows = wrong.slice(0, 100).map(s => [text(s)]);
+  give evoke Outcome { columns: columns(["problem"], [Type.Text]), rows, count: rows.length };
+}
+
+// ---- VACUUM ----
+
+archetype Entry_ { key: Value[], row: Value[] }
+
+// Writes every tree again from the start, so that its pages are full and next to each other.
+reveal ritual vacuum(w: Work) falters Fault {
+  immortal txn = w.b.txn;
+  immortal trees: number[] = [];
+  chant (immortal t of w.b.catalog.tables.values()) {
+    trees.push(t.tree);
+    chant (immortal i of t.indexes) trees.push(i.tree);
+  }
+  chant (immortal id of trees) {
+    immortal all: Entry_[] = [];
+    immortal c = first(txn, treeOf(txn, id).root);
+    chant (!c.over) {
+      all.push(evoke Entry_ { key: keyAt(c), row: rowAt(c) });
+      forth(c);
+    }
+    clear(txn, id);
+    chant (immortal e of all) put(txn, id, e.key, e.row);
+  }
+}

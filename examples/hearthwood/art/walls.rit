@@ -1,0 +1,154 @@
+// Walls and cliffs. One sees the top of a wall, and below it its front, if nothing stands before it.
+// Fences and roofs are here as well.
+
+summon { Sprite, newSprite, pixel, setPixel } from "./sprite.rit";
+summon { INK, NONE, rgb } from "./palette.rit";
+summon { outlined } from "./trees.rit";
+summon { at } from "../base/random.rit";
+summon { smooth } from "../base/noise.rit";
+
+reveal immortal RISE: int = 12; // how far the top of a wall lies above its tile
+
+archetype Look { top: int, edge: int, light: int, main: int, dark: int, pattern: words }
+
+immortal looks: tome<words, Look> = {
+  "cliff": evoke Look { top: 0x6d6676, edge: 0x918a9a, light: 0x8f8898, main: 0x6a6373, dark: 0x47414f, pattern: "rock" },
+  "cave": evoke Look { top: 0x1d1925, edge: 0x3d3748, light: 0x6a6272, main: 0x4c4556, dark: 0x332e3d, pattern: "rock" },
+  "deep": evoke Look { top: 0x141119, edge: 0x2f2839, light: 0x4e4658, main: 0x352e40, dark: 0x221d2b, pattern: "rock" },
+  "ice": evoke Look { top: 0x9cc6da, edge: 0xe4f8ff, light: 0xe4f8ff, main: 0x8fc0d8, dark: 0x5c8fb0, pattern: "rock" },
+  "sand": evoke Look { top: 0xb99a62, edge: 0xe8cf94, light: 0xe0c284, main: 0xb99660, dark: 0x8a6c44, pattern: "layers" },
+  "old": evoke Look { top: 0x231d2c, edge: 0x4a4258, light: 0x7d7488, main: 0x5e566a, dark: 0x3b3546, pattern: "bricks" },
+  "wood": evoke Look { top: 0x6b4430, edge: 0xa8754a, light: 0xb98555, main: 0x8f6040, dark: 0x5d3c2a, pattern: "logs" },
+  "stone": evoke Look { top: 0x6e6878, edge: 0xa39dab, light: 0xaaa4b0, main: 0x868090, dark: 0x565062, pattern: "stones" },
+  "brick": evoke Look { top: 0xa9835a, edge: 0xd8b486, light: 0xd8ae7c, main: 0xbb8a5c, dark: 0x8a6040, pattern: "bricks" },
+  "glass": evoke Look { top: 0x6b4430, edge: 0xa8754a, light: 0xe0f6ff, main: 0x8fc4dc, dark: 0x5d3c2a, pattern: "window" },
+};
+
+immortal tops: tome<words, Sprite> = {};
+immortal fronts: tome<words, Sprite> = {};
+
+// mask: 1 if a wall goes on above, 2 below, 4 at the left, 8 at the right
+reveal ritual wallTop(kind: words, mask: int): Sprite {
+  immortal key = kind + mask;
+  ask (tops.has(key)) give tops[key];
+  immortal l = looks[kind];
+  immortal s = newSprite(16, 16);
+  chant (mortal y: int = 0; y < 16; y++) chant (mortal x: int = 0; x < 16; x++) {
+    immortal grain = at(x, y, mask + 5);
+    mortal c = l.top;
+    ask (l.pattern === "logs" || l.pattern === "window") c = (mask & 12) !== 0 && (mask & 3) === 0 ? (y % 5 === 4 ? l.dark : l.top) : x % 5 === 4 ? l.dark : l.top;
+    else ask (grain > 0.96) c = l.edge;
+    immortal border = (mask & 1) === 0 && y === 0 || (mask & 2) === 0 && y === 15 || (mask & 4) === 0 && x === 0 || (mask & 8) === 0 && x === 15;
+    immortal inner = (mask & 1) === 0 && y <= 2 || (mask & 2) === 0 && y === 14 || (mask & 4) === 0 && x <= 1 || (mask & 8) === 0 && x >= 14;
+    setPixel(s, x, y, border ? INK : inner ? rgb(l.edge) : rgb(c));
+  }
+  tops[key] = s;
+  give s;
+}
+
+// kind: which of three, so that a long wall does not repeat itself. ends: 1 if it ends at the left, 2 at the right
+reveal ritual wallFront(kind: words, variant: int, ends: int): Sprite {
+  immortal key = `${kind} ${variant} ${ends}`;
+  ask (fronts.has(key)) give fronts[key];
+  immortal l = looks[kind];
+  immortal s = newSprite(16, RISE);
+  chant (mortal y: int = 0; y < RISE; y++) chant (mortal x: int = 0; x < 16; x++) {
+    immortal grain = at(x, y, variant * 7);
+    mortal c = l.main;
+    divine (l.pattern) {
+      "logs" => c = y % 4 === 3 ? l.dark : y % 4 === 0 ? l.light : grain > 0.92 ? l.dark : l.main;
+      "bricks" => {
+        immortal seam = y % 4 === 3 || (x + (y >> 2) * 4) % 8 === 7;
+        c = seam ? l.dark : y % 4 === 0 && grain > 0.3 ? l.light : grain < 0.06 ? l.dark : l.main;
+      }
+      "stones" => {
+        immortal seam = y % 5 === 4 || (x + (y / 5 | 0) * 5 + variant) % 9 === 8;
+        c = seam ? l.dark : (y % 5 === 0 || (x + (y / 5 | 0) * 5 + variant) % 9 === 0) ? l.light : l.main;
+      }
+      "layers" => c = smooth(x / 9 + variant * 3, y / 1.6, 4) > 0.55 ? l.light : grain < 0.1 ? l.dark : l.main;
+      "window" => {
+        immortal edge = x < 2 || x > 13 || y < 1 || y > 9;
+        c = edge ? 0x8f6040 : x === 7 || x === 8 || y === 5 ? l.dark : (x + y) % 7 < 2 ? 0xffffff : l.main;
+      }
+      else => {
+        immortal n = smooth(x / 3.2 + variant * 5, y / 5, 8) - y / RISE * 0.35 + 0.12;
+        c = n > 0.62 ? l.light : n > 0.32 ? l.main : l.dark;
+      }
+    }
+    immortal border = y === RISE - 1 || (ends & 1) > 0 && x === 0 || (ends & 2) > 0 && x === 15;
+    setPixel(s, x, y, border ? INK : rgb(y === 0 ? l.dark : c));
+  }
+  fronts[key] = s;
+  give s;
+}
+
+// ---- Fences ----
+
+reveal ritual fence(mask: int): Sprite {
+  immortal key = `fence ${mask}`;
+  ask (tops.has(key)) give tops[key];
+  immortal s = newSprite(18, 18);
+  rails(s, mask);
+  chant (mortal y: int = 5; y < 17; y++) chant (mortal x: int = 7; x < 11; x++) setPixel(s, x, y, rgb(y < 7 ? 0xc99a66 : x < 9 ? 0xa8754a : 0x7a5034));
+  outlined(s);
+  tops[key] = s;
+  give s;
+}
+ritual rails(s: Sprite, mask: int) {
+  chant (immortal i of range(9)) chant (immortal y of [8, 13]) {
+    ask ((mask & 4) > 0) {
+      setPixel(s, i, y, rgb(0xb98555));
+      setPixel(s, i, y + 1, rgb(0x7a5034));
+    }
+    ask ((mask & 8) > 0) {
+      setPixel(s, 9 + i, y, rgb(0xb98555));
+      setPixel(s, 9 + i, y + 1, rgb(0x7a5034));
+    }
+  }
+  chant (immortal i of range(9)) chant (immortal x of [8, 9]) {
+    ask ((mask & 1) > 0) setPixel(s, x, i, rgb(x === 8 ? 0xb98555 : 0x7a5034));
+    ask ((mask & 2) > 0) setPixel(s, x, 9 + i, rgb(x === 8 ? 0xb98555 : 0x7a5034));
+  }
+}
+
+// ---- Roofs ----
+
+// For a house of so many tiles. kind: "wood" has shingles, "stone" slates with snow, "brick" is flat.
+reveal ritual roof(kind: words, wide: int, high: int, seed: int): Sprite {
+  immortal w: int = wide * 16 + 6;
+  immortal h: int = high * 16 + 6;
+  immortal s = newSprite(w, h);
+  immortal ridge: int = Math.floor(h * 0.36);
+  immortal light = kind === "wood" ? 0xd9805a : 0x8d95ad;
+  immortal main = kind === "wood" ? 0xb5573f : 0x6a728c;
+  immortal dark = kind === "wood" ? 0x863a34 : 0x4a5068;
+  chant (mortal y: int = 0; y < h; y++) chant (mortal x: int = 0; x < w; x++) {
+    ask (kind === "brick") {
+      // a terrace behind a low wall
+      immortal rim = x < 5 || x >= w - 5 || y < 5 || y >= h - 6;
+      immortal line = x === 0 || y === 0 || x === w - 1 || y === h - 1 || !rim && (x === 5 || y === 5 || x === w - 6 || y === h - 7);
+      immortal grain = at(x, y, seed);
+      setPixel(s, x, y, line ? INK : rgb(rim ? (y < 2 || x < 2 ? 0xecd2a0 : 0xd4b07c) : y < 10 ? 0x9c7850 : grain > 0.95 ? 0xd0ac78 : grain < 0.04 ? 0xa8845a : 0xc09a68));
+      continue;
+    }
+    // the sides slope a little
+    immortal slope = y < ridge ? (ridge - y) / 5 : 0;
+    ask (x < slope || x >= w - slope) continue;
+    immortal row: int = y / 5 | 0;
+    immortal column: int = (x + row * 3) % 7;
+    immortal seam = y % 5 === 4 || column === 6;
+    mortal c = seam ? dark : y % 5 === 0 ? light : at(x / 7 | 0, row, seed) > 0.8 ? dark + 0x0a0806 : main;
+    ask (y < ridge) c = seam ? dark - 0x0c0808 : main - 0x100c08;
+    ask (y >= ridge - 2 && y < ridge + 2) c = light;
+    immortal snow = kind === "stone" && (y < ridge + 3 + smooth(x / 6, 1, seed) * 16 || smooth(x / 7, y / 5, seed + 3) > 0.78);
+    ask (snow) c = at(x, y, seed) > 0.85 || y > ridge + 12 ? 0xccd6ea : 0xeef2fb;
+    immortal line = y === 0 || y === h - 1 || x < slope + 1 || x >= w - slope - 1 || y === ridge + 2 && !snow;
+    setPixel(s, x, y, line ? INK : rgb(c));
+  }
+  ask (kind !== "brick") chant (mortal y: int = 0; y < 16; y++) chant (mortal x: int = 0; x < 10; x++) {
+    // a chimney
+    immortal line = x === 0 || x === 9 || y === 0 || y === 15 || y === 5;
+    setPixel(s, w - 24 + x, y + 2, line ? INK : rgb(y < 5 ? (x > 2 && x < 7 && y > 1 ? 0x2a2433 : 0x9a94a2) : (y + (x >> 2) * 2) % 4 === 0 ? 0x5e5868 : 0x7c7686));
+  }
+  give s;
+}

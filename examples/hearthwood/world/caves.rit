@@ -1,0 +1,92 @@
+// The two levels below the ground: caves, tunnels between all stairs, ore, water and lava.
+
+summon { Dice, chanceOf, happens, newDice, roll } from "../base/random.rit";
+summon { rough, smooth } from "../base/noise.rit";
+summon { wayTo } from "../base/ways.rit";
+summon { CAVE, DEPTH, ICE, LAVA, MUD, SAND, WATER, grounds } from "../data/grounds.rit";
+summon { CAVE_WALL, DEEP_WALL, NOTHING, OLD_WALL, thingCode } from "../data/things.rit";
+summon { AREA, Biome, CAVES, DEPTHS, SIZE, World, biomes, keyOf } from "./world.rit";
+summon { putBox } from "./plans.rit";
+
+archetype Vein { thing: int, chance }
+ritual veins(list: words): Vein[] { give list.split(" ").map(v => evoke Vein { thing: thingCode(v.split(":")[0]), chance: Number(v.split(":")[1]) }); }
+
+immortal inCaves = veins("cave_rock:0.02 coal_ore:0.012 copper_ore:0.013 iron_ore:0.01 glow_mushroom:0.007 mushroom:0.006 web:0.006 bones:0.003 amethyst:0.002 gold_ore:0.002 old_pot:0.002");
+immortal inDepths = veins("cave_rock:0.015 iron_ore:0.012 gold_ore:0.008 silver_ore:0.007 ruby:0.004 amethyst:0.003 glow_mushroom:0.006 bones:0.007 old_pot:0.002 coal_ore:0.006");
+
+reveal ritual makeCaves(w: World) {
+  immortal seed = w.seed;
+  chant (immortal deep of [CAVES, DEPTHS]) {
+    immortal l = w.levels[deep];
+    immortal below = deep === DEPTHS;
+    immortal d = newDice(seed + 50 + deep);
+    immortal ground = below ? DEPTH : CAVE;
+    immortal wall = below ? DEEP_WALL : CAVE_WALL;
+    immortal biome: int = biomes.indexOf(below ? Biome.Depth : Biome.Cave);
+    immortal salt = seed + deep * 10000;
+    chant (mortal y: int = 0; y < SIZE; y++) chant (mortal x: int = 0; x < SIZE; x++) {
+      immortal i: int = y * SIZE + x;
+      l.biome[i] = biome;
+      l.ground[i] = ground;
+      immortal edge = Math.min(Math.min(x, y), Math.min(SIZE - 1 - x, SIZE - 1 - y));
+      // long tunnels where the noise is near its middle, and halls where it is high
+      immortal a = rough(x / 23, y / 23, salt, 3);
+      immortal b = rough(x / 30, y / 30, salt + 100, 3);
+      immortal open = Math.abs(a - 0.5) < 0.035 || b > 0.63;
+      ask (!open || edge < 6) {
+        l.thing[i] = wall;
+        continue;
+      }
+      immortal pool = smooth(x / 9, y / 9, salt + 200);
+      ask (b > 0.655 && pool > 0.7) {
+        l.ground[i] = below ? LAVA : WATER;
+        continue;
+      }
+      ask (pool < 0.14) l.ground[i] = below ? thaw(y) : y < SIZE * 0.25 ? ICE : MUD;
+      chant (immortal v of below ? inDepths : inCaves) ask (happens(d, v.chance)) {
+        l.thing[i] = v.thing;
+        banish;
+      }
+    }
+    // ore also sits in the walls, where it can be seen from the tunnels
+    chant (mortal i: int = SIZE * 6; i < AREA - SIZE * 6; i++) ask (l.thing[i] === wall && happens(d, 0.05)) {
+      ask (l.thing[i + SIZE] === NOTHING) l.thing[i] = thingCode(below ? (roll(d, 3) === 0 ? "silver_ore" : roll(d, 2) === 0 ? "gold_ore" : "iron_ore") : (roll(d, 3) === 0 ? "iron_ore" : roll(d, 2) === 0 ? "coal_ore" : "copper_ore"));
+    }
+  }
+}
+ritual thaw(y: int): int { give y > SIZE * 0.7 ? SAND : DEPTH; }
+
+// A tunnel wide enough for two, which goes through caves where it can.
+reveal ritual tunnel(w: World, level: int, from: int, to: int) {
+  immortal l = w.levels[level];
+  immortal costs = float[AREA];
+  chant (mortal i: int = 0; i < AREA; i++) {
+    immortal x: int = i % SIZE;
+    immortal t = l.thing[i];
+    costs[i] = x < 6 || x > SIZE - 7 || i < SIZE * 6 || i > AREA - SIZE * 6 || t === OLD_WALL ? -1 : t === CAVE_WALL || t === DEEP_WALL ? 3 : l.ground[i] === LAVA ? 12 : grounds[l.ground[i]].wet ? 2.5 : 1;
+  }
+  immortal d = newDice(from + to);
+  chant (immortal i of wayTo(costs, SIZE, from, to, AREA)) {
+    chant (immortal place of [i, i + 1, i + SIZE]) {
+      ask (costs[place] < 0 || place === from || place === to || l.thing[place] === thingCode("stairs_up") || l.thing[place] === thingCode("stairs_down")) continue;
+      ask (l.ground[place] === LAVA) l.ground[place] = DEPTH;
+      l.thing[place] = NOTHING;
+    }
+  }
+}
+
+// Chests in halls, off the way.
+reveal ritual hideChests(w: World, level: int, many: int, loot: words) {
+  immortal l = w.levels[level];
+  immortal d = newDice(w.seed + 900 + level);
+  mortal left: int = many;
+  chant (mortal tries: int = 0; tries < 40000 && left > 0; tries++) {
+    immortal x: int = 8 + roll(d, SIZE - 16);
+    immortal y: int = 8 + roll(d, SIZE - 16);
+    immortal i: int = y * SIZE + x;
+    ask (l.thing[i] !== NOTHING || l.thing[i - SIZE] === NOTHING || grounds[l.ground[i]].wet || l.biome[i] === biomes.indexOf(Biome.Dungeon)) continue;
+    l.thing[i] = thingCode("chest");
+    putBox(w, level, x, y, loot, d);
+    left--;
+  }
+}

@@ -1,0 +1,188 @@
+// The world as one sees it: ground, then everything that stands on it from the back to the front, then the light.
+
+summon { Look, Screen, Sprite, box, plain, put, shade, stamp, stampAs } from "../art/sprite.rit";
+summon { INK, NONE, rgb } from "../art/palette.rit";
+summon { KINDS, TILE, borderTile, groundTile, hasBorder } from "../art/ground.rit";
+summon { RISE, fence, roof, wallFront, wallTop } from "../art/walls.rit";
+summon { cropsOf, treesOf } from "../art/trees.rit";
+summon { isThing, thingArt } from "../art/things.rit";
+summon { Thing, isWall, things } from "../data/things.rit";
+summon { grounds, WET_FARM } from "../data/grounds.rit";
+summon { at } from "../base/random.rit";
+summon { DEEP } from "../data/grounds.rit";
+summon { Place, SIZE, World, inside, isIn } from "../world/world.rit";
+
+// Somebody or something that is not a part of the world. x and y are where its feet are, in pixels.
+reveal archetype Shown { sprite: Sprite, x: int, y: int, look: Look, shadow: int, lift: int } // shadow: how wide
+
+// Where the picture is: the pixel of the world in its upper left corner.
+reveal archetype Camera { x: int, y: int, wide: int, high: int }
+
+archetype Pictures { list: Sprite[] }
+immortal pictures: tome<number, Pictures> = {};
+immortal roofs: tome<words, Sprite> = {};
+
+ritual picturesOf(t: Thing): Sprite[] {
+  ask (pictures.has(t.code)) give pictures[t.code].list;
+  mortal list: Sprite[] = [];
+  immortal parts = t.art.split(":");
+  ask (parts[0] === "tree") list = treesOf(parts[1]);
+  else ask (parts[0] === "crop") list = cropsOf(parts[1]);
+  else ask (isThing(t.art)) {
+    list = [thingArt(t.art, t.metal)];
+    ask (isThing(t.art + "2")) list.push(thingArt(t.art + "2", t.metal));
+  }
+  else ask (t.art === "fence") list = [fence(12)];
+  else list = [wallTop(t.metal, 0)];
+  pictures[t.code] = evoke Pictures { list };
+  give list;
+}
+
+reveal ritual pictureOf(code: int): Sprite { give picturesOf(things[code])[0]; }
+
+// The sprite for a tile. state: how far a crop is, or 1 for a bush that has been plucked
+ritual spriteFor(t: Thing, x: int, y: int, state: int, time): Sprite {
+  immortal list = picturesOf(t);
+  ask (t.use === "harvest") give list[Math.min(state, list.length - 1)];
+  ask (t.art.startsWith("tree:")) give list[Math.floor(at(x, y, 3) * list.length)];
+  ask (list.length === 2) give list[Math.floor(time * 5 + at(x, y, 1) * 7) % 2];
+  give list[0];
+}
+
+ritual wallAt(w: World, level: int, x: int, y: int): thuth {
+  give !inside(x, y) || things[w.levels[level].thing[y * SIZE + x]].art === "wall" || things[w.levels[level].thing[y * SIZE + x]].use === "door";
+}
+
+// ---- The ground ----
+
+reveal ritual drawGround(to: Screen, w: World, level: int, c: Camera, time) {
+  immortal ground = w.levels[level].ground;
+  immortal thing = w.levels[level].thing;
+  immortal moving: int = Math.floor(time * 2.2);
+  immortal x0: int = Math.floor(c.x / TILE);
+  immortal y0: int = Math.floor(c.y / TILE);
+  chant (mortal y: int = y0; y * TILE < c.y + c.high; y++) chant (mortal x: int = x0; x * TILE < c.x + c.wide; x++) {
+    immortal px: int = x * TILE - c.x;
+    immortal py: int = y * TILE - c.y;
+    immortal g = inside(x, y) ? ground[y * SIZE + x] : DEEP;
+    put(to, groundTile(g, x, y, moving), px, py);
+    ask (x < 1 || y < 1 || x > SIZE - 2 || y > SIZE - 2) continue;
+    immortal i: int = y * SIZE + x;
+    // what is higher reaches over
+    immortal high = grounds[g].high;
+    ask (!hasBorder(g) && !grounds[g].wet) continue;
+    immortal n = ground[i - SIZE];
+    immortal s = ground[i + SIZE];
+    immortal o = ground[i - 1];
+    immortal e = ground[i + 1];
+    ask (n === g && s === g && o === g && e === g) {
+      chant (immortal k, d of [-SIZE - 1, -SIZE + 1, SIZE - 1, SIZE + 1]) {
+        immortal other = ground[i + d];
+        ask (other !== g && grounds[other].high > high && hasBorder(other)) put(to, borderTile(other, 4 + k, x, y), px, py);
+      }
+      continue;
+    }
+    chant (immortal k, other of [n, s, o, e]) ask (other !== g && grounds[other].high > high && hasBorder(other)) put(to, borderTile(other, k, x, y), px, py);
+  }
+}
+
+// ---- Things ----
+
+ritual drawWall(to: Screen, w: World, level: int, t: Thing, x: int, y: int, px: int, py: int) {
+  immortal n = wallAt(w, level, x, y - 1);
+  immortal s = wallAt(w, level, x, y + 1);
+  immortal o = wallAt(w, level, x - 1, y);
+  immortal e = wallAt(w, level, x + 1, y);
+  ask (!s) put(to, wallFront(t.metal, (x * 7 + y * 3) % 3, (o ? 0 : 1) + (e ? 0 : 2)), px, py + TILE - RISE);
+  put(to, wallTop(t.metal, (n ? 1 : 0) + (s ? 2 : 0) + (o ? 4 : 0) + (e ? 8 : 0)), px, py - RISE);
+}
+
+ritual isFence(w: World, level: int, x: int, y: int): thuth { give inside(x, y) && things[w.levels[level].thing[y * SIZE + x]].art === "fence"; }
+
+ritual drawThing(to: Screen, w: World, level: int, t: Thing, x: int, y: int, px: int, py: int, time, look: Look) {
+  ask (t.art === "wall") {
+    drawWall(to, w, level, t, x, y, px, py);
+    give;
+  }
+  ask (t.art === "fence") {
+    immortal mask = (isFence(w, level, x, y - 1) ? 1 : 0) + (isFence(w, level, x, y + 1) ? 2 : 0) + (isFence(w, level, x - 1, y) ? 4 : 0) + (isFence(w, level, x + 1, y) ? 8 : 0);
+    put(to, fence(mask), px - 1, py - 2);
+    give;
+  }
+  ask (t.use === "door" || t.id.endsWith("_door")) {
+    // the wall goes on above a door
+    immortal beside = things[w.levels[level].thing[y * SIZE + x - 1]];
+    ask (beside.art === "wall") put(to, wallTop(beside.metal, 12), px, py - RISE);
+  }
+  immortal state = w.levels[level].state[y * SIZE + x];
+  immortal s = spriteFor(t, x, y, state, time);
+  immortal left: int = px + (TILE - s.wide >> 1);
+  immortal top: int = py + TILE - s.high;
+  ask (t.solid && s.wide > 16) shade(to, px - 3, py + 9, 22, 9, 0.25);
+  ask (look.seen < 1) stampAs(to, s, left, top, look);
+  else stamp(to, s, left, top, (x + y) % 2 === 0 && t.art.startsWith("tree:"));
+}
+
+ritual overlaps(a: Shown, left: int, top: int, wide: int, high: int): thuth {
+  give a.x + 5 > left && a.x - 5 < left + wide && a.y - 4 > top && a.y - 18 < top + high;
+}
+
+immortal faint = evoke Look { flip: no, tint: float4(1), flash: 0, sunk: 0, seen: 0.45 };
+
+ritual roofOf(w: World, p: Place): Sprite {
+  ask (!roofs.has(p.id)) {
+    immortal corner = things[w.levels[p.level].thing[p.y * SIZE + p.x]];
+    roofs[p.id] = roof(corner.metal === "" ? "wood" : corner.metal, p.wide, p.high - 1, p.x * 7 + p.y);
+  }
+  give roofs[p.id];
+}
+// A new world has other houses.
+reveal ritual forgetRoofs() { chant (immortal id of roofs.keys()) roofs.drop(id); }
+
+ritual drawShown(to: Screen, a: Shown, c: Camera) {
+  immortal x: int = a.x - c.x - (a.sprite.wide >> 1);
+  immortal y: int = a.y - c.y - a.sprite.high - a.lift + a.look.sunk;
+  ask (a.shadow > 0 && a.look.sunk === 0) shade(to, a.x - c.x - (a.shadow >> 1), a.y - c.y - 4, a.shadow, 6, 0.3);
+  stampAs(to, a.sprite, x, y, a.look);
+}
+
+// hero: who is at the center of it all: roofs open for them, and trees in front of them fade
+reveal ritual drawWorld(to: Screen, w: World, level: int, c: Camera, shown: Shown[], hero: Shown, time) {
+  drawGround(to, w, level, c, time);
+  immortal thing = w.levels[level].thing;
+  immortal x0: int = Math.max(0, Math.floor(c.x / TILE) - 1);
+  immortal x1: int = Math.min(SIZE - 1, Math.floor((c.x + c.wide) / TILE) + 1);
+  immortal y0: int = Math.max(0, Math.floor(c.y / TILE) - 1);
+  immortal y1: int = Math.min(SIZE - 1, Math.floor((c.y + c.high) / TILE) + 3); // trees are high
+  // what lies on the ground
+  chant (mortal y: int = y0; y <= y1; y++) chant (mortal x: int = x0; x <= x1; x++) {
+    immortal code = thing[y * SIZE + x];
+    ask (code > 0 && things[code].low) drawThing(to, w, level, things[code], x, y, x * TILE - c.x, y * TILE - c.y, time, plain);
+  }
+  // everybody belongs to the row that their feet are in
+  immortal sorted = shown.sort(a => a.y);
+  mortal next = 0;
+  immortal houses = w.places.filter(p => p.kind === "house" && p.level === level && p.x <= x1 && p.x + p.wide >= x0 && p.y <= y1 && p.y + p.high >= y0);
+  chant (mortal y: int = y0; y <= y1; y++) {
+    chant (next < sorted.length && sorted[next].y <= (y + 1) * TILE - 1) {
+      drawShown(to, sorted[next], c);
+      next++;
+    }
+    chant (mortal x: int = x0; x <= x1; x++) {
+      immortal code = thing[y * SIZE + x];
+      ask (code === 0 || things[code].low) continue;
+      immortal t = things[code];
+      immortal px: int = x * TILE - c.x;
+      immortal py: int = y * TILE - c.y;
+      immortal hides = t.art.startsWith("tree:") && hero.y < (y + 1) * TILE && overlaps(hero, x * TILE - 8, y * TILE - 26, 32, 32);
+      drawThing(to, w, level, t, x, y, px, py, time, hides ? faint : plain);
+    }
+    chant (immortal p of houses) ask (p.y + p.high - 1 === y && !isIn(p, level, hero.x / TILE, (hero.y - 2) / TILE)) {
+      put(to, roofOf(w, p), p.x * TILE - c.x - 3, p.y * TILE - c.y - 20);
+    }
+  }
+  chant (next < sorted.length) {
+    drawShown(to, sorted[next], c);
+    next++;
+  }
+}
