@@ -21,7 +21,7 @@
 /examples/liquid/liquid.js
 /examples/suspension/suspension.js
 
-# The MNIST pictures; see "MNIST" in the README
+# The MNIST pictures; see "MNIST" in docs/development.md
 /examples/mnist/data/*.gz
 
 # Found by fuzzing
