@@ -433,7 +433,11 @@ func TestExamples(t *testing.T) {
 			t.Fatal(err)
 		}
 		same(t, wasm, Options{})
-		same(t, wasm, Options{CPU: "x86-64-v3"})
+		cpu := ""
+		if runtime.GOARCH == "amd64" {
+			cpu = "x86-64-v3"
+		}
+		same(t, wasm, Options{CPU: cpu})
 	})
 }
 
