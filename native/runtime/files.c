@@ -134,17 +134,28 @@ static const char *system_error(void) {
   return out;
 }
 
-// The name of a device, such as NUL or com1.txt, is none of a file.
-static int is_device(const char *part, size_t n) {
-  size_t base = 0;
-  while (base < n && part[base] != '.') base++;
-  while (base > 0 && part[base - 1] == ' ') base--;
+static int is_device_name(const char *part, size_t base) {
   static const char *const known[] = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"};
   for (int i = 0; i < 6; i++)
     if (strlen(known[i]) == base && _strnicmp(part, known[i], base) == 0) return 1;
   if (base < 4 || (_strnicmp(part, "COM", 3) != 0 && _strnicmp(part, "LPT", 3) != 0)) return 0;
   if (base == 4) return part[3] >= '1' && part[3] <= '9';
   return base == 5 && (memcmp(part + 3, "\xc2\xb9", 2) == 0 || memcmp(part + 3, "\xc2\xb2", 2) == 0 || memcmp(part + 3, "\xc2\xb3", 2) == 0);
+}
+
+// The name of a device, such as NUL, is none of a file. With something behind it, as in
+// nul.txt, it depends on the version of Windows: since 11, that is a file.
+static int is_device(const char *part, size_t n) {
+  size_t base = 0;
+  while (base < n && part[base] != '.') base++;
+  while (base > 0 && part[base - 1] == ' ') base--;
+  if (!is_device_name(part, base)) return 0;
+  if (base == n) return 1;
+  ULONG(NTAPI *ask)(PCWSTR) = (void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlIsDosDeviceName_U");
+  letter name[256];
+  int length = MultiByteToWideChar(CP_UTF8, 0, part, n < 255 ? (int)n : 255, name, 255); // no file has a longer one
+  name[length] = 0;
+  return !ask || ask(name) != 0;
 }
 
 static int is_link(DWORD attributes, DWORD tag) { return (attributes & FILE_ATTRIBUTE_REPARSE_POINT) && IsReparseTagNameSurrogate(tag); }

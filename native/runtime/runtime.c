@@ -378,6 +378,17 @@ static double read_decimal(const char *s) {
   return minus ? -x : x;
 }
 
+// with_digits writes x like -1.2345e-07, with so many digits behind the point.
+static void with_digits(char out[40], int digits, double x) {
+#if defined(_WIN32) && defined(_UCRT)
+  if (fabs(x) < DBL_MIN) { // the printf of MinGW is wrong about these on ARM, and that of Windows is right
+    _snprintf(out, 40, "%.*e", digits, x);
+    return;
+  }
+#endif
+  snprintf(out, 40, "%.*e", digits, x);
+}
+
 // write_number puts a number into out like JavaScript: with the fewest digits that give
 // the same number again.
 static void write_number(char *out, double x) {
@@ -403,7 +414,7 @@ static void write_number(char *out, double x) {
   char e[40];
   // If 15 digits or fewer are enough, then 15 are, with zeros at the end. Very small numbers are not that exact.
   for (int digits = fabs(x) < 1e-300 ? 0 : 14; digits < 17; digits++) {
-    snprintf(e, sizeof e, "%.*e", digits, x);
+    with_digits(e, digits, x);
     if (read_exact(e) == x) break;
     // Below a power of two, numbers are closer together than above it. So there the next text
     // may be read as x, although the nearest one is not.
@@ -489,9 +500,9 @@ static double shortest(double x, int kind) {
   char e[40];
   for (int digits = kind == T_FLOAT && fabs(x) > 1e-37 ? 5 : 0; digits < 9; digits++) {
     // One more digit, to see whether x is halfway: then it goes away from zero, unlike in printf.
-    snprintf(e, sizeof e, "%.*e", digits + 1, x);
+    with_digits(e, digits + 1, x);
     double from = read_exact(e) == x && strchr(e, 'e')[-1] == '5' ? nextafter(x, x > 0 ? INFINITY : -INFINITY) : x;
-    snprintf(e, sizeof e, "%.*e", digits, from);
+    with_digits(e, digits, from);
     double shown = read_exact(e);
     if (kind == T_FLOAT ? (float)shown == (float)x : from_half(to_half(shown)) == x) return shown;
   }
