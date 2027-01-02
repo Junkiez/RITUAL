@@ -6,7 +6,7 @@
 
 #define MOST_BYTES (16u << 20) // of a single file
 
-enum { READ, WRITE, ERASE, LISTING };
+enum { READ, WRITE, ERASE, LISTING }; // as in native/tables.go
 
 typedef struct job {
   int what;
@@ -521,7 +521,7 @@ static ptr reason(job *j) {
   end("");
 }
 
-static ptr file_now(int what, ptr path, ptr data, uint32_t data_type, uint32_t result, int falters) {
+ptr ritual_file_now(int what, ptr path, ptr data, uint32_t data_type, uint32_t result, int falters) {
   job *j = new_job(what, path, data, data_type, result, falters);
   ptr out = 0;
   if (work(j)) out = outcome(j);
@@ -531,7 +531,7 @@ static ptr file_now(int what, ptr path, ptr data, uint32_t data_type, uint32_t r
 }
 
 // What is summoned as distant gets its turn when the program waits.
-static void file_later(int what, ptr path, ptr data, uint32_t data_type, uint32_t result, int falters, ptr leaf) {
+void ritual_file_later(int what, ptr path, ptr data, uint32_t data_type, uint32_t result, int falters, ptr leaf) {
   add_timer(0, leaf, new_job(what, path, data, data_type, result, falters));
 }
 

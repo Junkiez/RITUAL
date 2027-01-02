@@ -86,7 +86,7 @@ func (s *summons) convert(t, c, give, take string) string {
 func (s *summons) make(t string) string {
 	about := s.t.p.about
 	switch {
-	case smallKinds[t] != "":
+	case smallKinds[t] != 0:
 		return s.convert(t, plainC[t], "  *to = get_double(at);\n", "  double x = *from;\n  memcpy(at, &x, 8);\n")
 	case t == "boolean":
 		return s.convert(t, "int", "  *to = get(at) != 0;\n", "  put_value(at, *from != 0);\n")
@@ -210,7 +210,7 @@ func (s *summons) glue(name string) {
 	sig := s.t.p.about.Imports[name]
 	b := &s.code
 	result := "void"
-	if smallKinds[sig.Result] != "" {
+	if smallKinds[sig.Result] != 0 {
 		result = "double"
 	} else if sig.Result != "void" {
 		result = "ptr"
@@ -220,7 +220,7 @@ func (s *summons) glue(name string) {
 	for i, t := range sig.Params {
 		id := s.t.id(t)
 		kind, at := "ptr", fmt.Sprintf("(const uint8_t *)&w%d", i)
-		if smallKinds[t] != "" {
+		if smallKinds[t] != 0 {
 			kind, at = "double", fmt.Sprintf("(const uint8_t *)&p%d", i)
 		} else if isVec(t) {
 			at = fmt.Sprintf("ritual_memory + p%d", i)
@@ -228,7 +228,7 @@ func (s *summons) glue(name string) {
 			lines += fmt.Sprintf("  uint64_t w%d = p%d;\n", i, i)
 		}
 		params, args = append(params, fmt.Sprintf("%s p%d", kind, i)), append(args, fmt.Sprint("a", i))
-		if !isVec(t) && smallKinds[t] == "" {
+		if !isVec(t) && smallKinds[t] == 0 {
 			looks += fmt.Sprintf("  LOOK_AND_CHANGE(%d);\n", id)
 		}
 		lines += fmt.Sprintf("  %s a%d;\n  give_%d(&a%d, %s);\n", s.known[t], i, id, i, at)

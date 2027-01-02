@@ -10,7 +10,8 @@ go test ./...                         # takes a few minutes
 go test ./compiler -run TestFlows     # a part of them
 ```
 
-On Linux and macOS, set `CGO_ENABLED=0` for all of these.
+On Linux and macOS, set `CGO_ENABLED=0` for all of these. This `ritual` only makes wasm; for native programs as well, see
+[Building ritual with LLVM](native.md#building-ritual-with-llvm).
 
 There are two compilers, and the tests check that they make the same bytes and give the same messages. So a change of the language
 goes into `compiler/` and into `self/`. Native programs have tests of their own, see [Native programs](native.md).
@@ -102,6 +103,8 @@ To train or test it, put these four files into `examples/mnist/data` first (11 M
 | `compiler/jsmodule.go`, `loader.js` | generated JS module and typings; conversion of strings, arrays and archetypes; freeing memory |
 | `compiler/formats.js`, `host/toml.go`, `host/csv.go` | TOML and CSV, once for JavaScript and once for Go; tests check that both agree |
 | `native/` | native programs: `translate.go` turns wasm into LLVM's language, `tables.go` describes its types, and `runtime/` is what such a program gets from outside, in C |
+| `native/build`, `native/kit`, `native/lld` | makes a `ritual` with all that inside: the runtime, already compiled, with what the system needs to start a program, and the linker |
+| `native/helper`, `native/packed.go` | the part with LLVM as a program of its own, which is packed into `ritual` on Linux and macOS |
 | `host/` | runs programs inside Go: values, waiting and freeing memory, like `loader.js` |
 | `host/cores.go` | big multiplications on several cores |
 | `host/chants.go` | chants with `@gpu`: what the graphics card needs, and when it is faster |
@@ -118,5 +121,8 @@ To train or test it, put these four files into `examples/mnist/data` first (11 M
 
 ## Releases
 
-GitHub runs `.github/workflows/release.yml` on every push to `main`. If the tests pass and each program starts on its own system, a new release
-`v0.1.N` comes out, where N counts the runs. For other branches and pull requests, only `test.yml` runs.
+GitHub runs `.github/workflows/release.yml` on every push to `main`. Each system builds its own `ritual`, tests the native programs that it makes, and another computer tries it
+without any other tools. If all that works, a new release `v0.1.N` comes out, where N counts the runs. LLVM for Linux and macOS is built once and kept in
+GitHub's cache; after a week without a run, or a change of `.github/llvm.sh`, it takes up to an hour longer.
+
+For other branches and pull requests, only `test.yml` runs. To try all the rest for a branch without publishing, start "release" by hand under Actions.

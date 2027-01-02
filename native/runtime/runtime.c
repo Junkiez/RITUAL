@@ -5,8 +5,12 @@
 // them, so that every access is inside the piece, and one beyond the end stops
 // the program without a check.
 //
-// This is included by the C file that native/tables.go writes for each program, behind
-// the tables of its types.
+// native/build compiles this once for each combination of what programs may need, which are
+// the USES_ below. With rituals in C, native/compile.go does, together with those.
+
+#ifndef USES_FILES
+#error "say with -D what the program uses: USES_FILES, USES_PICTURES, USES_CORES and USES_CARD, each 0 or 1"
+#endif
 
 #define __USE_MINGW_ANSI_STDIO 1
 #define _GNU_SOURCE
@@ -19,6 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include "types.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -85,6 +90,11 @@ static _Noreturn void end(const char *message) {
   fprintf(stderr, "%s\n", message);
   fflush(stderr);
   _exit(1);
+}
+
+static void *or_end(void *p) {
+  if (p == NULL) end("RuntimeError: out of memory");
+  return p;
 }
 
 // ---- Memory ----
@@ -855,6 +865,7 @@ int main(int count, char **given) {
   prepare();
   ritual_env_now();
 #if USES_CARD
+  prepare_chants();
   if (ALWAYS_CARD && !has_card()) {
     fprintf(stderr, "no graphics card: %s\n", card_error);
     return 1;
@@ -862,8 +873,8 @@ int main(int count, char **given) {
 #endif
   start();
   leave_picture();
-#ifdef COUNT_CARD // for tests
-  printf("card: %d chants, %d operations, %d multiplications, %d taken back\n", did[0], did[1], did[2], undone);
+#if USES_CARD
+  if (facts.count_card) printf("card: %d chants, %d operations, %d multiplications, %d taken back\n", did[0], did[1], did[2], undone);
 #endif
   fflush(stdout);
   return 0;

@@ -3,26 +3,47 @@
 package native
 
 import (
-	"fmt"
 	"slices"
 	"strings"
+
+	"ritual/native/kit"
 )
 
 // The runtime frees memory, shows values and reads JSON, so it has to know what the
-// types of a program look like in memory. tables writes that down in C, around the
-// runtime itself; runtime/types.h explains it. host/memory.go and host/grids.go have
-// the same rules.
+// types of a program look like in memory. tables writes that down, as data for LLVM;
+// runtime/types.h says what it is for the runtime. host/memory.go and host/grids.go
+// have the same rules.
 type tables struct {
 	p      *program
 	ids    map[string]int
-	types  []string // lines of C, by id
-	fields []string
-	names  []string // of glyphs
+	types  []row // by id
+	fields []row
+	names  []row // of glyphs
 }
+
+// Kinds of types, as in runtime/types.h.
+const (
+	isNothing uint8 = iota
+	isNumber
+	isFloat
+	isHalf
+	isInt
+	isByte
+	isTiny
+	isThuth
+	isGlyph
+	isSmallVec
+	isWords // from here on, a value is an address
+	isPacked
+	isList
+	isArchetype
+	isSpirit
+	isFrame
+)
 
 const mat4 = "float4x4"
 
-var smallKinds = map[string]string{"number": "NUMBER", "float": "FLOAT", "half": "HALF", "int": "INT", "byte": "BYTE", "tiny": "TINY"}
+var smallKinds = map[string]uint8{"number": isNumber, "float": isFloat, "half": isHalf, "int": isInt, "byte": isByte, "tiny": isTiny}
 
 func isVec(t string) bool { return t == "float2" || t == "float3" || t == "float4" }
 
@@ -32,21 +53,6 @@ func sizeOf(t string) int {
 		return 16
 	}
 	return 8
-}
-
-// quoted makes a string of C, in which only ASCII stays as it is.
-func quoted(s string) string {
-	var b strings.Builder
-	b.WriteByte('"')
-	for _, c := range []byte(s) {
-		if c < ' ' || c > '~' || c == '"' || c == '\\' || c == '?' {
-			fmt.Fprintf(&b, "\\%03o", c)
-		} else {
-			b.WriteByte(c)
-		}
-	}
-	b.WriteByte('"')
-	return b.String()
 }
 
 // spelled gives a type the way programs do.
@@ -61,63 +67,62 @@ func (t *tables) id(name string) int {
 	}
 	id := len(t.types)
 	t.ids[name] = id
-	t.types = append(t.types, "") // before its parts, which may refer to it
+	t.types = append(t.types, nil) // before its parts, which may refer to it
 	plain, maybe := strings.CutSuffix(name, "?")
 	about := t.p.about
 	var s struct {
-		kind, base             string
+		kind, base             uint8
 		rank, elem, each, head int
 		first, count, size     int
 		before, look           int
 	}
-	s.kind, s.base = "NOTHING", "NOTHING"
-	fields, isArchetype := about.Archetypes[plain]
-	glyphs, isGlyph := about.Glyphs[plain]
-	small, list := "", strings.HasSuffix(plain, "]")
+	fields, hasFields := about.Archetypes[plain]
+	glyphs, hasGlyphs := about.Glyphs[plain]
+	small, list := uint8(0), strings.HasSuffix(plain, "]")
 	if at := strings.IndexByte(plain, '['); list && strings.Count(plain, "[") == 1 && plain[:at] != "number" {
 		small = smallKinds[plain[:at]]
 	}
 	switch {
-	case smallKinds[plain] != "":
+	case smallKinds[plain] != 0:
 		s.kind = smallKinds[plain]
 	case plain == "boolean":
-		s.kind = "THUTH"
+		s.kind = isThuth
 	case plain == "string":
-		s.kind = "WORDS"
+		s.kind = isWords
 	case plain == "$frame":
-		s.kind = "FRAME"
-	case isGlyph:
-		s.kind, s.first, s.count = "GLYPH", len(t.names), len(glyphs)
+		s.kind = isFrame
+	case hasGlyphs:
+		s.kind, s.first, s.count = isGlyph, len(t.names), len(glyphs)
 		for _, g := range glyphs {
-			t.names = append(t.names, quoted(g))
+			t.names = append(t.names, row{g})
 		}
 	case isVec(plain):
-		s.kind, s.base, s.rank = "VEC", "FLOAT", int(plain[5]-'0')
-	case small != "" || plain == mat4:
-		s.kind, s.base, s.rank = "PACKED", small, 1+strings.Count(plain, ",")
+		s.kind, s.base, s.rank = isSmallVec, isFloat, int(plain[5]-'0')
+	case small != 0 || plain == mat4:
+		s.kind, s.base, s.rank = isPacked, small, 1+strings.Count(plain, ",")
 		if plain == mat4 {
-			s.base, s.rank = "FLOAT", 2
+			s.base, s.rank = isFloat, 2
 		}
-		s.each = map[string]int{"FLOAT": 4, "INT": 4, "HALF": 2, "BYTE": 1, "TINY": 1}[s.base]
+		s.each = map[uint8]int{isFloat: 4, isInt: 4, isHalf: 2, isByte: 1, isTiny: 1}[s.base]
 		s.head = 12
 		if s.rank > 1 {
 			s.head = (12 + 4*s.rank + 7) &^ 7
 		}
 	case list:
 		elem := strings.TrimSuffix(plain, "[]")
-		s.kind, s.elem, s.each, s.head = "LIST", t.id(elem), sizeOf(elem), 12
+		s.kind, s.elem, s.each, s.head = isList, t.id(elem), sizeOf(elem), 12
 	case slices.Contains(about.Spirits, plain):
-		s.kind = "SPIRIT"
-	case isArchetype:
-		s.kind = "ARCHETYPE"
-		var lines []string
+		s.kind = isSpirit
+	case hasFields:
+		s.kind = isArchetype
+		var rows []row
 		for _, f := range fields {
-			lines = append(lines, fmt.Sprintf("{%s, %d, %d}", quoted(f[0]), t.id(f[1]), s.size))
+			rows = append(rows, row{f[0], t.id(f[1]), s.size})
 			s.size += sizeOf(f[1])
 		}
 		s.size = max(s.size, 8)
 		s.first, s.count = len(t.fields), len(fields) // the parts have added theirs by now
-		t.fields = append(t.fields, lines...)
+		t.fields = append(t.fields, rows...)
 		if slices.Contains(about.Kinds, plain) {
 			s.before = 8
 		}
@@ -127,8 +132,8 @@ func (t *tables) id(name string) int {
 			s.look = 1
 		}
 	}
-	t.types[id] = fmt.Sprintf("{T_%s, T_%s, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %s, %s}", s.kind, s.base, s.rank, toInt(maybe), s.look, s.before,
-		s.head, s.each, s.elem, s.first, s.count, s.size, quoted(plain), quoted(spelled(name)))
+	t.types[id] = row{s.kind, s.base, uint8(s.rank), uint8(toInt(maybe)), uint8(s.look), uint8(s.before),
+		s.head, s.each, s.elem, s.first, s.count, s.size, plain, spelled(name)}
 	return id
 }
 
@@ -141,13 +146,7 @@ func toInt(b bool) int {
 
 // isPointer reports whether values of a type are addresses of something to keep.
 func (t *tables) isPointer(name string) bool {
-	line := t.types[t.id(name)]
-	for _, kind := range []string{"WORDS", "PACKED", "LIST", "ARCHETYPE", "SPIRIT", "FRAME"} {
-		if strings.HasPrefix(line, "{T_"+kind+",") {
-			return true
-		}
-	}
-	return false
+	return t.types[t.id(name)][0].(uint8) >= isWords
 }
 
 // roots returns the global variables that hold addresses.
@@ -160,26 +159,21 @@ func (t *tables) roots() (out []slot) {
 	return out
 }
 
-// array writes a table, with one more at the end, because C has no empty ones.
-func array(b *strings.Builder, what string, lines []string, last string) {
-	fmt.Fprintf(b, "static const %s[] = {\n  %s\n};\n", what, strings.Join(append(lines, last), ",\n  "))
-}
-
-// tables gives the whole C file of a program, and ritual.h.
-func (p *program) tables(opts Options) (code, header string) {
+// tables writes everything that the runtime has to know about a program, and returns what
+// part of the runtime that needs, and ritual.h with the code for rituals in C.
+func (p *program) tables(d *data, opts Options) (uses kit.Uses, header, inC string) {
 	t := &tables{p: p, ids: map[string]int{}}
 	t.id("") // nothing is 0
 	frame := t.id("$frame")
-	number := func(name string) string { return fmt.Sprint(t.id(name)) }
-	var kinds, texts, roots, frames, refs []string
+	var kinds, texts, roots, frames, refs []row
 	for _, k := range p.about.Kinds {
-		kinds = append(kinds, number(k))
+		kinds = append(kinds, row{t.id(k)})
 	}
 	for _, x := range p.about.Texts {
-		texts = append(texts, number(x))
+		texts = append(texts, row{t.id(x)})
 	}
 	for _, g := range t.roots() {
-		roots = append(roots, number(g.Type))
+		roots = append(roots, row{t.id(g.Type)})
 	}
 	last := 0
 	for id := range p.about.Frames {
@@ -190,34 +184,32 @@ func (p *program) tables(opts Options) (code, header string) {
 		first := len(refs)
 		for _, r := range f.Refs {
 			if t.isPointer(r.Type) {
-				refs = append(refs, fmt.Sprintf("{%d, %d}", r.Index, t.id(r.Type)))
+				refs = append(refs, row{r.Index, t.id(r.Type)})
 			}
 		}
-		frames = append(frames, fmt.Sprintf("{%d, %d, %d, %d, %d}", f.Vars, first, len(refs)-first, t.id(f.Result), t.id(f.Falters)))
+		frames = append(frames, row{f.Vars, first, len(refs) - first, t.id(f.Result), t.id(f.Falters)})
 	}
-	glue, usesFiles := t.files()
+	uses = kit.Uses{Files: t.files(d), Pictures: p.imports("behold"), Cores: p.multiplies() >= 0, Card: p.needsCard(opts)}
 	byteList := t.id("byte[]")
-	header, inC, _ := t.inC()
-	if len(opts.With) > 0 {
-		glue += "#include \"ritual.h\"\n" + inC
-	}
+	header, inC, _ = t.inC()
 
-	b := &strings.Builder{}
-	b.WriteString("#include \"types.h\"\n")
-	array(b, "field fields", t.fields, "{0}")
-	array(b, "char *const names", t.names, "0")
-	array(b, "type types", t.types, "{0}")
-	array(b, "uint32_t kinds", kinds, "0")
-	array(b, "uint32_t texts", texts, "0")
-	array(b, "uint32_t root_types", roots, "0")
-	array(b, "ref refs", refs, "{0}")
-	array(b, "frame frames", frames, "{0}")
-	fmt.Fprintf(b, "#define FRAME_TYPE %d\n#define ROOTS %d\n#define LAST_FRAME %d\n#define BYTE_LIST %d\n", frame, len(roots), last, byteList)
-	fmt.Fprintf(b, "#define USES_FILES %d\n#define USES_PICTURES %d\n#define USES_CORES %d\n", toInt(usesFiles), toInt(p.imports("behold")), toInt(p.multiplies() >= 0))
-	b.WriteString(t.cards(opts))
-	b.WriteString("#include \"runtime.c\"\n")
-	b.WriteString(glue)
-	return b.String(), header
+	least, at := 1<<20, 0
+	if opts.eager {
+		least = 0
+	}
+	if uses.Card {
+		at = t.cards(d)
+	}
+	d.array("types", t.types)
+	d.array("fields", t.fields)
+	d.array("names", t.names)
+	d.array("kinds", kinds)
+	d.array("texts", texts)
+	d.array("root_types", roots)
+	d.array("refs", refs)
+	d.array("frames", frames)
+	d.array("facts", []row{{frame, len(roots), last, byteList, len(kinds), least, toInt(opts.GPU == "on"), at, len(p.about.Chants), len(p.about.Works), toInt(opts.count)}})
+	return uses, header, inC
 }
 
 // imports reports whether a program needs something from "env".
@@ -239,7 +231,7 @@ func (p *program) multiplies() int {
 
 // ---- Files ----
 
-var fileRituals = []string{"read", "write", "erase", "list"}
+var fileRituals = []string{"read", "write", "erase", "list"} // in the order of runtime/files.c
 
 // fits reports whether the runtime has this ritual with these types.
 func (p *program) fits(name string) bool {
@@ -260,31 +252,19 @@ func (p *program) fits(name string) bool {
 }
 
 // files connects what the program summons to runtime/files.c, which gets the types.
-func (t *tables) files() (string, bool) {
-	b := &strings.Builder{}
-	for _, name := range fileRituals {
+func (t *tables) files(d *data) bool {
+	uses := false
+	for what, name := range fileRituals {
 		if !t.p.fits(name) {
 			continue
 		}
+		uses = true
 		s := t.p.about.Imports[name]
-		data, kind := "0", 0
-		params, what := "ptr path", strings.ToUpper(name)
-		if name == "list" {
-			what = "LISTING"
-		}
+		params, kind := 1, 0
 		if name == "write" {
-			data, kind = "data", t.id(s.Params[1])
-			params += ", ptr data"
+			params, kind = 2, t.id(s.Params[1])
 		}
-		call := fmt.Sprintf("(%s, path, %s, %d, %d, %d", what, data, kind, t.id(s.Result), toInt(s.Falters == "string"))
-		switch {
-		case s.Waits:
-			fmt.Fprintf(b, "void ritual_host_%s(%s, ptr leaf) { file_later%s, leaf); }\n", name, params, call)
-		case s.Result == "void":
-			fmt.Fprintf(b, "void ritual_host_%s(%s) { file_now%s); }\n", name, params, call)
-		default:
-			fmt.Fprintf(b, "ptr ritual_host_%s(%s) { return file_now%s); }\n", name, params, call)
-		}
+		d.forward("ritual_host_"+name, params, s.Waits, s.Waits || s.Result == "void", what, kind, t.id(s.Result), toInt(s.Falters == "string"))
 	}
-	return b.String(), b.Len() > 0
+	return uses
 }

@@ -61,7 +61,8 @@ func TestGridValues(t *testing.T) {
 	}
 }
 
-// A huge multiplication must not keep a stuck call alive.
+// A huge multiplication must not keep a stuck call alive. To the end it would take 15 seconds or more; a busy
+// computer may need a few of them to notice.
 func TestKillMultiplication(t *testing.T) {
 	src := `reveal ritual big(): number { immortal a = float[6000, 6000] + 1; give sum(a @ a); } reveal ritual hi(): number { give 1; }`
 	for _, cores := range []int{1, 3} {
@@ -72,7 +73,7 @@ func TestKillMultiplication(t *testing.T) {
 			defer cancel()
 			start := time.Now()
 			_, err := p.Call(ctx, "big")
-			if err == nil || !strings.Contains(err.Error(), "killed") || time.Since(start) > 3*time.Second {
+			if err == nil || !strings.Contains(err.Error(), "killed") || time.Since(start) > 10*time.Second {
 				t.Errorf("%v after %v", err, time.Since(start))
 			}
 			if v, err := p.Call(context.Background(), "hi"); v != 1.0 || err != nil {

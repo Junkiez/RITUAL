@@ -1,4 +1,4 @@
-//go:build llvm22
+//go:build llvm22 || packed
 
 package native
 

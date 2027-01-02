@@ -243,9 +243,15 @@ static struct {
   double calls, start, copied;
   int *group, group_count; // chants that may have to do with the same lists, with this one
   int size, faults, good, ready, wary, started;
-} chant_states[CHANTS + 1];
+} *chant_states; // one for each, like the next two
 
-static shader chant_shaders[CHANTS + 1], work_shaders[WORKS + 1];
+static shader *chant_shaders, *work_shaders;
+
+static void prepare_chants(void) {
+  chant_states = or_end(calloc(CHANTS + 1, sizeof *chant_states));
+  chant_shaders = or_end(calloc(CHANTS + 1, sizeof *chant_shaders));
+  work_shaders = or_end(calloc(WORKS + 1, sizeof *work_shaders));
+}
 
 static double copied_time; // how long copying back has taken
 static double trip;        // of the fastest chant, as long as the program waited for it
@@ -927,7 +933,7 @@ uint32_t ritual_env_gpu(uint32_t id, uint32_t step) {
     return 0;
   }
   debt = 1;
-  return id < CHANTS && try_chant(id, step) ? debt : 0;
+  return id < facts.chants && try_chant(id, step) ? debt : 0;
 }
 
 void ritual_env_settle(uint32_t reads, uint32_t writes) { fetch(reads, writes); }

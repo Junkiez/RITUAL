@@ -7,11 +7,6 @@
 
 typedef struct { uint16_t *units; size_t count, room; } text;
 
-static void *or_end(void *p) {
-  if (p == NULL) end("RuntimeError: out of memory");
-  return p;
-}
-
 static void more(text *t, size_t n) {
   if (t->count + n <= t->room) return;
   t->room = 2 * (t->count + n) + 64;
@@ -1069,7 +1064,7 @@ static ptr new_list(const type *t, uint32_t count, const void *data, uint64_t si
 static ptr new_archetype(const type *t) {
   ptr made = room_for((uint64_t)t->size + t->before) + t->before;
   memset(ritual_memory + made - t->before, 0, t->size + t->before);
-  for (uint32_t tag = 0; t->before && tag < sizeof kinds / sizeof *kinds - 1; tag++)
+  for (uint32_t tag = 0; t->before && tag < facts.kinds; tag++)
     if (&types[kinds[tag]] == t) store32(made - 8, tag + 1);
   return made;
 }

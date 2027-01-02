@@ -1,4 +1,5 @@
 # Every push to main that passes the tests becomes a release: v0.1.1, v0.1.2 and so on.
+# Started by hand for another branch, this does everything except publishing.
 name: release
 
 on:
@@ -11,69 +12,103 @@ permissions:
 
 # One after the other. If several wait, only the newest is published.
 concurrency:
-  group: release
+  group: release-${{ github.ref }}
 
 jobs:
   test:
-    if: github.ref == 'refs/heads/main'
     uses: ./.github/workflows/test.yml
 
+  # Each system makes its own, because LLVM is inside. The systems are old ones on purpose:
+  # what they make also runs on newer ones.
   build:
-    if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, name: ritual-linux-amd64 }
+          - { os: ubuntu-22.04-arm, name: ritual-linux-arm64 }
+          - { os: windows-latest, name: ritual-windows-amd64, msys: UCRT64, packages: mingw-w64-ucrt-x86_64, cc: gcc, cxx: g++ }
+          - { os: windows-11-arm, name: ritual-windows-arm64, msys: CLANGARM64, packages: mingw-w64-clang-aarch64, cc: clang, cxx: clang++ }
+          - { os: macos-15-intel, name: ritual-macos-amd64 }
+          - { os: macos-15, name: ritual-macos-arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
     env:
-      CGO_ENABLED: "0" # so one computer can build for all others
+      MACOSX_DEPLOYMENT_TARGET: "12.0" # the oldest one that Go knows
     defaults:
       run:
-        shell: bash
+        shell: ${{ matrix.msys && 'msys2 {0}' || 'bash' }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - name: Collect the licenses
+
+      - name: Set up MSYS2
+        if: matrix.msys
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: ${{ matrix.msys }}
+          path-type: inherit
+          install: ${{ matrix.packages }}-${{ matrix.cc }} ${{ matrix.packages }}-zlib ${{ matrix.packages }}-zstd
+      - name: Get LLVM from MSYS2
+        if: matrix.msys
         run: |
-          {
-            echo "ritual contains parts of these projects."
-            printf '\n==== Go ====\n\n'
-            cat "$(go env GOROOT)/LICENSE"
-            for target in windows/amd64 linux/amd64 darwin/arm64; do
-              GOOS=${target%/*} GOARCH=${target#*/} go list -deps \
-                -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}} {{.Dir}}{{end}}{{end}}' .
-            done | sort -u | while read -r path version dir; do
-              printf '\n==== %s %s ====\n\n' "$path" "$version"
-              cat "$dir"/LICENSE*
-              if [ -f "$dir/NOTICE" ]; then cat "$dir/NOTICE"; fi
-            done
-          } > licenses.txt
-      - name: Build
+          from=https://repo.msys2.org/mingw/${MSYSTEM,,}/${{ matrix.packages }}
+          pacman -U --noconfirm $from-{llvm,llvm-libs,llvm-tools,lld}-22.1.3-1-any.pkg.tar.zst
+          echo "CC=${{ matrix.cc }}" >> "$GITHUB_ENV"
+          echo "CXX=${{ matrix.cxx }}" >> "$GITHUB_ENV"
+
+      - name: Look for LLVM from last time
+        if: ${{ !matrix.msys }}
+        id: llvm
+        uses: actions/cache/restore@v6
+        with:
+          path: llvm
+          key: llvm-${{ matrix.os }}-${{ hashFiles('.github/llvm.sh') }}
+      - name: Build LLVM
+        if: ${{ !matrix.msys && steps.llvm.outputs.cache-hit != 'true' }}
         run: |
-          mkdir dist
-          for target in windows/amd64 windows/arm64 linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
-            os=${target%/*} arch=${target#*/}
-            name=ritual-${os/darwin/macos}-$arch
-            program=ritual
-            if [ "$os" = windows ]; then program=ritual.exe; fi
-            mkdir "$name"
-            GOOS=$os GOARCH=$arch go build -trimpath -ldflags="-s -w" -o "$name/$program" .
-            cp -r LICENSE README.md docs "$name/"
-            cp licenses.txt "$name/THIRD_PARTY_LICENSES.txt"
-            if [ "$os" = windows ]; then
-              zip -qr "dist/$name.zip" "$name"
-            else
-              tar -czf "dist/$name.tar.gz" "$name"
-            fi
-          done
-          cd dist
-          sha256sum -- * > SHA256SUMS
+          if ! command -v ninja > /dev/null; then
+            if [ "$(uname)" = Darwin ]; then brew install ninja; else sudo apt-get update && sudo apt-get install -y ninja-build; fi
+          fi
+          bash .github/llvm.sh "$PWD/llvm"
+      - name: Keep LLVM for next time # right away, even if something fails later
+        if: ${{ !matrix.msys && steps.llvm.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: llvm
+          key: llvm-${{ matrix.os }}-${{ hashFiles('.github/llvm.sh') }}
+      - if: ${{ !matrix.msys }}
+        run: echo "LLVM_CONFIG=$PWD/llvm/bin/llvm-config" >> "$GITHUB_ENV"
+
+      - name: Build ritual
+        run: go run ./native/build
+      - name: Test native programs
+        run: go run ./native/build test -timeout 40m ./native
+      - name: Pack
+        env:
+          NAME: ${{ matrix.name }}
+        run: |
+          mkdir -p dist "$NAME"
+          cp -r LICENSE README.md docs "$NAME/"
+          bash .github/licenses.sh > "$NAME/THIRD_PARTY_LICENSES.txt"
+          if [ -f ritual.exe ]; then
+            cp ritual.exe "$NAME/"
+            "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -a -cf "dist/$NAME.zip" "$NAME"
+          else
+            cp ritual "$NAME/"
+            tar -czf "dist/$NAME.tar.gz" "$NAME"
+          fi
+          ls -la "$NAME" dist
       - uses: actions/upload-artifact@v7
         with:
-          name: dist
+          name: ${{ matrix.name }}
           path: dist
           if-no-files-found: error
           retention-days: 7
 
-  # Start each of them on the system that it is for.
+  # Start each of them on a computer that has not built it.
   try:
     needs: build
     strategy:
@@ -95,7 +130,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
-          name: dist
+          name: ${{ matrix.name }}
           path: dist
       - name: Compile and run a program
         env:
@@ -103,15 +138,24 @@ jobs:
         run: |
           if [ -f "dist/$NAME.zip" ]; then
             "$SYSTEMROOT/System32/tar.exe" -xf "dist/$NAME.zip" # there is no unzip, and the tar of Git cannot do it
+            native=primes.exe
           else
             tar -xzf "dist/$NAME.tar.gz"
+            native=primes
           fi
-          "./$NAME/ritual" build playground/programs/primes.rit -o primes.wasm
+          ritual=$PWD/$NAME/ritual
+          program=playground/programs/primes.rit
+          "$ritual" build $program -o primes.wasm
           test -s primes.wasm
-          "./$NAME/ritual" run playground/programs/primes.rit | tee said.txt
+          "$ritual" run $program | tee said.txt
           grep -q "148933 primes, and the last one is 1999993" said.txt
+          export CC=none PATH=/usr/bin:/bin # it has to do this without anything else
+          "$ritual" build $program -o $native
+          ./$native | tee said-natively.txt
+          cmp said.txt said-natively.txt
 
   publish:
+    if: github.ref == 'refs/heads/main'
     needs: [test, try]
     runs-on: ubuntu-latest
     permissions:
@@ -123,10 +167,12 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          name: dist
           path: dist
+          merge-multiple: true
       - name: Publish
         run: |
+          (cd dist && sha256sum -- * > SHA256SUMS)
+          cat dist/SHA256SUMS
           if gh release view "$TAG" > /dev/null 2>&1; then # somebody has started this run again
             gh release upload "$TAG" dist/* --clobber
           else

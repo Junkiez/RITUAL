@@ -1,9 +1,6 @@
 // Freeing memory while a program waits: what it can still reach is copied to the start
 // of its heap, and the rest is free. host/memory.go does the same, in Go.
 
-#ifndef LEAST
-#define LEAST (1u << 20) // it is not worth it for less; with 0 it happens every time, for tests
-#endif
 
 static ptr heap_start;
 static uint64_t heap_limit;
@@ -137,7 +134,8 @@ static void prepare_collecting(void) {
 // Only while nothing of the program runs, since only then is everything in sight that
 // it still needs.
 static void collect(void) {
-  static ptr roots[1 + ROOTS];
+  static ptr *roots;
+  if (roots == NULL) roots = or_end(calloc(1 + ROOTS, sizeof *roots));
   ritual_save(roots); // the end of the heap, and the global variables
   ptr top = roots[0];
   if (depth > 0 || (LEAST > 0 && top < heap_limit)) return;
@@ -149,7 +147,7 @@ static void collect(void) {
   if (seen == NULL) end("RuntimeError: out of memory");
   space_used = 0;
 
-  for (int i = 0; i < ROOTS; i++) roots[1 + i] = move(roots[1 + i], root_types[i]);
+  for (uint32_t i = 0; i < ROOTS; i++) roots[1 + i] = move(roots[1 + i], root_types[i]);
   if (main_frame != 0) main_frame = move(main_frame, FRAME_TYPE);
   while (todo_count > 0) {
     struct todo t = todo[--todo_count];

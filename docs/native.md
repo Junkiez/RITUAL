@@ -1,19 +1,16 @@
 # Native programs
 
-`ritual build tale.rit -native` makes `tale.exe`, or `tale` on Linux and macOS: a small program for the processor itself, which needs neither a browser nor
-`ritual`. The compiler makes wasm as always, and [LLVM](https://llvm.org) turns that into machine code. This is an experiment, so `ritual` only has it if you
-build it with LLVM 22 and a C compiler. On Windows, with [MSYS2](https://www.msys2.org) and its packages `mingw-w64-ucrt-x86_64-gcc` and
-`mingw-w64-ucrt-x86_64-llvm`:
-
-```powershell
-$env:PATH = "C:\msys64\ucrt64\bin;$env:PATH"   # also for starting ritual-native
-$env:CGO_LDFLAGS = "-lLLVM-22"
-go build -tags "llvm22,byollvm" -o ritual-native.exe .
-.\ritual-native build examples/liquid/measure.rit -native
-.\examples\liquid\measure
+```
+ritual build tale.rit -o tale.exe   # on Windows
+ritual build tale.rit -o tale       # on Linux and macOS
 ```
 
-On Linux and macOS, `go build -tags llvm22` finds LLVM where the usual packages put it. That has not been tried yet.
+This makes a small program for the processor itself, which needs neither a browser nor `ritual`. The [released](https://github.com/Junkiez/RITUAL/releases/latest)
+`ritual` does that alone: nothing else has to be installed. `-native` instead of `-o` names the program after the file.
+
+The compiler makes wasm as always. [LLVM](https://llvm.org), which is inside of `ritual`, turns that into machine code, and its linker into a program.
+It is for the system and the kind of processor on which `ritual` runs: to get a program for Linux, build it on Linux. There, programs need glibc.
+On Linux and macOS, `ritual` unpacks the part with LLVM into your cache folder the first time.
 
 Five seconds of `examples/liquid` with 6,000 drops, on one core:
 
@@ -23,14 +20,14 @@ Five seconds of `examples/liquid` with 6,000 drops, on one core:
 | Node | 2.5 |
 | `ritual run` | 4.5 |
 
-- All three give the same digits. The exceptions are functions such as `Math.sin`, whose last digit depends on the C library.
+- All three give the same digits. The exceptions are `**` and functions such as `Math.sin`, whose last digit depends on the C library.
 - `-cpu x86-64-v3` is for processors with AVX2, and no others can run the result. Without it, any since about 2009 can.
 - The whole language works, and memory is freed while a program waits, as elsewhere.
 - Large matrices are multiplied by all cores; `tale -cores 1` takes one.
 - `behold` opens no window. `tale -picture out.png` keeps the last picture that a program shows.
 - `-gpu auto` or `-gpu on` when building lets a program use the graphics card, as described under [Graphics card](graphics.md). It needs the same library when it
   runs: beside the program, in the PATH or in `WGPU_NATIVE_PATH`. Without it, `auto` uses the processor and `on` is an error.
-- Rituals that a program summons can be written in C, see below.
+- Rituals that a program summons can be written in C, see below. Only that takes a C compiler, `clang` or `gcc`.
 - A program that summons `read`, `write`, `erase` or `list` is told its folder when it starts: `tale -files folder`, and `-readonly` if you like. As
   described in [Files and services](realm.md), it cannot leave that folder. Pictures work as well, except that JPEGs in CMYK are refused, and that the colors of other JPEGs may be a
   little different from those of `ritual run`.
@@ -67,5 +64,20 @@ next turn of the program.
 C cannot have types with `?`, tomes, archetypes that contain themselves, or falters other than `words`. A missing ritual is an error when building, which
 shows what to write.
 
-`go test -tags "llvm22,byollvm" ./native` compares every instruction, values of all kinds, thousands of damaged texts, files and some big programs
-with `ritual run`.
+## Building ritual with LLVM
+
+A plain `go build` makes a `ritual` without LLVM: it is small and builds in seconds, but only makes wasm. This makes the whole one, of 40 to 80 MB:
+
+```
+go run ./native/build
+```
+
+It takes LLVM 22 with `lld`, both as static libraries, and a C and C++ compiler. Programs that this `ritual` makes need none of it.
+
+- **Windows:** [MSYS2](https://www.msys2.org), with `C:\msys64\ucrt64\bin` in the `PATH`, and its packages `mingw-w64-ucrt-x86_64-gcc`,
+  `mingw-w64-ucrt-x86_64-llvm` and `mingw-w64-ucrt-x86_64-lld`.
+- **Linux and macOS:** the usual packages lack some of the static libraries. `bash .github/llvm.sh ~/llvm22` downloads the source (167 MB) and builds what is needed, which takes
+  CMake, Ninja and up to an hour. Then set `LLVM_CONFIG=~/llvm22/bin/llvm-config`.
+
+`go run ./native/build test ./native` compares every instruction, values of all kinds, thousands of damaged texts, files and some big programs
+with `ritual run`. Anything else after `build` goes to `go` in the same way.

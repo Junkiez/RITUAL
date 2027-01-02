@@ -4,48 +4,26 @@
 //
 // The compiler stays as it is: this takes what it has made for wasm, translates
 // each instruction to one or a few of LLVM's, and leaves the rest to LLVM. What a
-// program needs from outside is in runtime/runtime.c.
+// program needs from outside is in runtime/runtime.c, which is compiled already if
+// native/build has made this ritual; see package kit. Otherwise it takes a C compiler,
+// and so do programs with rituals in C.
 //
-// It needs LLVM 22 and a C compiler, so it is only there with -tags llvm22; see the README.
+// It needs LLVM 22, so it is only there with -tags llvm22; see docs/native.md.
 package native
 
 import (
-	"embed"
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 
 	"tinygo.org/x/go-llvm"
+
+	"ritual/native/kit"
+	"ritual/native/lld"
 )
-
-//go:embed runtime
-var runtimeC embed.FS
-
-// Options says how to build.
-type Options struct {
-	// CPU is the processor that the program is for, such as "x86-64-v3". If empty, it
-	// is any that wasm works well on, which are those since about 2009.
-	CPU string
-
-	// IR gets what LLVM has made of the program, if not nil.
-	IR *string
-
-	// With is for the C compiler: files with rituals that the program summons, as ritual.h
-	// declares them, and what those need, such as -lm.
-	With []string
-
-	// GPU says whether the program may use the graphics card: "auto" if that is faster, "on"
-	// always, and not if it is "off" or empty.
-	GPU string
-
-	eager bool // frees memory as often as possible, for tests
-	count bool // the program says at the end what the card has done, for tests
-}
 
 // What runtime.c has. Anything else that a program summons or uses is not there yet.
 var provided = []string{"log", "num_to_str", "float_to_str", "fmod", "doom", "fail", "now", "turn",
@@ -66,42 +44,27 @@ func Build(wasm []byte, out string, opts Options) error {
 	if err != nil {
 		return err
 	}
-	object, err := p.object(opts)
-	if err != nil {
-		return err
-	}
-	cc, err := findC()
-	if err != nil {
-		return err
-	}
 	dir, err := os.MkdirTemp("", "ritual")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(dir)
-	o, c := filepath.Join(dir, "program.o"), filepath.Join(dir, "runtime", "program.c")
-	code, header := p.tables(opts)
-	if err := errors.Join(os.CopyFS(dir, runtimeC), os.WriteFile(o, object, 0o644), os.WriteFile(c, []byte(code), 0o644),
-		os.WriteFile(filepath.Join(dir, "runtime", "ritual.h"), []byte(header), 0o644)); err != nil {
+	made, err := p.objects(opts)
+	if err != nil {
 		return err
 	}
-	args := []string{"-O2", "-s", "-I", filepath.Dir(c), "-o", out, o, c}
-	args = append(append(args, opts.With...), "-lm")
-	if opts.eager {
-		args = append(args, "-DLEAST=0")
+	objects := []string{filepath.Join(dir, "program.o"), filepath.Join(dir, "tables.o")}
+	if err := errors.Join(os.WriteFile(objects[0], made.code, 0o644), os.WriteFile(objects[1], made.tables, 0o644)); err != nil {
+		return err
 	}
-	if opts.count {
-		args = append(args, "-DCOUNT_CARD")
+	if kit.Packed == nil || len(opts.With) > 0 {
+		return compile(dir, out, objects, made, opts)
 	}
-	if runtime.GOOS == "windows" {
-		args = append(args, "-static", "-Wl,--stack,67108864")
-	} else {
-		args = append(args, "-pthread", "-ldl")
+	args, err := kit.Unpack(kit.Packed, made.uses, dir, out, objects...)
+	if err != nil {
+		return err
 	}
-	if said, err := exec.Command(cc, args...).CombinedOutput(); err != nil {
-		return fmt.Errorf("%s: %w\n%s", cc, err, said)
-	}
-	return nil
+	return lld.Link(args)
 }
 
 // Header gives ritual.h, which declares what a program summons for C.
@@ -114,21 +77,14 @@ func Header(wasm []byte) (string, error) {
 	return header, nil
 }
 
-// findC returns a C compiler, which also knows how to link here.
-func findC() (string, error) {
-	for _, cc := range []string{os.Getenv("CC"), "clang", "gcc", "cc"} {
-		if cc == "" {
-			continue
-		}
-		if path, err := exec.LookPath(cc); err == nil {
-			return path, nil
-		}
-	}
-	return "", errors.New("native programs need a C compiler to link them: clang or gcc, or set CC")
+// objects is what LLVM makes of a program.
+type objects struct {
+	code, tables []byte // object files; the tables are for the runtime
+	uses         kit.Uses
+	header, inC  string // ritual.h, and the code that goes with it
 }
 
-// object turns a program into an object file, without its runtime.
-func (p *program) object(opts Options) ([]byte, error) {
+func (p *program) objects(opts Options) (*objects, error) {
 	if err := errors.Join(llvm.InitializeNativeTarget(), llvm.InitializeNativeAsmPrinter()); err != nil {
 		return nil, err
 	}
@@ -148,15 +104,34 @@ func (p *program) object(opts Options) ([]byte, error) {
 
 	ctx := llvm.NewContext()
 	defer ctx.Dispose()
-	m := ctx.NewModule("ritual")
+	start := func(name string) llvm.Module {
+		m := ctx.NewModule(name)
+		m.SetTarget(triple)
+		m.SetDataLayout(layout.String())
+		return m
+	}
+	check := func(m llvm.Module) error {
+		if err := llvm.VerifyModule(m, llvm.ReturnStatusAction); err != nil {
+			return fmt.Errorf("a mistake in package native: %w", err)
+		}
+		return nil
+	}
+	finish := func(m llvm.Module) ([]byte, error) {
+		buf, err := machine.EmitToMemoryBuffer(m, llvm.ObjectFile)
+		if err != nil {
+			return nil, err
+		}
+		defer buf.Dispose()
+		return slices.Clone(buf.Bytes()), nil
+	}
+
+	m := start("ritual")
 	defer m.Dispose()
-	m.SetTarget(triple)
-	m.SetDataLayout(layout.String())
 	if err := translate(ctx, m, p, opts); err != nil {
 		return nil, err
 	}
-	if err := llvm.VerifyModule(m, llvm.ReturnStatusAction); err != nil {
-		return nil, fmt.Errorf("a mistake in package native: %w", err)
+	if err := check(m); err != nil {
+		return nil, err
 	}
 	how := llvm.NewPassBuilderOptions()
 	defer how.Dispose()
@@ -166,9 +141,6 @@ func (p *program) object(opts Options) ([]byte, error) {
 	how.SetLoopInterleaving(true)
 	if err := m.RunPasses("default<O3>", machine, how); err != nil {
 		return nil, err
-	}
-	if opts.IR != nil {
-		*opts.IR = m.String()
 	}
 
 	// The compiler imports more than most programs use. What is left now is really used.
@@ -202,12 +174,20 @@ func (p *program) object(opts Options) ([]byte, error) {
 	if lines != nil {
 		return nil, fmt.Errorf("this program summons rituals that somebody has to write in C:\n  %s\nput them into a file that includes \"ritual.h\", and add: -with file.c", strings.Join(lines, "\n  "))
 	}
-	buf, err := machine.EmitToMemoryBuffer(m, llvm.ObjectFile)
+	code, err := finish(m)
 	if err != nil {
 		return nil, err
 	}
-	defer buf.Dispose()
-	return slices.Clone(buf.Bytes()), nil
+
+	d := &data{ctx: ctx, m: start("tables"), known: map[string]llvm.Value{}}
+	defer d.m.Dispose()
+	made := &objects{code: code}
+	made.uses, made.header, made.inC = p.tables(d, opts)
+	if err := check(d.m); err != nil {
+		return nil, err
+	}
+	made.tables, err = finish(d.m)
+	return made, err
 }
 
 // symbol is the name of an import for the linker.

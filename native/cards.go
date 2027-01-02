@@ -51,74 +51,61 @@ func (f *cardField) UnmarshalJSON(data []byte) error {
 	return json.Unmarshal(data, &[]any{&f.at, &f.kind, &f.changes})
 }
 
-// cards writes that in C, if the program uses the card, and how values of each type are called
-// there. The bits are those of compiler/cards.go.
-func (t *tables) cards(opts Options) string {
-	about, b := t.p.about, &strings.Builder{}
-	if !opts.usesCard() || !slices.ContainsFunc([]string{"gpu", "work", "cores"}, t.p.imports) {
-		b.WriteString("#define USES_CARD 0\n")
-		return b.String()
-	}
-	at, kinds := uint32(0), []string(nil)
-	if about.Cards != nil {
-		at, kinds = about.Cards.At, about.Cards.Kinds
-	}
-	fmt.Fprintf(b, "#define USES_CARD 1\n#define ALWAYS_CARD %d\n#define CARDS_AT %d\n#define CHANTS %d\n#define WORKS %d\n", toInt(opts.GPU == "on"), at, len(about.Chants), len(about.Works))
-	b.WriteString("typedef struct { uint32_t at; char kind; uint8_t changes; } card_field, field_on_card;\n" +
-		"typedef struct { uint32_t word, rank; char kind; uint8_t write; uint32_t old, first, count, uses, writes; } card_info; // first and count are for fields\n" +
-		"typedef struct { const char *code, *totals; uint32_t at, words, first, count, alone, alone_count, save, saved, back; uint8_t tape, along; void (*redo)(uint32_t); } chant_info; // first and count are for lists\n" +
-		"typedef struct { const char *code; uint32_t at, lists, changes, big, uses; } work_info;\n")
+func (p *program) needsCard(opts Options) bool {
+	return opts.usesCard() && slices.ContainsFunc([]string{"gpu", "work", "cores"}, p.imports)
+}
 
-	var chants, works, lists, fields, alone []string
-	letter := func(kind string) string {
-		if kind == "" {
-			return "0"
-		}
-		return "'" + kind + "'"
+// cards writes that for a program that uses the card, and how values of each type are called
+// there. The bits are those of compiler/cards.go. The result is where the program has its own.
+func (t *tables) cards(d *data) int {
+	about, at, kinds := t.p.about, 0, []string(nil)
+	if about.Cards != nil {
+		at, kinds = int(about.Cards.At), about.Cards.Kinds
 	}
+	var chants, works, lists, fields, alone []row
+	letter := func(kind string) uint8 {
+		if kind == "" {
+			return 0
+		}
+		return kind[0]
+	}
+	flag := func(b bool) uint8 { return uint8(toInt(b)) }
 	for id, c := range about.Chants {
 		first, firstAlone := len(lists), len(alone)
 		for _, l := range c.Lists {
-			lists = append(lists, fmt.Sprintf("{%d, %d, %s, %d, %d, %d, %d, %du, %du}", l.Word, l.Rank, letter(l.Kind), toInt(l.Write), l.Old, len(fields), len(l.Fields), l.Uses, l.Writes))
+			lists = append(lists, row{l.Word, l.Rank, letter(l.Kind), flag(l.Write), l.Old, len(fields), len(l.Fields), l.Uses, l.Writes})
 			for _, f := range l.Fields {
-				fields = append(fields, fmt.Sprintf("{%d, %s, %d}", f.at, letter(f.kind), toInt(f.changes)))
+				fields = append(fields, row{f.at, letter(f.kind), flag(f.changes)})
 			}
 		}
 		for _, w := range c.Alone {
-			alone = append(alone, fmt.Sprint(w))
+			alone = append(alone, row{w})
 		}
-		redo := "0"
+		redo := callable("")
 		if c.Saved > 0 {
-			redo = fmt.Sprint("ritual_redo_", id)
-			fmt.Fprintf(b, "extern void %s(uint32_t step);\n", redo)
+			redo = callable(fmt.Sprint("ritual_redo_", id))
 		}
-		chants = append(chants, fmt.Sprintf("{%s, %s, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %s}", quoted(c.Code), quoted(strings.Join(c.Totals, "")),
-			c.At, c.Words, first, len(c.Lists), firstAlone, len(c.Alone), c.Save, c.Saved, c.Back, toInt(c.Tape), toInt(c.Along), redo))
+		chants = append(chants, row{c.Code, strings.Join(c.Totals, ""), c.At, c.Words, first, len(c.Lists), firstAlone, len(c.Alone),
+			c.Save, c.Saved, c.Back, flag(c.Tape), flag(c.Along), redo})
 	}
 	for _, w := range about.Works {
-		works = append(works, fmt.Sprintf("{%s, %d, %d, %d, %d, %du}", quoted(w.Code), w.At, w.Lists, w.Changes, toInt(w.Big), w.Uses))
+		works = append(works, row{w.Code, w.At, w.Lists, w.Changes, toInt(w.Big), w.Uses})
 	}
-	table := func(kind, name string, rows []string) {
-		if kind == "uint32_t" { // one more, since C has no empty tables
-			rows = append(rows, "0")
-		} else {
-			rows = append(rows, "{0}")
-		}
-		fmt.Fprintf(b, "static const %s %s[] = {\n  %s\n};\n", kind, name, strings.Join(rows, ",\n  "))
-	}
-	table("card_field", "card_fields", fields)
-	table("card_info", "card_infos", lists)
-	table("uint32_t", "card_alone", alone)
-	table("chant_info", "chant_infos", chants)
-	table("work_info", "work_infos", works)
-	fmt.Fprintf(b, "static const char multiply_code[] = %s;\nstatic const char chant_library[] = %s;\nstatic const char work_library[] = %s;\n", quoted(shader.Multiply), quoted(shader.Chant), quoted(shader.Work))
+	d.array("card_fields", fields)
+	d.array("card_infos", lists)
+	d.array("card_alone", alone)
+	d.array("chant_infos", chants)
+	d.array("work_infos", works)
+	d.text("multiply_code", shader.Multiply)
+	d.text("chant_library", shader.Chant)
+	d.text("work_library", shader.Work)
 
-	masks := make([]string, len(t.types))
+	masks := make([]row, len(t.types))
 	for name, id := range t.ids {
-		masks[id] = fmt.Sprintf("%#xu", t.p.kindsIn(name, kinds, map[string]bool{}))
+		masks[id] = row{t.p.kindsIn(name, kinds, map[string]bool{})}
 	}
-	table("uint32_t", "card_kinds", masks)
-	return b.String()
+	d.array("card_kinds", masks)
+	return at
 }
 
 // kindsIn says what a value of a type may have on the card, like the one in host/cards.go.

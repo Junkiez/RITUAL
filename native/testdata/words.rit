@@ -63,7 +63,8 @@ tell(imprint(json, 0 / 0), imprint(json, "a\u007f"), imprint(json, yes), imprint
 mortal x = 12345.678;
 chant (immortal i := range(2000)) {
   x = (x * 16807.3 + 0.1234567) % 2147483647;
-  immortal scale = 10 ** (i % 60 - 30);
+  mortal scale = 1e-30; // not with **, whose last digit depends on the C library
+  chant (immortal j := range(i % 60)) scale = scale * 10;
   immortal f: float[] = [x * scale / 1e5, x];
   immortal h: half[] = [x / 1e5, x / 1e9, x / 1e12, x / 1e15];
   tell(x * scale, f, h, [x / 7, Math.round(x)]);

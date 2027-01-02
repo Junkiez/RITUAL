@@ -45,8 +45,8 @@ If you know JavaScript, you can already read most of it: `ritual` is `function`,
 
 ## What it can do
 
-- **Runs in many places:** in browsers, in Node, on the command line, and inside Go programs. With LLVM, it also makes
-  [programs that need nothing else](docs/native.md).
+- **Runs in many places:** in browsers, in Node, on the command line, and inside Go programs. Or make a
+  [program that needs nothing else](docs/native.md), such as `candle.exe`.
 - **Errors you cannot forget:** a ritual says what it may `falter` with, and whoever calls it has to `salvage` that or pass it on.
 - **Waiting without `async`:** a ritual that waits looks like any other. `coven` waits for several, `clash` for the quickest.
 - **Reactive:** a `curse` strikes by itself as soon as its condition becomes true.
@@ -69,18 +69,18 @@ The quickest way is the [playground](https://ritual-heretic.vercel.app). On your
 | Linux, with glibc | `ritual-linux-amd64.tar.gz` | `ritual-linux-arm64.tar.gz` |
 
 Unpack it and put `ritual` into a folder in your `PATH`. Apple has not signed it, so on macOS run `xattr -d com.apple.quarantine ritual` once.
-Or build it yourself with [Go](https://go.dev/dl/) 1.25, in a copy of this repository:
-
-```
-go build
-```
+Nothing else has to be installed.
 
 Then save the candle above as `candle.rit`:
 
 ```
-ritual run candle.rit                # runs it right here
+ritual run candle.rit                    # runs it right here
+ritual build candle.rit -o candle.exe    # makes a program for your computer; on Linux and macOS: -o candle
 ritual build candle.rit -o candle.wasm   # makes candle.wasm, and candle.js and candle.d.ts to use it from JavaScript
 ```
+
+To build `ritual` yourself, get [Go](https://go.dev/dl/) 1.25 and a copy of this repository. There, `go build` makes one for wasm in seconds, and
+[with LLVM](docs/native.md#building-ritual-with-llvm) it also makes programs.
 
 There are extensions for [Zed and the JetBrains editors](docs/editors.md), and a language server for all others.
 
@@ -119,7 +119,7 @@ It is young. Everything described here works and is tested on Windows and Linux,
 
 - There are no methods, inheritance, closures or functions as values, and there is no package manager.
 - The graphics card outside of browsers has only been tried on Windows.
-- Native programs are an experiment, have only been tried on Windows, and need a `ritual` that you build yourself with LLVM.
+- Native programs are new. Each `ritual` makes them only for the system on which it runs.
 
 If something does not work, please [open an issue](https://github.com/Junkiez/RITUAL/issues) with the program and what you expected.
 Changes are welcome, too: see [Development](docs/development.md).

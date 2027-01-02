@@ -9,16 +9,6 @@ import (
 	"fmt"
 )
 
-// The value types of wasm.
-const (
-	i32  = 0x7f
-	i64  = 0x7e
-	f32  = 0x7d
-	f64  = 0x7c
-	v128 = 0x7b
-	none = 0x40 // the type of a block without a result
-)
-
 type signature struct{ params, results []byte }
 
 type function struct {

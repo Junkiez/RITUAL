@@ -31,8 +31,9 @@ const usage = `usage:
   ritual build <file.rit> [-o out.wasm] [-gpu off|auto|on]
                                           compile to out.wasm, out.js and out.d.ts
   ritual build <file.rit> -native [-o program] [-gpu off|auto|on] [-cpu name] [-with file.c] [-header out.h]
-                                          make a program that this system can start by itself; what it summons
-                                          can be in C files, and -header writes what they have to look like
+                                          make a program that this system can start by itself, as does
+                                          -o candle.exe, or -o candle on Linux and macOS; what it summons can be
+                                          in C files, and -header writes what they have to look like
   ritual run <file.rit> [-cores n] [-gpu off|auto|on] [-files folder] [-readonly] [-picture out.png]
                                           run it here, without a browser; it sees no files but those in the folder,
                                           and the last picture that it shows goes to out.png
@@ -51,10 +52,11 @@ func main() {
 	case "build":
 		in, flags := parseArgs(os.Args[2:], "-o", "-gpu", "-native", "-cpu", "-with", "-header")
 		out, mode := flags["-o"], gpuMode(flags)
-		if in == "" || flags["-native"] == "" && flags["-cpu"]+flags["-with"]+flags["-header"] != "" {
+		if in == "" {
 			exit(usage)
 		}
-		if flags["-native"] != "" {
+		ext := filepath.Ext(out)
+		if flags["-native"]+flags["-cpu"]+flags["-with"]+flags["-header"] != "" || out != "" && (ext == "" || ext == ".exe") {
 			buildNative(in, out, flags, mode)
 			return
 		}
@@ -192,7 +194,7 @@ func warn(warnings []string) {
 func build(in, out, mode string) {
 	base, ok := strings.CutSuffix(out, ".wasm")
 	if !ok {
-		exit("the output file must end in .wasm")
+		exit("the output file must end in .wasm, or in .exe for a native program on Windows, or in nothing for one elsewhere")
 	}
 	res, err := compiler.BuildFile(in, filepath.Base(out))
 	if err != nil {

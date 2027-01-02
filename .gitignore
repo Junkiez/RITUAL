@@ -43,3 +43,7 @@
 
 # The database of examples/grimoire
 /examples/grimoire/data/db/
+
+# Written by "go run ./native/build"
+/native/kit/kit.zip
+/native/kit/helper*
