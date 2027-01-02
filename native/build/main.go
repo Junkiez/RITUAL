@@ -102,18 +102,24 @@ func ask(name string, args ...string) (string, error) {
 
 // llvm returns the environment that lets Go compile and link with LLVM.
 func llvm() ([]string, error) {
-	config := ""
+	config, tried := "", ""
 	for _, name := range []string{os.Getenv("LLVM_CONFIG"), "llvm-config-" + llvmVersion, "llvm-config", "/opt/homebrew/opt/llvm@" + llvmVersion + "/bin/llvm-config", "/usr/local/opt/llvm@" + llvmVersion + "/bin/llvm-config"} {
 		if name == "" {
 			continue
 		}
-		if v, err := ask(name, "--version"); err == nil && strings.HasPrefix(v, llvmVersion+".") {
+		v, err := ask(name, "--version")
+		if err == nil && strings.HasPrefix(v, llvmVersion+".") {
 			config = name
 			break
 		}
+		if err == nil {
+			tried += "\n" + name + " is of LLVM " + v
+		} else {
+			tried += "\n" + err.Error()
+		}
 	}
 	if config == "" {
-		return nil, errors.New("there is no llvm-config of LLVM " + llvmVersion + "; put it into the PATH, or its path into LLVM_CONFIG")
+		return nil, errors.New("there is no llvm-config of LLVM " + llvmVersion + "; put it into the PATH, or its path into LLVM_CONFIG" + tried)
 	}
 	include, err1 := ask(config, "--includedir")
 	dir, err2 := ask(config, "--libdir")

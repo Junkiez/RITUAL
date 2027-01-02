@@ -74,10 +74,17 @@ go run ./native/build
 
 It takes LLVM 22 with `lld`, both as static libraries, and a C and C++ compiler. Programs that this `ritual` makes need none of it.
 
-- **Windows:** [MSYS2](https://www.msys2.org), with `C:\msys64\ucrt64\bin` in the `PATH`, and its packages `mingw-w64-ucrt-x86_64-gcc`,
-  `mingw-w64-ucrt-x86_64-llvm` and `mingw-w64-ucrt-x86_64-lld`.
-- **Linux and macOS:** the usual packages lack some of the static libraries. `bash .github/llvm.sh ~/llvm22` downloads the source (167 MB) and builds what is needed, which takes
-  CMake, Ninja and up to an hour. Then set `LLVM_CONFIG=~/llvm22/bin/llvm-config`.
+The usual packages lack some of the static libraries, or have another version. So this downloads the source of LLVM (167 MB) and builds what is needed, which takes
+CMake, Ninja, Python and up to an hour:
+
+```
+bash .github/llvm.sh ~/llvm22
+export LLVM_CONFIG=~/llvm22/bin/llvm-config
+```
+
+On Windows, do all of this in the UCRT64 shell of [MSYS2](https://www.msys2.org), after
+`pacman -S mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,python}`, and write the second line as `export LLVM_CONFIG=$(cygpath -m ~/llvm22/bin/llvm-config)`. Go has to be in the
+`PATH` there, for which `MSYS2_PATH_TYPE=inherit` is one way.
 
 `go run ./native/build test ./native` compares every instruction, values of all kinds, thousands of damaged texts, files and some big programs
 with `ritual run`. Anything else after `build` goes to `go` in the same way.

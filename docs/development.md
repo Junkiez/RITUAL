@@ -122,7 +122,7 @@ To train or test it, put these four files into `examples/mnist/data` first (11 M
 ## Releases
 
 GitHub runs `.github/workflows/release.yml` on every push to `main`. Each system builds its own `ritual`, tests the native programs that it makes, and another computer tries it
-without any other tools. If all that works, a new release `v0.1.N` comes out, where N counts the runs. LLVM for Linux and macOS is built once and kept in
+without any other tools. If all that works, a new release `v0.1.N` comes out, where N counts the runs. LLVM is built once for each and kept in
 GitHub's cache; after a week without a run, or a change of `.github/llvm.sh`, it takes up to an hour longer.
 
 For other branches and pull requests, only `test.yml` runs. To try all the rest for a branch without publishing, start "release" by hand under Actions.

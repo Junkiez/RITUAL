@@ -1,22 +1,29 @@
 #!/usr/bin/env bash
 # Builds what ritual needs of LLVM, for this computer's processor only: bash .github/llvm.sh <folder>
-# The packages of Ubuntu and Homebrew do not have all of it as static libraries.
+# The packages of Ubuntu and Homebrew do not have all of it as static libraries, and MSYS2 only
+# has the newest LLVM. On Windows, run this in a shell of MSYS2.
 set -euo pipefail
 
 version=22.1.3
 sum=2488c33a959eafba1c44f253e5bbe7ac958eb53fa626298a3a5f4b87373767cd
-to=$1
+mkdir -p "$1"
+to=$(cd "$1" && pwd)
+exe=
+if command -v cygpath > /dev/null; then # CMake wants the paths of Windows
+  to=$(cygpath -m "$to")
+  exe=.exe
+fi
 work=$(mktemp -d)
 cd "$work"
 
 curl -fsSL --retry 3 -o llvm.tar.xz "https://github.com/llvm/llvm-project/releases/download/llvmorg-$version/llvm-project-$version.src.tar.xz"
-if command -v sha256sum > /dev/null; then
-  echo "$sum  llvm.tar.xz" | sha256sum -c
-else
+if [ "$(uname)" = Darwin ]; then # its sha256sum is another one
   echo "$sum  llvm.tar.xz" | shasum -a 256 -c
+else
+  echo "$sum  llvm.tar.xz" | sha256sum -c
 fi
 src=llvm-project-$version.src
-tar -xJf llvm.tar.xz "$src/llvm" "$src/lld" "$src/cmake" "$src/third-party" "$src/libunwind/include"
+tar -xJf llvm.tar.xz --exclude="$src/llvm/test" --exclude="$src/lld/test" "$src/llvm" "$src/lld" "$src/cmake" "$src/third-party" "$src/libunwind/include"
 
 cmake -S "$src/llvm" -B build -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
@@ -31,5 +38,5 @@ cmake --build build
 cmake --build build --target llvm-config
 cmake --install build
 mkdir -p "$to/bin"
-cp build/bin/llvm-config "$to/bin/"
+cp "build/bin/llvm-config$exe" "$to/bin/"
 "$to/bin/llvm-config" --version
