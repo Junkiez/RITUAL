@@ -23,8 +23,8 @@ else
   echo "$sum  llvm.tar.xz" | sha256sum -c
 fi
 src=llvm-project-$version.src
-# What is left out has symbolic links, which are a problem on Windows.
-tar -xJf llvm.tar.xz --exclude="$src/llvm/utils/mlgo-utils" --exclude="$src/llvm/test" --exclude="$src/lld/test" "$src/llvm" "$src/lld" "$src/cmake" "$src/third-party" "$src/libunwind/include"
+# What is left out has symbolic links, which are a problem on Windows. LLVM wants the folders to be there.
+tar -xJf llvm.tar.xz --exclude="$src/llvm/utils/mlgo-utils/*.py" --exclude="$src/llvm/test" --exclude="$src/lld/test" "$src/llvm" "$src/lld" "$src/cmake" "$src/third-party" "$src/libunwind/include"
 
 cmake -S "$src/llvm" -B build -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
